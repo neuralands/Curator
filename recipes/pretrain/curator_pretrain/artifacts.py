@@ -160,6 +160,13 @@ def capture_code(repository: Path, recipe_dir: Path) -> tuple[dict[str, Any], by
         "rapidsmpf-cu12",
         "cupy-cuda12x",
         "rmm-cu12",
+        "cudf-cu13",
+        "cudf-streaming-cu13",
+        "pylibcugraph-cu13",
+        "pylibraft-cu13",
+        "rapidsmpf-cu13",
+        "cupy-cuda13x",
+        "rmm-cu13",
     ):
         try:
             versions[name] = importlib.metadata.version(name)

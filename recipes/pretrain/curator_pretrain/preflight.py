@@ -32,17 +32,24 @@ def _versions(required_gpu: bool, fuzzy: bool) -> list[str]:
 
     project = tomllib.loads((REPOSITORY / "pyproject.toml").read_text())["project"]
     recipe = tomllib.loads((RECIPE_DIR / "pyproject.toml").read_text())["project"]
+    extras = project["optional-dependencies"]
+    gpu_extras = [name for name in extras if name.startswith("deduplication_cuda")]
+    if len(gpu_extras) != 1 or not gpu_extras[0].removeprefix("deduplication_cuda").isdigit():
+        msg = "Preflight requires one unambiguous deduplication_cuda<major> extra in this checkout"
+        raise ContractError(msg)
+    gpu_extra = gpu_extras[0]
+    cuda_major = gpu_extra.removeprefix("deduplication_cuda")
     names = {"ray", "cosmos-xenna", "pyarrow", "numpy", "pandas", "pydantic", "xxhash"}
     if required_gpu:
-        names.update({"cudf-cu12", "rapidsmpf-cu12"})
+        names.update({f"cudf-cu{cuda_major}", f"rapidsmpf-cu{cuda_major}"})
     if fuzzy:
-        names.add("pylibcugraph-cu12")
+        names.add(f"pylibcugraph-cu{cuda_major}")
     requirements = [
         Requirement(text)
         for text in [
             *project["dependencies"],
             *recipe["dependencies"],
-            *project["optional-dependencies"]["deduplication_cuda12"],
+            *extras[gpu_extra],
         ]
     ]
     expected = {requirement.name: requirement.specifier for requirement in requirements if requirement.name in names}

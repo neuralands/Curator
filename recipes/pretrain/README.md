@@ -65,7 +65,7 @@ Megatron-LM 训练读取边界可能需要 `.bin/.idx`；正式数据版本仍�
 
 0.9.0 的运行证据为24项来源行为对照、8项真实 NeMo/格式集成、5项参数与 Ray 调度检查，均为合成 CPU 样例；另有5项静态配置/文档检查。实际测试代码与本地54个源码/配置文件的 SHA-256 一致。范围和剩余门槛见 [MARIN_ALIGNMENT.md](MARIN_ALIGNMENT.md#090-的实际验证范围)，不能据此给280个来源批量授予验收状态。
 
-默认 normalize 包含源内 exact，使用原生 GPU 去重，因此需准备该 fork 的 `deduplication_cuda12` extra 与匹配 CUDA/RAPIDS；不是只装 `text_cpu` 即可。Fuzzy 还需按固定 Marin checkout 构建 dupekit。依赖继续属于可选功能族，不加入 recipe 的无条件依赖；不会为了在本机执行而替换成另一套 CPU 正式算法。
+默认 normalize 包含源内 exact，使用原生 GPU 去重，因此需准备当前 checkout 声明的 GPU 去重 extra（本版为 `deduplication_cuda13`）与匹配 CUDA/RAPIDS；不是只装 `text_cpu` 即可。Preflight 从根 `pyproject.toml` 读取实际 CUDA 版本和依赖约束，不将旧 CUDA 12 的测试结果视为本版 GPU 验收。Fuzzy 还需按固定 Marin checkout 构建 dupekit。依赖继续属于可选功能族，不加入 recipe 的无条件依赖；不会为了在本机执行而替换成另一套 CPU 正式算法。
 
 先按根仓库说明在已有 Linux 环境安装当前 fork 的 NeMo，再从同一 Git checkout 安装项目入口。仅安装本目录不会自动准备完整 NeMo/CUDA 环境：
 

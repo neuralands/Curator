@@ -16,7 +16,7 @@
 
 ## 用已有环境执行五步
 
-1. 在已有 Linux 环境安装**当前 fork**的 NeMo 所需 extras，再安装同一 checkout 的 recipe：`python -m pip install -e recipes/pretrain`。默认 normalize 需 `deduplication_cuda12`；只装 recipe 不会安装 NeMo/CUDA。具体依赖与执行器要求见[主指南](README.md#开始前管线运行条件与执行边界)。
+1. 在已有 Linux 环境安装**当前 fork**的 NeMo 所需 extras，再安装同一 checkout 的 recipe：`python -m pip install -e recipes/pretrain`。默认 normalize 需根配置声明的 GPU 去重 extra（本版为 `deduplication_cuda13`）；只装 recipe 不会安装 NeMo/CUDA。具体依赖与执行器要求见[主指南](README.md#开始前管线运行条件与执行边界)。
 2. 将 [configs/main.json](configs/main.json) 复制到仓库外，如 `/absolute/path/my-run.json`。填写 `tracking_root` 和每个来源的 `source_id/revision/files/text_field/id_field/language/data_types/processing_profile`；定义与例子见[参数说明](PARAMETERS.md#配置选择与来源差异)。`files` 使用实际上游原文件路径，不能照抄占位路径；只封存时不要求这些文件已经是 Parquet。
 3. 查看[四阶段参数文件及定义](PARAMETERS.md#每个阶段从哪个文件开始)，按需复制到仓库外并在stage_parameters选择。每阶段参数都须审查；来源差异用profile/reader覆盖，不能在算法中按路径特判。选择版本化处理政策。首次接入使用 `processing_profile=marin_default`；它不会自动启用下面的启发式过滤。需要额外规则时，在 `extensions.rules` 选择已登记组件，并明确适用语种和类型。
 4. 先查参数与真实输入，再运行：
