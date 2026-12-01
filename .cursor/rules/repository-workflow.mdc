@@ -1,0 +1,16 @@
+---
+description: Curator repository target and content-based branch names
+alwaysApply: true
+---
+
+# Curator repository workflow
+
+- Treat `neuralands/Curator` as the target for Curator changes, PRs, and merges,
+  unless the user explicitly selects another repository.
+- Resolve Git remotes by their URL before publishing. An `origin` remote pointing
+  to `Eabo-X/Curator` does not change the target organization repository.
+- Start new branches from the current organization `main`, preserving existing
+  work and any newer organization commits.
+- Name branches after the change in plain lowercase kebab-case. Examples:
+  `pipeline-automation`, `artifact-reuse`, `source-recipe-alignment`.
+- Do not prefix new branches with `codex/` or an agent identity.
