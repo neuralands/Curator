@@ -3,6 +3,17 @@
 NeMo Curator is a scalable library for preparing multimodal datasets. Pipelines
 are composed of `ProcessingStage` objects executed by a backend (Ray Data, Xenna, Ray Actor Pool) over streams of `Task` objects.
 
+## Repository and branch conventions
+
+- Curator changes target `https://github.com/neuralands/Curator`, unless the user
+  explicitly names a different repository. Resolve the remote by URL before
+  pushing or opening a PR; do not assume `origin` is the organization repository.
+- Create branches from the latest organization `main` and use a short, general
+  name describing the change, such as `pipeline-automation`, `artifact-reuse`,
+  or `repository-conventions`. Do not use the `codex/` prefix or an agent name.
+- These defaults apply to all future Curator work. The persistent rule is
+  [repository-workflow.mdc](.cursor/rules/repository-workflow.mdc).
+
 ## Audio curation tasks
 
 For any task involving audio files or audio datasets — quality filtering, VAD,
