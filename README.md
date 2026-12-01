@@ -11,6 +11,33 @@
 
 # NVIDIA NeMo Curator
 
+## 🚀 预训练数据贡献入口 · Pretraining Pipeline
+
+基于 **NeMo Curator + Marin + CLIMB** 的四阶段主流程：**接入 → 清洗、去重与去污 → 质量评分与域构建 → Data Mix**。
+
+### 👉 第一次贡献 L0：[先看操作、规则与陷阱这一页 →](recipes/pretrain/START_HERE.md)
+
+默认清洗是 Marin 空白处理和非空选择；长度、重复率、字符/数字比例等 NeMo 规则需要显式配置。先运行 `preflight` 核对真实文件、字段、容量、有效政策和环境要求，再运行主线。当前入口有格式与规模边界，完整要求见上面的快速指南。
+
+| 我想做什么 | 从这里开始 |
+| --- | --- |
+| **从 L0 开始贡献数据与派生结果**：接入、normalize、清洗、去重去污和后续操作 | [进入「数据与派生结果」贡献路线 →](recipes/pretrain/README.md#data-contributors) |
+| **新增或替换组件**，接入主流程并完成验证 | [进入「组件」贡献路线 →](recipes/pretrain/README.md#component-contributors) |
+
+**[查看主流程图、运行范围与完整贡献指南 →](recipes/pretrain/README.md)**
+
+**[每一步的参数定义与默认值 →](recipes/pretrain/PARAMETERS.md)** · [版本化 Marin profile →](recipes/pretrain/configs/marin-profiles.json) · [Eval 联合目录（待物化）→](recipes/pretrain/configs/decontamination-union-catalog.json)
+
+**[L0–L4：每层标签怎么填、何时验收、缺什么就停在哪里 →](recipes/pretrain/LAYERS.md)**
+
+数据层级：**L0 原始 → L1 归一化 → L2 按原数据集与 eval 去重去污（无评分、无聚类）→ L3 评分＋聚类 → L4 专项高质量数据**。层级与四个流程阶段分别记录。
+
+**存储边界：L0 保留上游原始格式和字节（JSONL、WARC、Parquet、压缩包等），附来源、版本和 SHA-256；L1 起的正文及派生数据表统一使用 Parquet。** 封存原件与归一化是两个独立步骤，格式支持范围见[首次贡献指南](recipes/pretrain/START_HERE.md)。
+
+**L3 保留正文与 Qwen tokenized 两份 Parquet 产物**；训练分词在评分和聚类完成后进行，tokenized 版固定引用原正文版本。
+
+> **当前边界：** 正式入口使用 NeMo Stage 编排，Linux 集成与后续 Workflow 仍待验证/接入；正式 eval 未到位的步骤保持等待。
+
 **NeMo Curator helps ML engineers and data teams build repeatable, GPU-accelerated pipelines that load, filter, deduplicate, and transform large text, image, video, and audio datasets for AI training.** Run the same pipeline on a laptop or across a multi-node Ray cluster.
 
 > *Part of the [NVIDIA NeMo](https://www.nvidia.com/en-us/ai-data-science/products/nemo/) software suite for managing the AI agent lifecycle.*

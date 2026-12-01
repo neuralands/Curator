@@ -69,6 +69,9 @@ class ExactDeduplicationWorkflow(WorkflowBase):
         spill_memory_limit: int | Literal["auto"] | None = "auto",
         env_vars: dict[str, Any] | None = None,
         use_async_memory: bool = True,
+        *,
+        precomputed_hash_field: str | None = None,
+        order_fields: list[str] | None = None,
     ):
         """
         Configuration for exact duplicates detection.
@@ -124,6 +127,12 @@ class ExactDeduplicationWorkflow(WorkflowBase):
             If None spilling is disabled.
         env_vars: dict[str, Any] | None = None
             Environment variables to pass to the pipeline.
+        precomputed_hash_field: str | None = None
+            Existing content hash column to group instead of computing MD5.
+            Requires normalize_text=False; the upstream producer owns hashing.
+        order_fields: list[str] | None = None
+            Ascending representative-priority columns. Include a unique
+            tie-breaker when deterministic representative selection is required.
         """
         self.input_path = input_path
         self.output_path = output_path
@@ -136,6 +145,8 @@ class ExactDeduplicationWorkflow(WorkflowBase):
 
         self.text_field = text_field
         self.normalize_text = normalize_text
+        self.precomputed_hash_field = precomputed_hash_field
+        self.order_fields = order_fields
         self.assign_id = assign_id
         self.id_field = id_field
         self.perform_removal = perform_removal
@@ -181,6 +192,8 @@ class ExactDeduplicationWorkflow(WorkflowBase):
                     assign_id=self.assign_id,
                     id_field=self.id_field,
                     normalize_text=self.normalize_text,
+                    precomputed_hash_field=self.precomputed_hash_field,
+                    order_fields=self.order_fields,
                     # Matches previous implementation to write out to 1/3 the number of input tasks
                     total_nparts=max(1, num_input_tasks // 3)
                     if self.total_nparts is None

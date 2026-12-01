@@ -14,15 +14,19 @@
 
 from collections.abc import Iterator
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from fsspec.core import url_to_fs
 from loguru import logger
 
 # TODO: Consider using fastwarc https://github.com/NVIDIA-NeMo/Curator/issues/778
 from warcio.archiveiterator import ArchiveIterator
+from warcio.exceptions import ArchiveLoadFailed
 
 from nemo_curator.stages.text.download import DocumentIterator
+
+if TYPE_CHECKING:
+    from typing import BinaryIO
 
 
 class CommonCrawlWarcIterator(DocumentIterator):
@@ -67,3 +71,41 @@ class CommonCrawlWarcIterator(DocumentIterator):
 
     def output_columns(self) -> list[str]:
         return ["url", "warc_id", "source_id", "content"]
+
+    @staticmethod
+    def iterate_records(stream: "BinaryIO", *, max_record_bytes: int) -> Iterator[dict[str, Any]]:
+        """Read a caller-owned stream with record positions and fail on corruption.
+
+        Unlike the download convenience iterator, this interface includes
+        non-response records so callers can preserve every exclusion decision.
+        Offsets refer to the supplied stream, which may already be decoded.
+        """
+        if type(max_record_bytes) is not int or max_record_bytes < 1:
+            msg = "max_record_bytes must be a positive integer"
+            raise ValueError(msg)
+        records = ArchiveIterator(stream, arc2warc=True)
+        try:
+            for index, record in enumerate(records):
+                content = record.content_stream().read(max_record_bytes + 1)
+                if len(content) > max_record_bytes:
+                    msg = "WARC record exceeds max_record_bytes; no partial document is returned"
+                    raise ValueError(msg)
+                records.read_to_end()
+                offset = records.get_record_offset()
+                if records.err_count:
+                    msg = "WARC record boundaries are corrupt; complete coverage cannot be certified"
+                    raise ValueError(msg)
+                yield {
+                    "row_index": index,
+                    "stream_offset": offset,
+                    "record_type": record.rec_type,
+                    "warc_id": record.rec_headers.get_header("WARC-Record-ID"),
+                    "url": record.rec_headers.get_header("WARC-Target-URI"),
+                    "content_type": record.http_headers.get_header("Content-Type") if record.http_headers else None,
+                    "content": content,
+                }
+        except ArchiveLoadFailed as exc:
+            msg = "Corrupt WARC input; complete record coverage cannot be certified"
+            raise ValueError(msg) from exc
+        finally:
+            records.close()

@@ -12,14 +12,22 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from .base import HTMLExtractorAlgorithm
-from .justext import JusTextExtractor
-from .resiliparse import ResiliparseExtractor
-from .trafilatura import TrafilaturaExtractor
+from importlib import import_module
 
-__all__ = [
-    "HTMLExtractorAlgorithm",
-    "JusTextExtractor",
-    "ResiliparseExtractor",
-    "TrafilaturaExtractor",
-]
+_LAZY = {
+    "HTMLExtractorAlgorithm": (".base", "HTMLExtractorAlgorithm"),
+    "JusTextExtractor": (".justext", "JusTextExtractor"),
+    "ResiliparseExtractor": (".resiliparse", "ResiliparseExtractor"),
+    "TrafilaturaExtractor": (".trafilatura", "TrafilaturaExtractor"),
+}
+
+__all__ = list(_LAZY)
+
+
+def __getattr__(name: str) -> object:
+    if name not in _LAZY:
+        raise AttributeError(name)
+    module, attribute = _LAZY[name]
+    value = getattr(import_module(module, __name__), attribute)
+    globals()[name] = value
+    return value

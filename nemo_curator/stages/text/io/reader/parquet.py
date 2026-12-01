@@ -12,10 +12,13 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
 import pandas as pd
+import pyarrow as pa
+import pyarrow.parquet as pq
 
 from nemo_curator.stages.base import CompositeStage
 from nemo_curator.stages.file_partitioning import FilePartitioningStage
@@ -38,6 +41,41 @@ class ParquetReaderStage(BaseFileReader):
     """
 
     name: str = "parquet_reader"
+
+    @staticmethod
+    def iter_file_batches(
+        path: str | pq.ParquetFile,
+        *,
+        batch_size: int = 1024,
+        row_groups: list[int] | None = None,
+        fields: list[str] | None = None,
+        use_threads: bool = False,
+    ) -> Iterator[pa.RecordBatch]:
+        """Stream a local/shared Parquet file without a Pandas or full-file copy.
+
+        ``batch_size`` bounds rows per yielded batch, not decoded bytes. Row-group
+        indices refer to the original file; callers can preserve source locators.
+        Physical columns, including stored Pandas index fields, are preserved.
+        Disable decoder threads when the outer executor already parallelizes files.
+        This iterator does not split a FileGroupTask or change logical shard order.
+        """
+        if type(batch_size) is not int or batch_size < 1 or type(use_threads) is not bool:
+            msg = "batch_size must be positive and use_threads must be a boolean"
+            raise ValueError(msg)
+        parquet = path if isinstance(path, pq.ParquetFile) else pq.ParquetFile(path)
+        try:
+            if row_groups is not None and (
+                any(type(group) is not int or not 0 <= group < parquet.num_row_groups for group in row_groups)
+                or len(set(row_groups)) != len(row_groups)
+            ):
+                msg = "row_groups must contain distinct valid original row-group indices"
+                raise ValueError(msg)
+            yield from parquet.iter_batches(
+                batch_size=batch_size, row_groups=row_groups, columns=fields, use_threads=use_threads
+            )
+        finally:
+            if not isinstance(path, pq.ParquetFile):
+                parquet.close()
 
     def read_data(
         self,

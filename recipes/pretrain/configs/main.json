@@ -1,0 +1,40 @@
+{
+  "schema_version": "1.0",
+  "execution": {
+    "backend": "xenna",
+    "executor_config": {}
+  },
+  "extensions": {
+    "modules": [],
+    "cleaner": null,
+    "after_clean": []
+  },
+  "tracking_root": "/absolute/path/personal/curator/tracking",
+  "sources": [
+    {
+      "source_id": "replace_with_actual_source_key",
+      "revision": null,
+      "files": [
+        "/replace/with/actual/source.parquet"
+      ],
+      "source_recipe": null,
+      "input_root": null,
+      "language": null,
+      "data_types": [
+        "web"
+      ],
+      "upstream_level": null,
+      "processing_profile": null,
+      "reader": null
+    }
+  ],
+  "dedup": {
+    "reference_commit": "e19b29901a8da95c5898d38973448ecf61509fa2",
+    "reference_pool_artifact_id": null
+  },
+  "eval_manifest": null,
+  "processing_profiles": null,
+  "eval_catalog": null,
+  "stage_parameters": null,
+  "source_recipes": null
+}

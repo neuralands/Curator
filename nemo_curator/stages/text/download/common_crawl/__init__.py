@@ -12,6 +12,17 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from .stage import CommonCrawlDownloadExtractStage
+from importlib import import_module
 
-__all__ = ["CommonCrawlDownloadExtractStage"]
+_LAZY = {"CommonCrawlDownloadExtractStage": (".stage", "CommonCrawlDownloadExtractStage")}
+
+__all__ = list(_LAZY)
+
+
+def __getattr__(name: str) -> object:
+    if name not in _LAZY:
+        raise AttributeError(name)
+    module, attribute = _LAZY[name]
+    value = getattr(import_module(module, __name__), attribute)
+    globals()[name] = value
+    return value

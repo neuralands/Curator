@@ -180,6 +180,9 @@ navigation:
               - page: LLM Judge Runner
                 path: ./main/pages/curate-text/tutorials/llm-judge/index.mdx
                 slug: llm-judge
+              - page: External Handoffs and Source Partitions
+                path: ./main/pages/curate-text/tutorials/pretrain-pool-import.mdx
+                slug: pretrain-pool-import
               - section: Nemotron-CLIMB
                 slug: nemotron-climb
                 contents:

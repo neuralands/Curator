@@ -12,16 +12,23 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from .download import DocumentDownloader
-from .extract import DocumentExtractor
-from .iterator import DocumentIterator
-from .stage import DocumentDownloadExtractStage
-from .url_generation import URLGenerator
+from importlib import import_module
 
-__all__ = [
-    "DocumentDownloadExtractStage",
-    "DocumentDownloader",
-    "DocumentExtractor",
-    "DocumentIterator",
-    "URLGenerator",
-]
+_LAZY = {
+    "DocumentDownloader": (".download", "DocumentDownloader"),
+    "DocumentDownloadExtractStage": (".stage", "DocumentDownloadExtractStage"),
+    "DocumentExtractor": (".extract", "DocumentExtractor"),
+    "DocumentIterator": (".iterator", "DocumentIterator"),
+    "URLGenerator": (".url_generation", "URLGenerator"),
+}
+
+__all__ = list(_LAZY)
+
+
+def __getattr__(name: str) -> object:
+    if name not in _LAZY:
+        raise AttributeError(name)
+    module, attribute = _LAZY[name]
+    value = getattr(import_module(module, __name__), attribute)
+    globals()[name] = value
+    return value

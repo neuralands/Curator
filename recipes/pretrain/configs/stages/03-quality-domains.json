@@ -1,0 +1,44 @@
+{
+  "schema_version": "1.0",
+  "stage": 3,
+  "version": "1",
+  "parameters": {
+    "quality": {
+      "profile": "nemotron_cc",
+      "alternative_profile": "climb_fasttext",
+      "bucket_method": "percentile",
+      "percentiles": [
+        5,
+        10,
+        15,
+        20,
+        25,
+        30,
+        35,
+        40,
+        45,
+        50,
+        55,
+        60,
+        65,
+        70,
+        75,
+        80,
+        85,
+        90,
+        95
+      ],
+      "reference_pool_artifact_id": null,
+      "scoring_model_revisions": null,
+      "tokenizer_id": "Qwen/Qwen3.5-0.8B-Base",
+      "tokenizer_revision": null
+    },
+    "domains": {
+      "method": "marin_spherical_kmeans_cosine_average_linkage",
+      "fine_clusters": 5000,
+      "semantic_domains": 20,
+      "embedding_model_revision": null,
+      "mapping_artifact_id": null
+    }
+  }
+}

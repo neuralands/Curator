@@ -12,19 +12,26 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Imports from .base need to be first to avoid circular imports
-from .base import DocumentDownloader, DocumentDownloadExtractStage, DocumentExtractor, DocumentIterator, URLGenerator  # noqa: I001
-from .arxiv.stage import ArxivDownloadExtractStage
-from .common_crawl.stage import CommonCrawlDownloadExtractStage
-from .wikipedia.stage import WikipediaDownloadExtractStage
+from importlib import import_module
 
-__all__ = [
-    "ArxivDownloadExtractStage",
-    "CommonCrawlDownloadExtractStage",
-    "DocumentDownloadExtractStage",
-    "DocumentDownloader",
-    "DocumentExtractor",
-    "DocumentIterator",
-    "URLGenerator",
-    "WikipediaDownloadExtractStage",
-]
+_LAZY = {
+    "DocumentDownloader": (".base.download", "DocumentDownloader"),
+    "DocumentDownloadExtractStage": (".base.stage", "DocumentDownloadExtractStage"),
+    "DocumentExtractor": (".base.extract", "DocumentExtractor"),
+    "DocumentIterator": (".base.iterator", "DocumentIterator"),
+    "URLGenerator": (".base.url_generation", "URLGenerator"),
+    "ArxivDownloadExtractStage": (".arxiv.stage", "ArxivDownloadExtractStage"),
+    "CommonCrawlDownloadExtractStage": (".common_crawl.stage", "CommonCrawlDownloadExtractStage"),
+    "WikipediaDownloadExtractStage": (".wikipedia.stage", "WikipediaDownloadExtractStage"),
+}
+
+__all__ = list(_LAZY)
+
+
+def __getattr__(name: str) -> object:
+    if name not in _LAZY:
+        raise AttributeError(name)
+    module, attribute = _LAZY[name]
+    value = getattr(import_module(module, __name__), attribute)
+    globals()[name] = value
+    return value

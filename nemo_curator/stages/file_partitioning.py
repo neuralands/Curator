@@ -56,6 +56,9 @@ class FilePartitioningStage(ProcessingStage[EmptyTask, FileGroupTask]):
         Maximum number of partitions to create.
     include_file_size: bool = False
         Include each partition's total file size as ``task_weight`` metadata.
+    filter_by_extension: bool = True
+        Apply ``file_extensions`` to discovery. Disable only for an explicit,
+        prevalidated inventory such as sealed compound-format originals.
     """
 
     file_paths: str | list[str]
@@ -66,6 +69,7 @@ class FilePartitioningStage(ProcessingStage[EmptyTask, FileGroupTask]):
     limit: int | None = None
     name: str = "file_partitioning"
     include_file_size: bool = False
+    filter_by_extension: bool = True
 
     def __post_init__(self):
         """Initialize default values."""
@@ -202,7 +206,7 @@ class FilePartitioningStage(ProcessingStage[EmptyTask, FileGroupTask]):
             output_ls = get_all_file_paths_and_size_under(
                 self.file_paths,
                 recurse_subdirectories=True,
-                keep_extensions=self.file_extensions,
+                keep_extensions=self.file_extensions if self.filter_by_extension else None,
                 storage_options=self.storage_options,
                 sort_by_size=sort_by_size,
             )
@@ -213,7 +217,7 @@ class FilePartitioningStage(ProcessingStage[EmptyTask, FileGroupTask]):
                     get_all_file_paths_and_size_under(
                         path,
                         recurse_subdirectories=False,
-                        keep_extensions=self.file_extensions,
+                        keep_extensions=self.file_extensions if self.filter_by_extension else None,
                         storage_options=self.storage_options,
                         sort_by_size=sort_by_size,
                     )

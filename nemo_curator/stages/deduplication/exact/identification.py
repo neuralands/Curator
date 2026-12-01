@@ -69,6 +69,13 @@ class ExactDuplicateIdentification(DeduplicationIO, ShuffleStage):
         If None spilling is disabled.
     enable_statistics
         Whether the underlying rapidsmpf shuffler should collect shuffle statistics.
+    precomputed_hash_field
+        Optional existing content hash column. When set, use it as the shuffle
+        key instead of MD5; normalize_text must be False. Hash correctness and
+        collision policy belong to the upstream producer.
+    order_fields
+        Optional columns defining ascending representative priority within each
+        duplicate group. Include a unique tie-breaker for deterministic results.
     """
 
     name = "ExactDuplicateIds"
@@ -88,6 +95,9 @@ class ExactDuplicateIdentification(DeduplicationIO, ShuffleStage):
         spill_memory_limit: int | Literal["auto"] | None = "auto",
         enable_statistics: bool = False,
         use_async_memory: bool = True,
+        *,
+        precomputed_hash_field: str | None = None,
+        order_fields: list[str] | None = None,
     ):
         if not assign_id and id_field is None:
             msg = "id_field must be provided if assign_id is False"
@@ -97,6 +107,19 @@ class ExactDuplicateIdentification(DeduplicationIO, ShuffleStage):
             raise ValueError(msg)
 
         self.text_field = text_field
+        if precomputed_hash_field is not None and (
+            not isinstance(precomputed_hash_field, str) or not precomputed_hash_field or normalize_text
+        ):
+            msg = "A precomputed hash needs a nonempty column name and normalize_text=False"
+            raise ValueError(msg)
+        if order_fields is not None and (
+            not isinstance(order_fields, list)
+            or any(not isinstance(field, str) or not field for field in order_fields)
+        ):
+            msg = "order_fields must contain nonempty column names"
+            raise ValueError(msg)
+        self.precomputed_hash_field = precomputed_hash_field
+        self.order_fields = list(dict.fromkeys(order_fields or []))
         self.input_filetype = input_filetype
         self.assign_id_field = assign_id
         self.id_field = id_field if id_field is not None else CURATOR_DEDUP_ID_STR
@@ -127,6 +150,8 @@ class ExactDuplicateIdentification(DeduplicationIO, ShuffleStage):
         if len(df) == 0:
             # return empty dataframe with id column
             return df[[self.id_field]]
+        if self.order_fields:
+            df = df.sort_values(self.order_fields, ignore_index=True)
         removal_ids = df[df[EXACT_DUPLICATE_GROUP_FIELD].duplicated(keep="first")][self.id_field]
         removal_ids = removal_ids.sort_values(ignore_index=True)
         return removal_ids.to_frame()
@@ -164,11 +189,17 @@ class ExactDuplicateIdentification(DeduplicationIO, ShuffleStage):
             DataFrame containing the id_field and text_field columns.
         """
         self._check_actor_obj()
-        hashed_df = df[[self.id_field]]
-        text_for_hash = df[self.text_field]
-        if self.normalize_text:
-            text_for_hash = normalize_text(text_for_hash)
-        hashed_df[EXACT_DUPLICATE_GROUP_FIELD] = text_for_hash.hash_values(method="md5")
+        hashed_df = df[list(dict.fromkeys([self.id_field, *self.order_fields]))].copy()
+        if self.precomputed_hash_field is not None:
+            if df[self.precomputed_hash_field].isna().any():
+                msg = "Precomputed content hashes cannot contain null values"
+                raise ValueError(msg)
+            hashed_df[EXACT_DUPLICATE_GROUP_FIELD] = df[self.precomputed_hash_field]
+        else:
+            text_for_hash = df[self.text_field]
+            if self.normalize_text:
+                text_for_hash = normalize_text(text_for_hash)
+            hashed_df[EXACT_DUPLICATE_GROUP_FIELD] = text_for_hash.hash_values(method="md5")
         self.output_columns = list(hashed_df.columns)
         self._actor_obj.insert_chunk(hashed_df, self.output_columns)
 
@@ -185,7 +216,15 @@ class ExactDuplicateIdentification(DeduplicationIO, ShuffleStage):
         cudf.DataFrame
             DataFrame containing the id_field and text_field columns.
         """
-        input_columns = [self.text_field] if self.assign_id_field else [self.text_field, self.id_field]
+        input_columns = list(
+            dict.fromkeys(
+                [
+                    self.precomputed_hash_field or self.text_field,
+                    *([] if self.assign_id_field else [self.id_field]),
+                    *self.order_fields,
+                ]
+            )
+        )
         if self.input_filetype == "jsonl":
             read_func = self.read_jsonl
         elif self.input_filetype == "parquet":

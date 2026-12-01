@@ -1,0 +1,75 @@
+---
+description: "封存外部交接证据和当前语料引用，保持 L0–L4 验收边界"
+categories: ["tutorials"]
+tags: ["pretraining", "provenance", "data-curation"]
+personas: ["data-scientist-focused", "mle-focused"]
+difficulty: "advanced"
+content_type: "tutorial"
+modality: "text-only"
+---
+
+# 外部交接、Pool 引用与来源拆分
+
+`import-pool` 校验并封存外部文件、CPT 报告和批准决定，不运行训练，不签发本项目的分层或训练验收。
+
+| 提供的输入 | 命令结果 | 后续动作 |
+| --- | --- | --- |
+| 外部 Parquet 分片，即使附有 completed 去污报告和 approved 决定 | 原字节封存为 **L0**；返回 `l0_imported_processing_required`，不修改已有 Pool | 按来源配方重新 normalize，再在固定原数据 Pool 和真实 eval 下执行 dedup/decontam，满足当前证据后才发布 L2。 |
+| 同一 store 中已通过当前发布规则的 L2 及以上正文引用 | 可以发布附外部证据的不可变 **curation Pool 引用清单** | 继续主线对应边界；`eligible_for_training=false`，不代表正式训练准入。 |
+
+常规新增来源直接使用主线 L0 接入，支持的原格式不要求预先转成 Parquet。此交接入口专门接收外部 Parquet 和已有语料引用；外部旧 `level`、ID 或“已清洗”标签保留在原件中，不作为本项目验收事实。
+
+## 调用与恢复
+
+在已安装本 fork 的环境中执行，store 位于源码仓库外的个人持久化目录：
+
+```bash
+python -m curator_pretrain import-pool --root /absolute/path/store --manifest /absolute/path/import.json
+```
+
+用 `inspect --root ... --artifact-id ...` 重新校验产物。保留完整 `ArtifactRef`（ID、相对路径、manifest SHA-256）。成功退出后也必须检查 `status`；缺少真实 sealed eval 时仍等待，名称清单不能代替材料。配置/契约错误返回 2。
+
+恢复附加 `--resume-run-id run_...`，要求代码、有效参数、输入和证据未变；改变后开启新 run。旧结果不覆盖。失败 attempt 和已封存证据可检查，不自动视为最终完成。
+
+## 清单与证据
+
+清单为控制元数据 JSON，`schema_version="1.0"`，字段如下：
+
+| 字段 | 定义与要求 |
+| --- | --- |
+| `eval_manifest` | 按当前 eval 契约完整封存的实际清单；相对路径以导入清单目录为基准。参考表用 Parquet，固定范围、split、revision、提取器及覆盖证据。 |
+| `previous_pool` | `null` 或同一 store 的完整旧 Pool 引用；保持历史版本。 |
+| `candidates` | 非空列表；每个来源与 revision 组合在本次只出现一次。 |
+| `source_id`、`revision` | 每候选的非空来源身份和固定版本。 |
+| `documents.files` | 有序分片列表，每项 `path`、`sha256`，均为实际 Parquet，不可重复；与下一项二选一。 |
+| `documents.artifact_ref` | 当前真实 L2 及以上正文完整引用；来源、版本必须与候选一致。旧批准不能替代现行层级证据。 |
+| `data_types`、`language` | 文件候选内容标签和语言；默认分别为 `["other"]`、`null`。标签不授予层级。 |
+| `decontamination` | 文件候选提供 `{path, sha256}`；已有正文引用不重复提供，直接读取真实去污绑定。外部报告仅保存其声明。 |
+| `evaluation`、`decision` | 外部 `{path, sha256}` 或已有交接证据的 `{artifact_ref: 完整引用}`；绑定同一候选和 eval。 |
+| `artifact_io` | 可选工程参数覆盖；完整有效值冻结在 run。定义和建议值在仓库 `recipes/pretrain/parameters/02-clean-dedup-decontam.md`。 |
+
+每份文件证据提供 `schema_version="1.0"`、`candidate_digest`、`eval_manifest_sha256`。后者是实际 eval 清单文件的 SHA-256；正文产物的对应字段名为 `evaluation_manifest_sha256`。
+
+文件候选的 `candidate_digest(source_id, revision, shards)` 对来源、版本和**有序**分片 `{sha256, bytes}` 列表作规范 JSON SHA-256，不含本地路径；已有正文候选则对完整引用作规范 JSON SHA-256。改变分片或顺序要重新出具绑定证据。
+
+去污文件证据需 `status="completed"` 和非空 `policy_version`。CPT 报告需 `status="completed"`、`experiment_id`、`experiment`、`control_fingerprint`、`effective_tokens`、有限数值 `metrics`。`control_fingerprint` 为完整实验控制的规范 SHA-256；baseline/candidate 实际有效 token 数均须等于 `effective_token_budget`。控制须固定 Base、tokenizer、训练配置、背景 Mixture、seed 和预算等，字段由实际实验协议给定。
+
+批准文件需 `decision="approved"`、非空 `decision_policy_version` 和绑定 CPT 报告的 `report_sha256`。CPT 可附非空 `evidence_files`，其文件哈希也被校验。完成报告或外部批准仍不构成本项目训练准入。
+
+`experiment` 有且只有五项：`base_checkpoint` 和 `tokenizer` 各含非空 `id`、固定 `revision`；`effective_token_budget` 是每个分支真正参与训练的 token 数，为正整数；`seed` 是实验整数种子；`training_parameters` 是有限 JSON 对象，保存训练配置及背景 Mixture 的实际版本和权重。导入不替贡献者设置这些实验值；必须来自已经完成的同一配对实验。
+
+## 存储与验收
+
+外部原分片按原字节保存在 L0 `raw/`，记录真实清单及 SHA-256；L1 起的数据表用 Parquet。证据原字节保存在 `attributes/*.parquet` 的二进制 payload 列，控制清单保存在 `reports/*.parquet`。L1 以上没有 `raw/pool.json` 或二进制正式数据集。
+
+Pool、外部证据、来源拆分清单和域/索引映射都是无 `level` 的 `artifact_kind="handoff"`，其 Parquet 控制表与 metadata 一致。Pool 引用正文、报告、历史 Pool 和全局身份校验证明；发布前用 SQLite 磁盘主键检查候选及历史全部业务 ID。`verify_pool` 检查不可变文件、当前正文边界和报告绑定。引用清单不改变正文、政策或层级。
+
+## 来源合流与拆分
+
+`merge_documents(snapshot, refs)` 合流直接输入的当前 **L1** 正文，保留原分片、来源和 lineage，检查全局业务 ID。结果仍是 L1，必须重新跨源去重去污；不能拼接多个 L2 就宣称新的联合语料已验收。
+
+`partition_sources(snapshot, parent, sources)` 将未分词正文按来源拆成 view。`sources` 各项声明 `source_id`、固定 `revision`（未知可为 `null`），不用文件名选择策略。返回 metadata 由 `snapshot.commit(...)` 提交，再用 `verify_source_partitions(store, index_ref, sources, parent)` 复核；空来源返回 `None`。
+
+view 继承原层级、全部列类型和完整记录、政策及证据，不改写正文、不升级层级；DF 仍指向该来源的 normalized 祖先。正文拆分只解码一次，LRU 限制活跃来源 writer，磁盘 ID 索引检查全局重复；前后完整性检查保留。
+
+`shard_rows` 为目标分片行数，`maximum_open_writers` 为来源槽位数（每槽正文、lineage 两个文件）；省略时使用阶段② `artifact_io`，设置保存在 view 中。物理分片不重定义 Marin normalized 分区或 DF 样本。当前发布仍有有界 cohort 检查，CPU 合成验证不表示 GPU、完整 eval、模型效果或 TB 级生产验收已完成。

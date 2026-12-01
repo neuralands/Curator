@@ -1,0 +1,39 @@
+{
+  "schema_version": "1.0",
+  "stage": 1,
+  "version": "1",
+  "parameters": {
+    "normalize": {
+      "text_conversion": "utf8_replace_else_str",
+      "max_whitespace_run_chars": 128,
+      "bare": false,
+      "drop_fields": [],
+      "dedup_mode": "exact",
+      "target_partition_bytes": 268435456
+    },
+    "reader": {
+      "json_mode": "lines",
+      "version": "1",
+      "html_extractor": "resiliparse",
+      "html_extractor_kwargs": {
+        "required_stopword_density": 0.32,
+        "main_content": true,
+        "alt_texts": false
+      },
+      "max_record_bytes": 8388608,
+      "max_decoded_bytes": 268435456,
+      "max_archive_members": 4096,
+      "archive_members": [
+        "*"
+      ]
+    },
+    "execution": {
+      "parquet_batch_rows": 1024,
+      "arrow_use_threads": false
+    },
+    "limits": {
+      "max_records": 5000,
+      "max_input_bytes": 67108864
+    }
+  }
+}

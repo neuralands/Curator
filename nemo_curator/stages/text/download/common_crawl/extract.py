@@ -18,9 +18,6 @@ from loguru import logger
 
 from nemo_curator.stages.text.download import DocumentExtractor
 from nemo_curator.stages.text.download.html_extractors import HTMLExtractorAlgorithm
-from nemo_curator.stages.text.download.html_extractors.justext import JusTextExtractor
-from nemo_curator.stages.text.download.html_extractors.resiliparse import ResiliparseExtractor
-from nemo_curator.stages.text.download.html_extractors.trafilatura import TrafilaturaExtractor
 from nemo_curator.stages.text.download.html_extractors.utils import get_stop_list_dict
 from nemo_curator.stages.text.download.utils import decode_html, lang_detect
 
@@ -35,14 +32,22 @@ class CommonCrawlHTMLExtractor(DocumentExtractor):
         super().__init__()
         algorithm_kwargs = algorithm_kwargs or {}
         if algorithm is None:
+            from nemo_curator.stages.text.download.html_extractors.justext import JusTextExtractor
+
             logger.warning("No algorithm provided, using justext with default parameters")
             algorithm = JusTextExtractor()
         elif isinstance(algorithm, str):
             if algorithm == "justext":
+                from nemo_curator.stages.text.download.html_extractors.justext import JusTextExtractor
+
                 algorithm = JusTextExtractor(**algorithm_kwargs)
             elif algorithm == "resiliparse":
+                from nemo_curator.stages.text.download.html_extractors.resiliparse import ResiliparseExtractor
+
                 algorithm = ResiliparseExtractor(**algorithm_kwargs)
             elif algorithm == "trafilatura":
+                from nemo_curator.stages.text.download.html_extractors.trafilatura import TrafilaturaExtractor
+
                 algorithm = TrafilaturaExtractor(**algorithm_kwargs)
             else:
                 msg = f"Invalid algorithm: {algorithm}"

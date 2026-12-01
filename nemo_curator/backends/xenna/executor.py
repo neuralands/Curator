@@ -43,10 +43,10 @@ class XennaExecutor(BaseExecutor):
             config (dict[str, Any], optional): Configuration dictionary with options like:
                 - logging_interval: Seconds between status logs (default: 60)
                 - ignore_failures: Whether to continue on failures (default: False)
-                - max_workers_per_stage: Max workers per stage (default: None)
                 - execution_mode: 'streaming' or 'batch' (default: 'streaming')
                 - cpu_allocation_percentage: CPU allocation ratio (default: 0.95)
                 - autoscale_interval_s: Auto-scaling interval (default: 180)
+                Stage worker sizing uses num_workers()/num_workers_per_node().
             ignore_head_node (bool, optional): Whether to ignore the head node (default: False)
                 Not supported by XennaExecutor. Raises an error if set to True.
         """

@@ -102,7 +102,6 @@ class Score(ProcessingStage[DocumentBatch, DocumentBatch]):
 
         if df.empty:
             logger.info(f"Empty dataset for batch {batch.task_id}")
-            return batch
 
         for score_fn_i, text_field_i, score_field_i in zip(
             self.score_fn, self.text_field, self.score_field, strict=True

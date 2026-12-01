@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "curator-pretrain"
+version = "0.10.0"
+description = "NeMo-native pretraining recipes, provenance adapters and CPU golden references"
+requires-python = ">=3.12,<3.14"
+dependencies = ["numpy>=2", "pyarrow>=23,<24", "xxhash>=3.5", "pydantic>=2.8,<3", "packaging>=24"]
+
+[project.optional-dependencies]
+raw_readers = ["zstandard>=0.24,<1"]
+
+[project.scripts]
+curator-pretrain = "curator_pretrain.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["curator_pretrain*"]
+
+[tool.ruff]
+extend = "../../pyproject.toml"
+
+[tool.ruff.lint]
+extend-ignore = ["INP001"]

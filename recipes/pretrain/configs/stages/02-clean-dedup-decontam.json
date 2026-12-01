@@ -1,0 +1,63 @@
+{
+  "schema_version": "1.0",
+  "stage": 2,
+  "version": "2",
+  "parameters": {
+    "dedup": {
+      "minhash": {
+        "ngram_size": 5,
+        "num_perms": 286,
+        "num_bands": 26,
+        "seed": 42,
+        "text_cap_chars": 500000
+      },
+      "verification": {
+        "rule_version": "containment_ngram3_v2",
+        "ngram_size": 3,
+        "minimum_containment": 0.75,
+        "exact_scan_maximum": 256,
+        "probe_ngrams": 32,
+        "maximum_posting_length": 512,
+        "maximum_candidates": 32
+      },
+      "limits": {
+        "maximum_document_chars": 8388608,
+        "maximum_cluster_chars": 268435456,
+        "max_cluster_size": 100000
+      },
+      "keep_fuzzy_duplicates": false
+    },
+    "decontamination": {
+      "mode": "word_ngram",
+      "ngram_length": 13,
+      "stride": 0,
+      "paragraph_delimiter": "\n\n",
+      "overlap_threshold": 0.5,
+      "min_matched_features": 2,
+      "min_short_exact_tokens": 3,
+      "feature_hash": "blake2b_64_big_endian",
+      "estimated_feature_count": 50000000,
+      "false_positive_rate": 1e-9,
+      "common_features": {
+        "source_sample_docs": 5000,
+        "source_common_fraction": 0.005,
+        "source_common_min_abs": 5,
+        "global_sample_docs": 1000000,
+        "global_common_min_abs": 50,
+        "global_common_min_sources": 3,
+        "sample_order": "normalized_shard_then_row"
+      }
+    },
+    "rules": null,
+    "eval_reference": {"batch_rows": 1024},
+    "artifact_io": {
+      "parquet_batch_rows": 1024,
+      "mapping_batch_rows": 8192,
+      "partition_shard_rows": 65536,
+      "maximum_open_writers": 16,
+      "sqlite_cache_kib": 16384,
+      "index_chunk_sequences": 65536,
+      "max_evidence_bytes": 16777216
+    }
+  }
+}

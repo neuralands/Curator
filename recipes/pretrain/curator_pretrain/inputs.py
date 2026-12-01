@@ -1,0 +1,117 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Contributor inputs refer to sealed, normalized L1 tables in the artifact store."""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+import pyarrow as pa
+import pyarrow.parquet as pq
+
+from .artifacts import validate_tracing_columns
+from .contracts import LEVEL_SCHEMA_VERSION, ArtifactRef, ContractError, validate_level_metadata
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from .artifacts import ArtifactStore
+
+
+def resolve_l0_inputs(store: ArtifactStore, artifact_ids: list[str], source_ids: set[str]) -> tuple[ArtifactRef, ...]:
+    if len(set(artifact_ids)) != len(artifact_ids):
+        msg = "Fixed L0 input identities must be distinct"
+        raise ContractError(msg)
+    refs, seen_sources = [], set()
+    for identity in artifact_ids:
+        ref = store.resolve(identity)
+        metadata = store.verify(ref)["metadata"]
+        validate_level_metadata(metadata)
+        source = metadata.get("source_id")
+        if metadata["level"] != "L0" or source not in source_ids:
+            msg = "Each fixed L0 must be raw and have a matching source field/profile configuration"
+            raise ContractError(msg)
+        if source in seen_sources:
+            msg = "One run accepts one raw snapshot per source; compare raw versions in separate runs"
+            raise ContractError(msg)
+        seen_sources.add(source)
+        refs.append(ref)
+    return tuple(refs)
+
+
+def _partition_ids(path: Path, allowed_levels: frozenset[str] = frozenset({"L1"})) -> set[str]:
+    parquet = pq.ParquetFile(path)
+    names = parquet.schema_arrow.names
+    if "text" not in names or not (
+        pa.types.is_string(parquet.schema_arrow.field("text").type)
+        or pa.types.is_large_string(parquet.schema_arrow.field("text").type)
+    ):
+        msg = "A normalized L1 must contain document text"
+        raise ContractError(msg)
+    table = parquet.read(
+        columns=[
+            name for name in names if name.startswith("trace_") or name in {"level", "level_schema_version", "text"}
+        ]
+    )
+    validate_tracing_columns(table)
+    if table["text"].null_count:
+        msg = "Normalized L1 text must be non-null; malformed records belong to the errors channel"
+        raise ContractError(msg)
+    ids = table["trace_record_id"].to_pylist()
+    if len(set(ids)) != len(ids):
+        msg = "Normalized L1 business identities must be unique"
+        raise ContractError(msg)
+    if not set(table["level"].to_pylist()) <= allowed_levels:
+        msg = "Fixed-input records do not match the allowed input data levels"
+        raise ContractError(msg)
+    return set(ids)
+
+
+def _ready_metadata(metadata: dict) -> None:
+    validate_level_metadata(metadata)
+    if metadata.get("selection_status") == "pending" or metadata.get("normalization_order_status") == "pending":
+        msg = "Fixed L1/Pool inputs cannot be an unselected or unordered working snapshot; use the final clean/normalize result"
+        raise ContractError(msg)
+    from .boundaries import PUBLICATION_SCHEMA_VERSION
+
+    if metadata.get("publication_schema_version") != PUBLICATION_SCHEMA_VERSION:
+        msg = "Fixed L1/L2 inputs must have passed the current publication gates; preserve and reprocess legacy artifacts"
+        raise ContractError(msg)
+
+
+def resolve_l1_inputs(
+    store: ArtifactStore,
+    artifact_ids: list[str],
+    *,
+    maximum_records: int | None = None,
+    maximum_input_bytes: int | None = None,
+    allowed_levels: frozenset[str] = frozenset({"L1"}),
+) -> tuple[ArtifactRef, ...]:
+    if not artifact_ids or len(set(artifact_ids)) != len(artifact_ids):
+        msg = "Fixed-L1 processing needs a nonempty list of distinct artifact IDs"
+        raise ContractError(msg)
+    refs = []
+    input_bytes = 0
+    identities: set[str] = set()
+    for artifact_id in artifact_ids:
+        ref = store.resolve(artifact_id)
+        manifest = store.verify(ref)
+        _ready_metadata(manifest["metadata"])
+        paths = sorted((store.root / ref.relative_path / "data").glob("*.parquet"))
+        if manifest["metadata"].get("level") not in allowed_levels or not paths:
+            msg = f"Use a sealed normalized L1 under schema {LEVEL_SCHEMA_VERSION}, not L0 raw files or a later level"
+            raise ContractError(msg)
+        if maximum_records is not None and manifest["counts"]["data"] > maximum_records:
+            msg = "Fixed L1 exceeds the current coordinator record bound"
+            raise ContractError(msg)
+        input_bytes += sum(path.stat().st_size for path in paths)
+        if maximum_input_bytes is not None and input_bytes > maximum_input_bytes:
+            msg = "Fixed L1 data shards exceed the configured input byte bound"
+            raise ContractError(msg)
+        for path in paths:
+            batch_ids = _partition_ids(path, allowed_levels)
+            if identities & batch_ids:
+                msg = "Normalized L1 business identities must be unique across all inputs and shards"
+                raise ContractError(msg)
+            identities.update(batch_ids)
+        refs.append(ref)
+    return tuple(refs)

@@ -1,0 +1,863 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Immutable snapshots and per-application attempts on a shared filesystem."""
+
+from __future__ import annotations
+
+import importlib.metadata
+import importlib.util
+import json
+import os
+import platform
+import shutil
+import subprocess
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+import pyarrow as pa
+import pyarrow.compute as pc
+import pyarrow.parquet as pq
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+    from typing import BinaryIO
+
+from .contracts import (
+    L3_ATTRIBUTE_COLUMNS,
+    LEVEL_SCHEMA_VERSION,
+    LEVELS,
+    PROTECTED_COLUMNS,
+    ArtifactRef,
+    ContractError,
+    assert_level,
+    canonical_json,
+    digest,
+    file_sha256,
+    new_id,
+    validate_id,
+    validate_level_metadata,
+)
+
+CHANNELS = frozenset({"data", "attributes", "reports", "lineage", "decisions", "rejected", "errors"})
+RECORD_COLUMN_TYPES = {
+    name: pa.string()
+    for name in sorted(
+        PROTECTED_COLUMNS
+        | {
+            "text",
+            "trace_source_record_id",
+            "trace_source_revision",
+            "trace_source_locator",
+            "source_payload_json",
+            "language",
+            "id",
+            "trace_processing_profile",
+            "trace_processing_profile_sha256",
+        }
+    )
+}
+RECORD_COLUMN_TYPES["data_types"] = pa.list_(pa.string())
+RECORD_COLUMN_TYPES["trace_keep_fuzzy_duplicates"] = pa.bool_()
+
+
+def _validate_payload_format(relative: Path, metadata: dict[str, Any]) -> None:
+    channel = relative.parts[0]
+    if channel in CHANNELS and relative.suffix != ".parquet":
+        msg = f"Published {channel} tables must use Parquet; original source bytes belong in L0 raw/"
+        raise ContractError(msg)
+    if channel == "raw" and metadata.get("level") != "L0":
+        msg = "L1 and above reference original bytes through their L0 ancestry; raw files must stay in L0"
+        raise ContractError(msg)
+
+
+def validate_tracing_columns(table: pa.Table) -> None:
+    if not set(table.column_names).issuperset(PROTECTED_COLUMNS):
+        msg = "A text result cannot discard protected tracing columns"
+        raise ContractError(msg)
+    for name in PROTECTED_COLUMNS:
+        column = table[name]
+        value_type = column.type.value_type if pa.types.is_dictionary(column.type) else column.type
+        if (
+            not (pa.types.is_string(value_type) or pa.types.is_large_string(value_type))
+            or column.null_count
+            or pc.any(pc.equal(column, "")).as_py()
+        ):
+            msg = f"Protected tracing column {name!r} needs nonempty string values"
+            raise ContractError(msg)
+    if not set(table["level"].to_pylist()) <= LEVELS:
+        msg = "Record levels must be L0-L4"
+        raise ContractError(msg)
+    if not set(table["level_schema_version"].to_pylist()) <= {LEVEL_SCHEMA_VERSION}:
+        msg = "Record data levels use a legacy or unsupported schema"
+        raise ContractError(msg)
+
+
+def table_from_rows(rows: list[dict[str, Any]]) -> pa.Table:
+    columns = dict.fromkeys(name for row in rows for name in row) if rows else dict(RECORD_COLUMN_TYPES)
+    return pa.table(
+        {name: pa.array([row.get(name) for row in rows], type=RECORD_COLUMN_TYPES.get(name)) for name in columns}
+    )
+
+
+def _json_new(path: Path, value: object) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(new_id(".write"))
+    try:
+        with temporary.open("xb") as stream:
+            stream.write(canonical_json(value) + b"\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.link(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def _now() -> str:
+    return datetime.now(UTC).isoformat()
+
+
+def capture_code(repository: Path, recipe_dir: Path) -> tuple[dict[str, Any], bytes, dict[str, bytes]]:
+    """Capture tracked changes AND new recipe sources; never dump environment secrets."""
+    commit = subprocess.check_output(["git", "-C", str(repository), "rev-parse", "HEAD"], text=True).strip()  # noqa: S603,S607
+    patch = subprocess.check_output(["git", "-C", str(repository), "diff", "--binary", "HEAD"])  # noqa: S603,S607
+    implementation_patch = subprocess.check_output(  # noqa: S603
+        ["git", "-C", str(repository), "diff", "--binary", "HEAD", "--", "*.py", "*.toml", "uv.lock"],  # noqa: S607
+    )
+    sources = {}
+    for path in sorted(recipe_dir.rglob("*")):
+        if path.is_file() and path.suffix in {".py", ".toml", ".json"} and "__pycache__" not in path.parts:
+            sources[path.relative_to(repository).as_posix()] = path.read_bytes()
+    versions = {}
+    for name in (
+        "numpy",
+        "pyarrow",
+        "pydantic",
+        "xxhash",
+        "marin-dupekit",
+        "marin-dupekit-native",
+        "nemo-curator",
+        "ray",
+        "cosmos-xenna",
+        "warcio",
+        "resiliparse",
+        "trafilatura",
+        "jusText",
+        "pycld2",
+        "zstandard",
+        "lxml",
+        "lxml_html_clean",
+        "beautifulsoup4",
+        "charset_normalizer",
+        "pandas",
+        "transformers",
+        "packaging",
+        "cudf-cu12",
+        "cudf-streaming-cu12",
+        "pylibcugraph-cu12",
+        "pylibraft-cu12",
+        "rapidsmpf-cu12",
+        "cupy-cuda12x",
+        "rmm-cu12",
+        "cudf-cu13",
+        "cudf-streaming-cu13",
+        "pylibcugraph-cu13",
+        "pylibraft-cu13",
+        "rapidsmpf-cu13",
+        "cupy-cuda13x",
+        "rmm-cu13",
+    ):
+        try:
+            versions[name] = importlib.metadata.version(name)
+        except importlib.metadata.PackageNotFoundError:
+            versions[name] = None
+    source_hashes = {name: digest_bytes(data) for name, data in sources.items()}
+    native_hashes = {}
+    for name in ("dupekit", "dupekit_native"):
+        spec = importlib.util.find_spec(name)
+        if spec and spec.origin and Path(spec.origin).is_file():
+            native_hashes[name] = file_sha256(Path(spec.origin))
+    status = subprocess.check_output(  # noqa: S603
+        ["git", "-C", str(repository), "status", "--porcelain", "--", str(recipe_dir)],  # noqa: S607
+        text=True,
+    )
+    code = {
+        "commit": commit,
+        "dirty": bool(patch or status.strip()),
+        "patch_sha256": digest_bytes(patch),
+        "implementation_patch_sha256": digest_bytes(implementation_patch),
+        "source_files": source_hashes,
+        "dependencies": versions,
+        "native_modules_sha256": native_hashes,
+        "python": platform.python_version(),
+        "platform": platform.platform(),
+    }
+    return code, patch, sources
+
+
+def code_identity(code: dict[str, Any]) -> dict[str, Any]:
+    return {key: value for key, value in code.items() if key not in {"dirty", "patch_sha256"}}
+
+
+def digest_bytes(value: bytes) -> str:
+    import hashlib
+
+    return hashlib.sha256(value).hexdigest()
+
+
+@dataclass(frozen=True)
+class Application:
+    pipeline_run_id: str
+    application_id: str
+    artifact_id: str
+    operation: str
+    parameters: dict[str, Any]
+    inputs: tuple[ArtifactRef, ...]
+    recipe_fingerprint: str
+    relative_path: str
+
+
+class Snapshot:
+    def __init__(self, store: ArtifactStore, application: Application, attempt_id: str, work: Path):
+        self.store = store
+        self.application = application
+        self.attempt_id = attempt_id
+        self.work = work
+        self.counts: dict[str, int] = {}
+        self._next_parts: dict[str, int] = {}
+        self._closed = False
+
+    @contextmanager
+    def _partition_output(self, channel: str) -> Iterator[tuple[Path, BinaryIO]]:
+        """Allocate shards for this coordinator; concurrent writers are not supported."""
+        created_path = None
+        try:
+            folder = self.work / channel
+            folder.mkdir(exist_ok=True)
+            part = self._next_parts.get(channel)
+            if part is None:
+                part = len(list(folder.glob("*.parquet")))
+            path = folder / f"part-{part:06d}.parquet"
+            with path.open("xb") as writer:
+                created_path = path
+                yield path, writer
+        except BaseException:
+            self._next_parts.pop(channel, None)
+            if created_path is not None:
+                created_path.unlink(missing_ok=True)
+            raise
+        else:
+            self._next_parts[channel] = part + 1
+
+    def write_rows(self, channel: str, rows: list[dict[str, Any]]) -> None:
+        if self._closed or channel not in CHANNELS:
+            msg = "Cannot write a closed snapshot or an unknown channel"
+            raise ContractError(msg)
+        table = table_from_rows(rows)
+        if channel == "data" and "text" in table.column_names:
+            validate_tracing_columns(table)
+        with self._partition_output(channel) as (_, writer):
+            pq.write_table(table, writer, compression="zstd")
+        self.counts[channel] = self.counts.get(channel, 0) + table.num_rows
+
+    def copy_raw(self, source: Path, relative_name: str, expected_sha256: str) -> None:
+        if self._closed:
+            msg = "Snapshot is closed"
+            raise ContractError(msg)
+        relative = Path(relative_name)
+        if relative.is_absolute() or ".." in relative.parts:
+            msg = "Raw file path escapes snapshot"
+            raise ContractError(msg)
+        target = self.work / "raw" / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with source.open("rb") as reader, target.open("xb") as writer:
+            shutil.copyfileobj(reader, writer)
+            writer.flush()
+            os.fsync(writer.fileno())
+        if file_sha256(target) != expected_sha256 or file_sha256(source) != expected_sha256:
+            msg = f"Source changed during snapshot: {source}"
+            raise ContractError(msg)
+
+    def import_parquet(self, channel: str, source: Path, expected_sha256: str) -> Path:
+        if self._closed or channel not in CHANNELS or file_sha256(source) != expected_sha256:
+            msg = "Cannot adopt an invalid fragment or write a closed snapshot"
+            raise ContractError(msg)
+        parquet = pq.ParquetFile(source)
+        names = set(parquet.schema_arrow.names)
+        if channel == "data":
+            if not {"text", "input_ids"} & names:
+                msg = "A document fragment needs text or tokenized input_ids"
+                raise ContractError(msg)
+            columns = sorted(PROTECTED_COLUMNS & names)
+            validate_tracing_columns(pa.Table.from_batches([], schema=parquet.schema_arrow).select(columns))
+            for batch in parquet.iter_batches(columns=columns, batch_size=1024):
+                validate_tracing_columns(pa.Table.from_batches([batch]))
+        with self._partition_output(channel) as (target, writer):
+            with source.open("rb") as reader:
+                shutil.copyfileobj(reader, writer)
+                writer.flush()
+                os.fsync(writer.fileno())
+            if file_sha256(target) != expected_sha256:
+                msg = "Fragment changed while copying"
+                raise ContractError(msg)
+        self.counts[channel] = self.counts.get(channel, 0) + parquet.metadata.num_rows
+        return target
+
+    def _validate_storage(self, metadata: dict[str, Any]) -> None:
+        for channel in CHANNELS:
+            folder = self.work / channel
+            for path in folder.rglob("*"):
+                if path.is_file():
+                    _validate_payload_format(path.relative_to(self.work), metadata)
+        if (self.work / "raw").exists() and metadata.get("level") != "L0":
+            msg = "L1 and above reference original bytes through their L0 ancestry; raw files must stay in L0"
+            raise ContractError(msg)
+
+    def _validate_levels(self, metadata: dict[str, Any]) -> None:
+        self._validate_storage(metadata)
+        kind = metadata.get("artifact_kind", "corpus")
+        if kind == "handoff":
+            from .handoffs import validate_handoff
+
+            validate_handoff(self, metadata)
+            return
+        if kind == "report":
+            from .reports import validate_report
+
+            validate_report(self, metadata)
+            return
+        if kind == "attributes":
+            self._validate_attribute_artifact(metadata)
+            return
+        if kind != "corpus":
+            msg = "An artifact must declare corpus, attributes, report or handoff kind"
+            raise ContractError(msg)
+        validate_level_metadata(metadata)
+        if metadata["level"] == "L0":
+            if not (self.work / "raw").exists() or (self.work / "data").exists():
+                msg = "L0 preserves original files; normalized data belongs to L1"
+                raise ContractError(msg)
+            return
+        paths = sorted((self.work / "data").glob("*.parquet"))
+        if not paths:
+            msg = "L1 and above need a materialized data table, including for empty results"
+            raise ContractError(msg)
+        for path in paths:
+            self._validate_corpus_partition(path, metadata["level"], metadata.get("representation", "text"))
+        if metadata.get("representation") == "tokenized":
+            self._validate_tokenized_parent(metadata, paths)
+
+    def _validate_corpus_partition(self, path: Path, level: str, representation: str = "text") -> None:
+        parquet = pq.ParquetFile(path)
+        names = set(parquet.schema_arrow.names)
+        if representation == "tokenized":
+            if level < "L3":
+                msg = "Training tokenization starts after the jointly scored and clustered L3 boundary"
+                raise ContractError(msg)
+            self._validate_token_columns(parquet)
+        elif "text" not in names or "input_ids" in names:
+            msg = "The untokenized corpus must preserve text separately from the tokenized representation"
+            raise ContractError(msg)
+        if level == "L2" and L3_ATTRIBUTE_COLUMNS & set(parquet.schema_arrow.names):
+            msg = "L2 is unscored and unclustered; publish scoring/domain attributes separately and join them into L3"
+            raise ContractError(msg)
+        table = parquet.read(columns=sorted(PROTECTED_COLUMNS & set(parquet.schema_arrow.names)))
+        validate_tracing_columns(table)
+        if not set(table["level"].to_pylist()) <= {level}:
+            msg = "Artifact level and main data record levels must agree"
+            raise ContractError(msg)
+        if level >= "L3":
+            self._validate_scored_domains(parquet)
+        if level == "L4":
+            if "data_types" not in parquet.schema_arrow.names:
+                msg = "Every L4 record needs its specialized data_types"
+                raise ContractError(msg)
+            for data_types in parquet.read(columns=["data_types"])["data_types"].to_pylist():
+                assert_level("L4", data_types)
+
+    @staticmethod
+    def _validate_token_columns(parquet: pq.ParquetFile) -> None:
+        if not {"input_ids", "token_count"} <= set(parquet.schema_arrow.names):
+            msg = "Tokenized L3 needs per-document input_ids and token_count in Parquet"
+            raise ContractError(msg)
+        table = parquet.read(columns=["input_ids", "token_count"])
+        ids, counts = table["input_ids"], table["token_count"]
+        if (
+            not (pa.types.is_list(ids.type) or pa.types.is_large_list(ids.type))
+            or not pa.types.is_integer(ids.type.value_type)
+            or not pa.types.is_integer(counts.type)
+            or ids.null_count
+            or counts.null_count
+        ):
+            msg = "Token IDs must be integer lists and token counts must be non-null integers"
+            raise ContractError(msg)
+        for values, count in zip(ids.to_pylist(), counts.to_pylist(), strict=True):
+            if not values or count != len(values) or any(value is None or not 0 <= value < 2**32 for value in values):
+                msg = "Token count must equal the complete document's nonnegative uint32-compatible token inventory"
+                raise ContractError(msg)
+
+    def _validate_tokenized_parent(self, metadata: dict[str, Any], paths: list[Path]) -> None:
+        parents = [ref for ref in self.application.inputs if ref.artifact_id == metadata["text_parent_artifact_id"]]
+        if len(parents) != 1:
+            msg = "Tokenized L3 must declare its one frozen untokenized L3 parent as an input"
+            raise ContractError(msg)
+        parent = parents[0]
+        parent_metadata = self.store.verify(parent)["metadata"]
+        from .boundaries import ORIGIN_FIELDS, PUBLICATION_SCHEMA_VERSION
+
+        if parent_metadata.get("publication_schema_version") != PUBLICATION_SCHEMA_VERSION:
+            msg = "Tokenization requires a text parent validated under the current publication gates"
+            raise ContractError(msg)
+        if (
+            parent_metadata.get("level") != metadata["level"]
+            or parent_metadata.get("representation", "text") != "text"
+        ):
+            msg = "Tokenization preserves the data level and consumes the untokenized representation"
+            raise ContractError(msg)
+        for field in (
+            "quality_policy_artifact_id",
+            "domain_mapping_artifact_id",
+            "evaluation_manifest_sha256",
+            "dedup_reference_pool_artifact_id",
+            "l2_parent_artifact_id",
+            "quality_attributes_artifact_id",
+            "domain_attributes_artifact_id",
+            "specialized_validation_artifact_id",
+            "l3_parent_artifact_id",
+            "dedup_evidence_artifact_id",
+            "dedup_result_artifact_id",
+            "decontamination_evidence_artifact_id",
+        ):
+            if parent_metadata.get(field) != metadata.get(field):
+                msg = "Tokenization cannot change quality, domains or prior dedup/decontam evidence"
+                raise ContractError(msg)
+        key_fields = [
+            "trace_record_id",
+            *sorted(PROTECTED_COLUMNS - {"trace_record_id"}),
+            *sorted(ORIGIN_FIELDS),
+            "data_types",
+            "language",
+            "domain_id",
+            "cluster_id",
+        ]
+        original = self.store.read_rows(parent)
+        from .reports import quality_policies, resolve_report
+
+        quality_policy, _ = resolve_report(self.store, metadata["quality_policy_artifact_id"], "quality_policy")
+        quality_fields = {"quality_score", "quality_bucket"} & {
+            original_field for row in original for original_field in row
+        }
+        quality_fields.update(field for field, _ in quality_policies(quality_policy["metadata"]))
+        if any(not quality_fields <= set(pq.ParquetFile(path).schema_arrow.names) for path in paths):
+            msg = "Tokenized L3 must retain the text parent's quality fields"
+            raise ContractError(msg)
+        key_fields.extend(sorted(quality_fields))
+        output = [row for path in paths for row in pq.ParquetFile(path).read(columns=key_fields).to_pylist()]
+        expected = {row["trace_record_id"]: tuple(row.get(key) for key in key_fields[1:]) for row in original}
+        actual = {row["trace_record_id"]: tuple(row.get(key) for key in key_fields[1:]) for row in output}
+        if len(actual) != len(output) or len(expected) != len(original) or actual != expected:
+            msg = "Tokenized L3 must preserve every text-parent document exactly once, with unchanged hash/domain"
+            raise ContractError(msg)
+        if metadata["append_eod"]:
+            self._validate_eod(paths, metadata["eod_token_id"])
+
+    @staticmethod
+    def _validate_eod(paths: list[Path], eod_token_id: int) -> None:
+        for path in paths:
+            if any(
+                values[-1] != eod_token_id
+                for values in pq.ParquetFile(path).read(columns=["input_ids"])["input_ids"].to_pylist()
+            ):
+                msg = "Tokenized documents must end with the declared Qwen EOD token when append_eod=True"
+                raise ContractError(msg)
+
+    @staticmethod
+    def _validate_scored_domains(parquet: pq.ParquetFile) -> None:
+        names = set(parquet.schema_arrow.names)
+        quality_fields = {"quality_score", "quality_bucket"} & names
+        if not {"quality_bucket", "cluster_id", "domain_id"} <= names:
+            msg = "L3/L4 corpus records require quality_bucket, integer cluster_id and domain_id; raw scores are checked against the policy"
+            raise ContractError(msg)
+        table = parquet.read(columns=sorted(quality_fields | {"domain_id"}))
+        for field in quality_fields:
+            Snapshot._validate_quality_column(table[field], field)
+        cluster = parquet.read(columns=["cluster_id"])["cluster_id"]
+        if cluster.null_count or not pa.types.is_integer(cluster.type) or pc.any(pc.less(cluster, 0)).as_py():
+            msg = "Corpus cluster_id must be a non-null nonnegative integer from the frozen mapping"
+            raise ContractError(msg)
+        domain = table["domain_id"]
+        domain_type = domain.type.value_type if pa.types.is_dictionary(domain.type) else domain.type
+        if (
+            domain.null_count
+            or not (pa.types.is_string(domain_type) or pa.types.is_large_string(domain_type))
+            or pc.any(pc.equal(domain, "")).as_py()
+        ):
+            msg = "Corpus domain_id must be a nonempty string from the fixed twenty-domain mapping"
+            raise ContractError(msg)
+
+    @staticmethod
+    def _validate_quality_column(score: pa.ChunkedArray, field: str) -> None:
+        if score.null_count or not (pa.types.is_integer(score.type) or pa.types.is_floating(score.type)):
+            msg = f"Corpus {field} must be a non-null finite number"
+            raise ContractError(msg)
+        if pc.any(pc.invert(pc.is_finite(score))).as_py():
+            msg = f"Corpus {field} must be finite"
+            raise ContractError(msg)
+        if field == "quality_bucket" and (not pa.types.is_integer(score.type) or pc.any(pc.less(score, 0)).as_py()):
+            msg = "Corpus quality_bucket must be a nonnegative integer from the frozen percentile policy"
+            raise ContractError(msg)
+
+    def _validate_attribute_artifact(self, metadata: dict[str, Any]) -> None:
+        paths = sorted((self.work / "attributes").glob("*.parquet"))
+        if (
+            metadata.get("level_schema_version") != LEVEL_SCHEMA_VERSION
+            or metadata.get("level") is not None
+            or metadata.get("input_level") != "L2"
+            or metadata.get("target_level") != "L3"
+            or not isinstance(metadata.get("processing_state"), str)
+            or not metadata["processing_state"]
+            or not paths
+            or (self.work / "data").exists()
+            or (self.work / "raw").exists()
+        ):
+            msg = "Scoring/clustering attributes are ungraded L2-to-L3 sidecars, not an L2 corpus"
+            raise ContractError(msg)
+        allowed_ids = self._attribute_parent_ids(metadata.get("l2_parent_artifact_id"))
+        seen: set[str] = set()
+        for path in paths:
+            parquet = pq.ParquetFile(path)
+            if "trace_record_id" not in parquet.schema_arrow.names:
+                msg = "An attribute table must be keyed by trace_record_id"
+                raise ContractError(msg)
+            identities = parquet.read(columns=["trace_record_id"])["trace_record_id"]
+            if identities.null_count or not (
+                pa.types.is_string(identities.type) or pa.types.is_large_string(identities.type)
+            ):
+                msg = "Attribute record identities must be non-null strings"
+                raise ContractError(msg)
+            values = identities.to_pylist()
+            distinct = set(values)
+            if "" in distinct or len(distinct) != len(values) or seen & distinct or not distinct <= allowed_ids:
+                msg = "Attribute identities must be unique keys from the declared L2 corpus inputs"
+                raise ContractError(msg)
+            seen.update(distinct)
+        if metadata["processing_state"] == "completed" and seen != allowed_ids:
+            msg = "Completed preparation attributes must cover the entire frozen L2 cohort"
+            raise ContractError(msg)
+
+    def _attribute_parent_ids(self, cohort_id: str | None = None) -> set[str]:
+        identities: set[str] = set()
+        if not self.application.inputs:
+            msg = "L3 preparation attributes must reference the fixed L2 corpus inputs"
+            raise ContractError(msg)
+        for ref in self.application.inputs:
+            metadata = self.store.verify(ref)["metadata"]
+            if metadata.get("artifact_kind") == "report":
+                continue
+            validate_level_metadata(metadata)
+            if metadata["level"] != "L2":
+                msg = "L3 preparation attributes must reference L2 corpus inputs"
+                raise ContractError(msg)
+            if cohort_id is not None and ref.artifact_id != cohort_id:
+                continue
+            for path in (self.store.root / ref.relative_path / "data").glob("*.parquet"):
+                identities.update(pq.read_table(path, columns=["trace_record_id"])["trace_record_id"].to_pylist())
+        if cohort_id is not None and cohort_id not in {ref.artifact_id for ref in self.application.inputs}:
+            msg = "The attribute cohort must be a consumed L2 artifact"
+            raise ContractError(msg)
+        return identities
+
+    def commit(self, metadata: dict[str, Any]) -> ArtifactRef:
+        if self._closed:
+            msg = "Snapshot already committed"
+            raise ContractError(msg)
+        app = self.application
+        if not any((self.work / channel).exists() for channel in ("data", "raw", "attributes", "reports")):
+            msg = "A snapshot needs a materialized main result, including for empty output"
+            raise ContractError(msg)
+        from .boundaries import PUBLICATION_SCHEMA_VERSION, validate_publication
+
+        metadata = {
+            "level_schema_version": LEVEL_SCHEMA_VERSION,
+            "publication_schema_version": PUBLICATION_SCHEMA_VERSION,
+            "eligible_for_training": False,
+            **metadata,
+        }
+        self._validate_levels(metadata)
+        validate_publication(self, metadata)
+        inventory = []
+        for path in sorted(self.work.rglob("*")):
+            if not path.is_file():
+                continue
+            with path.open("rb") as stream:
+                os.fsync(stream.fileno())
+            item: dict[str, Any] = {
+                "path": path.relative_to(self.work).as_posix(),
+                "bytes": path.stat().st_size,
+                "sha256": file_sha256(path),
+            }
+            if path.relative_to(self.work).parts[0] != "raw" and path.suffix == ".parquet":
+                parquet = pq.ParquetFile(path)
+                item["rows"] = parquet.metadata.num_rows
+                item["schema"] = str(parquet.schema_arrow)
+            inventory.append(item)
+        with (self.work / "files.jsonl").open("xb") as stream:
+            for item in inventory:
+                stream.write(canonical_json(item) + b"\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        primary_prefixes = {
+            "attributes": ("attributes/",),
+            "report": ("reports/",),
+            "handoff": ("reports/", "attributes/"),
+        }.get(metadata.get("artifact_kind"), ("data/", "raw/"))
+        logical_files = [item for item in inventory if item["path"].startswith(primary_prefixes)]
+        manifest = {
+            "schema_version": "1.0",
+            "artifact_id": app.artifact_id,
+            "pipeline_run_id": app.pipeline_run_id,
+            "application_id": app.application_id,
+            "attempt_id": self.attempt_id,
+            "status": "completed",
+            "operation": {"name": app.operation, "effective_parameters": app.parameters},
+            "inputs": [ref.to_dict() for ref in app.inputs],
+            "recipe_fingerprint": app.recipe_fingerprint,
+            "logical_digest": digest(logical_files),
+            "code": self.store.run_info(app.pipeline_run_id)["code"],
+            "counts": self.counts,
+            "inventory": {"path": "files.jsonl", "sha256": file_sha256(self.work / "files.jsonl")},
+            "metadata": metadata,
+            "created_at": _now(),
+        }
+        _json_new(self.work / "manifest.json", manifest)
+        _json_new(
+            self.work / "_SUCCESS",
+            {
+                "manifest_sha256": file_sha256(self.work / "manifest.json"),
+                "inventory_sha256": file_sha256(self.work / "files.jsonl"),
+            },
+        )
+        destination = self.store.root / app.relative_path
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            self.work.rename(destination)
+        except OSError:
+            if not (destination / "_SUCCESS").is_file():
+                raise
+            existing = json.loads((destination / "manifest.json").read_text())
+            if (
+                existing["application_id"] != app.application_id
+                or existing["recipe_fingerprint"] != app.recipe_fingerprint
+            ):
+                msg = "Conflicting successful artifact"
+                raise ContractError(msg) from None
+        ref = ArtifactRef(app.artifact_id, app.relative_path, file_sha256(destination / "manifest.json"))
+        self.store.verify(ref)
+        self.store.register(ref)
+        self.store.event(
+            app.pipeline_run_id, "application_completed", application_id=app.application_id, artifact=ref.to_dict()
+        )
+        self._closed = True
+        return ref
+
+
+class ArtifactStore:
+    def __init__(self, root: Path | str):
+        self.root = Path(root).resolve()
+        self.root.mkdir(parents=True, exist_ok=True)
+
+    def create_run(
+        self, config: dict[str, Any], repository: Path, recipe_dir: Path, *, execution: dict[str, Any] | None = None
+    ) -> str:
+        run_id = new_id("run")
+        folder = self.root / "runs" / run_id
+        folder.mkdir(parents=True)
+        code, patch, sources = capture_code(repository, recipe_dir)
+        _json_new(
+            folder / "run.json",
+            {
+                "pipeline_run_id": run_id,
+                "config": config,
+                "code": code,
+                "execution": execution or {"mode": "cpu_reference"},
+                "level_schema_version": LEVEL_SCHEMA_VERSION,
+                "created_at": _now(),
+            },
+        )
+        (folder / "code.patch").write_bytes(patch)
+        for name, payload in sources.items():
+            target = folder / "code" / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(payload)
+        (self.root / "checkpoints" / run_id).mkdir(parents=True)
+        self.event(run_id, "run_created")
+        return run_id
+
+    def run_info(self, run_id: str) -> dict[str, Any]:
+        return json.loads((self.root / "runs" / validate_id(run_id) / "run.json").read_text())
+
+    def event(self, run_id: str, event: str, **fields: object) -> None:
+        _json_new(
+            self.root / "runs" / validate_id(run_id) / "events" / f"{new_id('event')}.json",
+            {"time": _now(), "event": event, **fields},
+        )
+
+    def new_application(
+        self,
+        run_id: str,
+        operation: str,
+        parameters: dict[str, Any],
+        inputs: tuple[ArtifactRef, ...] = (),
+        source_id: str | None = None,
+    ) -> Application:
+        input_manifests = [self.verify(ref) for ref in inputs]
+        fingerprint = digest(
+            {
+                "operation": operation,
+                "parameters": parameters,
+                "input_contents": [m["logical_digest"] for m in input_manifests],
+                "input_manifest_sha256": [ref.manifest_sha256 for ref in inputs],
+                "code": code_identity(self.run_info(run_id)["code"]),
+                "execution": self.run_info(run_id).get("execution"),
+            }
+        )
+        app_id, artifact_id = new_id("apply"), new_id("artifact")
+        relative = f"sources/{validate_id(source_id)}/{artifact_id}" if source_id else f"artifacts/{artifact_id}"
+        app = Application(run_id, app_id, artifact_id, operation, parameters, inputs, fingerprint, relative)
+        _json_new(self.root / "runs" / run_id / "applications" / app_id / "application.json", self._app_dict(app))
+        return app
+
+    @staticmethod
+    def _app_dict(app: Application) -> dict[str, Any]:
+        return {
+            **app.__dict__,
+            "inputs": [ref.to_dict() for ref in app.inputs],
+        }
+
+    def load_application(self, run_id: str, application_id: str) -> Application:
+        path = (
+            self.root
+            / "runs"
+            / validate_id(run_id)
+            / "applications"
+            / validate_id(application_id)
+            / "application.json"
+        )
+        data = json.loads(path.read_text())
+        data["inputs"] = tuple(ArtifactRef(**ref) for ref in data["inputs"])
+        return Application(**data)
+
+    def start_attempt(self, app: Application) -> Snapshot:
+        if (self.root / app.relative_path / "_SUCCESS").exists():
+            msg = "Application already succeeded; a deliberate rerun needs a new application"
+            raise ContractError(msg)
+        for ref in app.inputs:
+            self.verify(ref)
+        attempt_id = new_id("attempt")
+        work = (
+            self.root
+            / "runs"
+            / app.pipeline_run_id
+            / "applications"
+            / app.application_id
+            / "attempts"
+            / attempt_id
+            / "work"
+        )
+        work.mkdir(parents=True)
+        self.event(app.pipeline_run_id, "attempt_started", application_id=app.application_id, attempt_id=attempt_id)
+        return Snapshot(self, app, attempt_id, work)
+
+    def register(self, ref: ArtifactRef) -> None:
+        path = self.root / "catalog" / f"{validate_id(ref.artifact_id)}.json"
+        try:
+            _json_new(path, ref.to_dict())
+        except FileExistsError:
+            if json.loads(path.read_text()) != ref.to_dict():
+                msg = "Catalog identity conflict"
+                raise ContractError(msg) from None
+
+    def resolve(self, artifact_id: str) -> ArtifactRef:
+        path = self.root / "catalog" / f"{validate_id(artifact_id)}.json"
+        ref = ArtifactRef(**json.loads(path.read_text()))
+        self.verify(ref)
+        return ref
+
+    def verify(self, ref: ArtifactRef) -> dict[str, Any]:  # noqa: C901
+        folder = (self.root / ref.relative_path).resolve(strict=True)
+        if not folder.is_relative_to(self.root):
+            msg = "Artifact reference escapes the tracking root"
+            raise ContractError(msg)
+        success = json.loads((folder / "_SUCCESS").read_text())
+        manifest_sha = file_sha256(folder / "manifest.json")
+        if manifest_sha != ref.manifest_sha256 or manifest_sha != success.get("manifest_sha256"):
+            msg = "Artifact manifest checksum mismatch"
+            raise ContractError(msg)
+        manifest = json.loads((folder / "manifest.json").read_text())
+        if manifest["artifact_id"] != ref.artifact_id or manifest["status"] != "completed":
+            msg = "Artifact is not a completed result with the requested identity"
+            raise ContractError(msg)
+        inventory = folder / "files.jsonl"
+        if (
+            file_sha256(inventory) != success.get("inventory_sha256")
+            or file_sha256(inventory) != manifest["inventory"]["sha256"]
+        ):
+            msg = "File inventory checksum mismatch"
+            raise ContractError(msg)
+        listed, counts = set(), {}
+        with inventory.open(encoding="utf-8") as stream:
+            for line in stream:
+                item = json.loads(line)
+                _validate_payload_format(Path(item["path"]), manifest["metadata"])
+                listed.add(item["path"])
+                payload = (folder / item["path"]).resolve(strict=True)
+                if (
+                    not payload.is_relative_to(folder)
+                    or payload.stat().st_size != item["bytes"]
+                    or file_sha256(payload) != item["sha256"]
+                ):
+                    msg = f"Artifact payload mismatch: {item['path']}"
+                    raise ContractError(msg)
+                if Path(item["path"]).parts[0] != "raw" and payload.suffix == ".parquet":
+                    actual_rows = pq.ParquetFile(payload).metadata.num_rows
+                    if actual_rows != item.get("rows"):
+                        msg = "Parquet row count does not match inventory"
+                        raise ContractError(msg)
+                    channel = Path(item["path"]).parts[0]
+                    if channel in CHANNELS:
+                        counts[channel] = counts.get(channel, 0) + actual_rows
+        if counts != manifest["counts"]:
+            msg = "Physical table counts do not match the artifact manifest"
+            raise ContractError(msg)
+        actual = {p.relative_to(folder).as_posix() for p in folder.rglob("*") if p.is_file()}
+        if actual != listed | {"manifest.json", "files.jsonl", "_SUCCESS"}:
+            msg = "Artifact contains files outside its sealed inventory"
+            raise ContractError(msg)
+        return manifest
+
+    def read_rows(self, ref: ArtifactRef, channel: str = "data") -> list[dict[str, Any]]:
+        self.verify(ref)
+        if channel not in CHANNELS:
+            msg = "Unknown channel"
+            raise ContractError(msg)
+        rows = []
+        for path in sorted((self.root / ref.relative_path / channel).glob("*.parquet")):
+            rows.extend(pq.read_table(path).to_pylist())
+        return rows
+
+    def iter_rows(
+        self, ref: ArtifactRef, channel: str = "data", *, columns: list[str] | None = None, batch_size: int = 1024
+    ) -> Iterator[dict[str, Any]]:
+        """Stream in sealed shard/row order and recheck integrity after consumption."""
+        if channel not in CHANNELS or type(batch_size) is not int or batch_size < 1:
+            msg = "Streaming requires a valid channel and a positive batch_size"
+            raise ContractError(msg)
+        self.verify(ref)
+        try:
+            for path in sorted((self.root / ref.relative_path / channel).glob("*.parquet")):
+                with pq.ParquetFile(path) as parquet:
+                    for batch in parquet.iter_batches(batch_size=batch_size, columns=columns, use_threads=False):
+                        yield from batch.to_pylist()
+        finally:
+            self.verify(ref)

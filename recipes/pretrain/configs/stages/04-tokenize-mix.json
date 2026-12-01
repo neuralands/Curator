@@ -1,0 +1,40 @@
+{
+  "schema_version": "1.0",
+  "stage": 4,
+  "version": "1",
+  "parameters": {
+    "tokenization": {
+      "input_level": "L3",
+      "tokenizer_id": "Qwen/Qwen3.5-0.8B-Base",
+      "tokenizer_revision": null,
+      "tokenizer_assets_sha256": null,
+      "add_special_tokens": false,
+      "append_eod": true,
+      "eod_token_id": null,
+      "truncate": false
+    },
+    "mix": {
+      "structure": [
+        "mixture_sampling",
+        "proxy_training",
+        "evaluation",
+        "predictor_and_selection"
+      ],
+      "initialization": "fixed_base_cpt",
+      "base_checkpoint": null,
+      "base_checkpoint_revision": null,
+      "effective_token_budget": null,
+      "seed": 42,
+      "maximum_exposure": 4
+    },
+    "scheduling": {
+      "workers": 1,
+      "cpus_per_worker": 1,
+      "gpus_per_worker": 1,
+      "queue_timeout_s": 1800,
+      "trial_timeout_s": 86400,
+      "poll_interval_s": 1,
+      "max_worker_restarts": 1
+    }
+  }
+}
