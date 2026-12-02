@@ -26,4 +26,6 @@
 
 查看有效选择用 `python -m curator_pretrain model-defaults --config /absolute/path/run.json`，不会下载权重、创建run或推断训练准入。Marin细簇训练的参考 `n_iter=20`（迭代次数）、`n_redo=3`（独立初始化次数）、`seed=42` 和 `n_threads=32`（FAISS/BLAS固定线程数）应由后续执行器接线并冻结；目前未将这些未消费开关伪装成已生效的JSON超参数。改线程可能改变浮点归约，不能默认视为语义无关。
 
+CI的高熵检测会把JSON中的公开commit串识别为疑似秘密。上述已核实的模型revision按精确文件/哈希登记在仓库既有secrets baseline；更新模型时先核实官方版本，再仅登记对应公开值，不能整份配置跳过扫描或关闭规则。
+
 质量与聚类中间结果是引用同一L2的未分级attributes；二者齐全后合并L3正文，补齐domain_id、quality_score、quality_bucket及政策版本。纯评分或纯聚类不修改L2。Proxy/CPT必须比较评分路线、桶选择和域结构的实际效果；无完整eval时停止效果验收。[层级标签](../LAYERS.md)。
