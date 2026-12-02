@@ -79,7 +79,15 @@ class TrackedRun(ABC):
         snapshot_id = "snapshot_" + digest(
             {"source": source["source_id"], "revision": source.get("revision"), "files": inventory}
         )
-        parameters = {"source_id": source["source_id"], "revision": source.get("revision"), "files": inventory}
+        parameters = {
+            "source_id": source["source_id"],
+            "revision": source.get("revision"),
+            "files": inventory,
+            "data_types": source.get("data_types", ["other"]),
+            "language": source.get("language"),
+            "role": source.get("role", "training"),
+            "upstream_level": source.get("upstream_level"),
+        }
 
         def apply(snapshot: Snapshot) -> dict[str, Any]:
             for item, filename in zip(inventory, sorted(source["files"]), strict=True):
@@ -142,6 +150,7 @@ class TrackedRun(ABC):
             "status": status,
             "artifacts": [ref.to_dict() for ref in refs],
             "downstream_execution": "not_started",
+            "verification_io": dict(self.store.verification_metrics),
         }
         self.store.event(self.run_id, "run_boundary", **{k: v for k, v in result.items() if k != "pipeline_run_id"})
         return result

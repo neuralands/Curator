@@ -18,7 +18,7 @@ if TYPE_CHECKING:
 
     from .artifacts import Application, ArtifactStore
 
-FINGERPRINT_SCHEMA = "conservative-v1"
+FINGERPRINT_SCHEMA = "semantic-v2"
 
 
 class CacheConflictError(ContractError):
@@ -44,7 +44,7 @@ def request_identity(  # noqa: PLR0913
     inputs: tuple[ArtifactRef, ...],
     producer: Callable,
 ) -> ReuseRequest:
-    """Keep the full audit closure until a narrower producer closure is proved."""
+    """Separate immutable audit identity from the checked L0-L2 dependency closure."""
     run = store.run_info(run_id)
     manifests = [store.verify(ref) for ref in inputs]
     config = {key: value for key, value in run["config"].items() if key != "automation"}
@@ -62,6 +62,22 @@ def request_identity(  # noqa: PLR0913
     )
     matching = [relative] if relative in recorded and file_sha256(Path(source)) == recorded[relative] else []
     cacheable = len(matching) == 1
+    reason = "full_audit_closure" if cacheable else "untracked_or_changed_producer"
+    code = code_identity(run["code"])
+    execution = run.get("execution")
+    if cacheable:
+        from .semantic_identity import effective_configuration, semantic_code
+
+        selected = effective_configuration(operation, run["config"])
+        if selected is not None:
+            try:
+                code = semantic_code(REPOSITORY, Path(source), run["code"])
+            except (OSError, ValueError, StopIteration, SyntaxError):
+                reason = "full_audit_closure_unresolved_step_dependencies"
+            else:
+                config = selected
+                reason = "l012_import_closure"
+                execution = {key: (execution or {}).get(key) for key in ("mode", "executor_config")}
     identity = {
         "fingerprint_schema_version": FINGERPRINT_SCHEMA,
         "operation": operation,
@@ -71,8 +87,8 @@ def request_identity(  # noqa: PLR0913
             for index, (ref, manifest) in enumerate(zip(inputs, manifests, strict=True))
         ],
         "configuration": config,
-        "code": code_identity(run["code"]),
-        "execution": run.get("execution"),
+        "code": code,
+        "execution": execution,
         "producer": {
             "callable": getattr(producer, "__qualname__", type(producer).__qualname__),
             "module": getattr(producer, "__module__", type(producer).__module__),
@@ -83,7 +99,7 @@ def request_identity(  # noqa: PLR0913
             "publication_schema_version": PUBLICATION_SCHEMA_VERSION,
         },
     }
-    return ReuseRequest(identity, cacheable, "full_audit_closure" if cacheable else "untracked_or_changed_producer")
+    return ReuseRequest(identity, cacheable, reason)
 
 
 def validate_cached_artifact(store: ArtifactStore, ref: ArtifactRef, request: ReuseRequest) -> dict[str, Any]:

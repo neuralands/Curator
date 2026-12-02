@@ -69,6 +69,8 @@ dependencies = [
     "pandas>=2.1.0",
     "pyarrow",
     "ray[default,data]>=2.57.0",
+    "regex>=2024.11.6",
+    "tqdm>=4.66,<5",
     "torch",
     "transformers",
 ]

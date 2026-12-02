@@ -10,6 +10,8 @@ import os
 import platform
 import shutil
 import subprocess
+import threading
+import time
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -50,6 +52,7 @@ RECORD_COLUMN_TYPES = {
             "trace_source_record_id",
             "trace_source_revision",
             "trace_source_locator",
+            "trace_reader_policy_sha256",
             "source_payload_json",
             "language",
             "id",
@@ -153,6 +156,10 @@ def capture_code(repository: Path, recipe_dir: Path) -> tuple[dict[str, Any], by
         "pandas",
         "transformers",
         "packaging",
+        "regex",
+        "tqdm",
+        "fsspec",
+        "loguru",
         "cudf-cu12",
         "cudf-streaming-cu12",
         "pylibcugraph-cu12",
@@ -188,6 +195,10 @@ def capture_code(repository: Path, recipe_dir: Path) -> tuple[dict[str, Any], by
         "patch_sha256": digest_bytes(patch),
         "implementation_patch_sha256": digest_bytes(implementation_patch),
         "source_files": source_hashes,
+        "native_source_files": {
+            path.relative_to(repository).as_posix(): file_sha256(path)
+            for path in sorted((repository / "nemo_curator").rglob("*.py"))
+        },
         "dependencies": versions,
         "native_modules_sha256": native_hashes,
         "python": platform.python_version(),
@@ -365,7 +376,7 @@ class Snapshot:
             msg = "L0 preserves original files; normalized data belongs to L1"
             raise ContractError(msg)
 
-    def _validate_corpus_partition(self, path: Path, level: str, representation: str = "text") -> None:
+    def _validate_corpus_partition(self, path: Path, level: str, representation: str = "text") -> None:  # noqa: C901
         parquet = pq.ParquetFile(path)
         names = set(parquet.schema_arrow.names)
         if representation == "tokenized":
@@ -376,14 +387,24 @@ class Snapshot:
         elif "text" not in names or "input_ids" in names:
             msg = "The untokenized corpus must preserve text separately from the tokenized representation"
             raise ContractError(msg)
-        if level == "L2" and L3_ATTRIBUTE_COLUMNS & set(parquet.schema_arrow.names):
-            msg = "L2 is unscored and unclustered; publish scoring/domain attributes separately and join them into L3"
+        if level in {"L1", "L2"} and L3_ATTRIBUTE_COLUMNS & set(parquet.schema_arrow.names):
+            msg = "L1/L2 are unscored and unclustered; preserve upstream labels in payload and publish new model attributes separately for L3"
             raise ContractError(msg)
-        table = parquet.read(columns=sorted(PROTECTED_COLUMNS & set(parquet.schema_arrow.names)))
-        validate_tracing_columns(table)
-        if not set(table["level"].to_pylist()) <= {level}:
-            msg = "Artifact level and main data record levels must agree"
-            raise ContractError(msg)
+        validate_tracing_columns(
+            pa.Table.from_batches([], schema=parquet.schema_arrow).select(sorted(PROTECTED_COLUMNS & names))
+        )
+        from .artifact_io import io_parameters
+
+        for batch in parquet.iter_batches(
+            columns=sorted(PROTECTED_COLUMNS & names),
+            batch_size=io_parameters(self)["parquet_batch_rows"],
+            use_threads=False,
+        ):
+            table = pa.Table.from_batches([batch])
+            validate_tracing_columns(table)
+            if not set(table["level"].to_pylist()) <= {level}:
+                msg = "Artifact level and main data record levels must agree"
+                raise ContractError(msg)
         if level >= "L3":
             self._validate_scored_domains(parquet)
         if level == "L4":
@@ -602,6 +623,11 @@ class Snapshot:
             "eligible_for_training": False,
             **metadata,
         }
+        if metadata.get("level") == "L0":
+            from .labels import L0_LABEL_SCHEMA, write_source_file_labels
+
+            metadata["source_label_schema_version"] = L0_LABEL_SCHEMA
+            write_source_file_labels(self.work, metadata)
         self._validate_levels(metadata)
         validate_publication(self, metadata)
         inventory = []
@@ -631,7 +657,9 @@ class Snapshot:
             "handoff": ("reports/", "attributes/"),
         }.get(metadata.get("artifact_kind"), ("data/", "raw/"))
         if metadata.get("raw_storage") is not None:
-            primary_prefixes = ("raw_objects.parquet",)
+            primary_prefixes = ("raw_objects.parquet", "source_labels.parquet")
+        elif metadata.get("level") == "L0":
+            primary_prefixes = (*primary_prefixes, "source_labels.parquet")
         logical_files = [item for item in inventory if item["path"].startswith(primary_prefixes)]
         manifest = {
             "schema_version": "2.0" if metadata.get("raw_storage") is not None else "1.0",
@@ -692,6 +720,8 @@ class Snapshot:
 
 class ArtifactStore:
     def __init__(self, root: Path | str, *, create: bool = True):
+        self.verification_metrics = {"successful_calls": 0, "sha256_payload_bytes": 0, "elapsed_seconds": 0.0}
+        self._verification_lock = threading.Lock()
         self.root = Path(root).resolve(strict=not create)
         if create:
             self.root.mkdir(parents=True, exist_ok=True)
@@ -829,7 +859,9 @@ class ArtifactStore:
         self.verify(ref)
         return ref
 
-    def verify(self, ref: ArtifactRef) -> dict[str, Any]:  # noqa: C901
+    def verify(self, ref: ArtifactRef) -> dict[str, Any]:  # noqa: C901,PLR0912,PLR0915
+        started = time.perf_counter()
+        checked_bytes = 0
         folder = (self.root / ref.relative_path).resolve(strict=True)
         if not folder.is_relative_to(self.root):
             msg = "Artifact reference escapes the tracking root"
@@ -859,6 +891,7 @@ class ArtifactStore:
                 item = json.loads(line)
                 _validate_payload_format(Path(item["path"]), manifest["metadata"])
                 listed.add(item["path"])
+                checked_bytes += item["bytes"]
                 payload = (folder / item["path"]).resolve(strict=True)
                 if (
                     not payload.is_relative_to(folder)
@@ -885,6 +918,18 @@ class ArtifactStore:
         from .raw_objects import verify_reference_manifest
 
         verify_reference_manifest(folder, manifest)
+        if (
+            manifest["metadata"].get("level") == "L0"
+            and manifest["metadata"].get("source_label_schema_version") is not None
+        ):
+            from .labels import validate_source_file_labels
+
+            validate_source_file_labels(folder, manifest["metadata"])
+        checked_bytes += sum(item["object"]["bytes"] for item in manifest["metadata"].get("raw_objects", []))
+        with self._verification_lock:
+            self.verification_metrics["successful_calls"] += 1
+            self.verification_metrics["sha256_payload_bytes"] += checked_bytes
+            self.verification_metrics["elapsed_seconds"] += time.perf_counter() - started
         return manifest
 
     def read_rows(self, ref: ArtifactRef, channel: str = "data") -> list[dict[str, Any]]:

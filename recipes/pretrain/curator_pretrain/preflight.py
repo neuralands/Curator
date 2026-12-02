@@ -22,7 +22,7 @@ from .profiles import source_profile
 from .raw_formats import raw_format, raw_layout, require_normalization_reader
 from .raw_objects import raw_file_path
 from .source_adapter import read_jsonl_records, require_normalization_partition
-from .source_readers import read_records, reject_eval_reference
+from .source_readers import check_parquet_budget, read_records, reader_policy, reject_eval_reference
 from .source_recipes import needs_raw_text, validate_source_scope
 
 STOPS = ("ingest", "normalize", "clean", "dedup", "decontam")
@@ -40,7 +40,7 @@ def _versions(required_gpu: bool, fuzzy: bool) -> list[str]:
         raise ContractError(msg)
     gpu_extra = gpu_extras[0]
     cuda_major = gpu_extra.removeprefix("deduplication_cuda")
-    names = {"ray", "cosmos-xenna", "pyarrow", "numpy", "pandas", "pydantic", "xxhash"}
+    names = {"ray", "cosmos-xenna", "pyarrow", "numpy", "pandas", "pydantic", "xxhash", "regex"}
     if required_gpu:
         names.update({f"cudf-cu{cuda_major}", f"rapidsmpf-cu{cuda_major}"})
     if fuzzy:
@@ -66,13 +66,13 @@ def _versions(required_gpu: bool, fuzzy: bool) -> list[str]:
     return problems
 
 
-def _runtime(required_gpu: bool, fuzzy: bool, selected_rules: list[dict[str, Any]]) -> list[str]:
+def _runtime(required_gpu: bool, fuzzy: bool, selected_rules: list[dict[str, Any]], backend: str) -> list[str]:
     problems = []
     if sys.platform != "linux":
         problems.append(
             "Formal NeMo execution requires Linux; --static-only checks files/configuration on this platform"
         )
-    packages = ["ray", "cosmos_xenna", "pandas", "pyarrow", "loguru"]
+    packages = ["ray", "cosmos_xenna", "pandas", "pyarrow", "loguru", "regex"]
     if required_gpu:
         packages.extend(["cudf", "cupy"])
     if fuzzy:
@@ -91,6 +91,12 @@ def _runtime(required_gpu: bool, fuzzy: bool, selected_rules: list[dict[str, Any
     for name in sorted(set(packages)):
         if importlib.util.find_spec(name) is None:
             problems.append(f"Required runtime module is missing: {name}")
+    try:
+        importlib.import_module("nemo_curator.backends." + backend)
+    except ImportError as exc:
+        problems.append(
+            f"Native {backend} backend import failed: {exc}; repair declared dependencies in the existing environment"
+        )
     return [*problems, *_versions(required_gpu, fuzzy)]
 
 
@@ -169,6 +175,7 @@ def _parquet_metadata(source: dict[str, Any], path: Path) -> tuple[dict[str, Any
     warnings = []
     with pq.ParquetFile(path) as parquet:
         reject_eval_reference(parquet)
+        check_parquet_budget(parquet, reader_policy(source.get("reader")))
         text_field = source.get("text_field", "text")
         if text_field not in parquet.schema_arrow.names and needs_raw_text(source):
             msg = f"Missing text_field={text_field!r} in {path}; a mapping typo must not silently reject every row"
@@ -395,7 +402,9 @@ def preflight(
     except (ValueError, OSError, KeyError, ImportError, TypeError) as exc:
         errors.append(str(exc))
     if not static_only:
-        errors.extend(_runtime(required_gpu, until in {"dedup", "decontam"}, rules))
+        errors.extend(
+            _runtime(required_gpu, until in {"dedup", "decontam"}, rules, config["execution"].get("backend", "xenna"))
+        )
     if rule_policy is None:
         warnings.append(
             "No native heuristic rule policy selected: default cleaning is whitespace compaction and nonempty-text selection only"

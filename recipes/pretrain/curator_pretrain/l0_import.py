@@ -250,6 +250,11 @@ class L0ImportRun(TrackedRun):
             return metadata
 
         parameters = {key: value for key, value in prepared.items() if key != "evidence"}
+        parameters["source_labels"] = {
+            "language": self.source.get("language"),
+            "data_types": self.source.get("data_types", ["other"]),
+            "role": self.source.get("role", "training"),
+        }
         ref = self._execute(
             "import_l0:" + self.source["source_id"],
             parameters,

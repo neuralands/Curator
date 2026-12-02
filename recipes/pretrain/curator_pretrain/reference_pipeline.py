@@ -19,6 +19,7 @@ from .dedup import (
     select_dedup_preview,
     verify_candidates,
 )
+from .labels import decision_record
 from .profiles import common_policy, source_profile
 from .source_adapter import normalize_records, require_normalization_partition, require_normalized_output
 from .source_adapter import read_raw_records as _read_raw
@@ -36,6 +37,7 @@ def _lineage(snapshot: Snapshot, input_ref: ArtifactRef, rows: list[dict[str, An
         [
             {
                 "input_artifact_id": input_ref.artifact_id,
+                "input_manifest_sha256": input_ref.manifest_sha256,
                 "input_record_id": row["trace_record_id"],
                 "output_artifact_id": snapshot.application.artifact_id,
                 "output_record_id": row["trace_record_id"],
@@ -107,7 +109,7 @@ class ReferencePipeline(TrackedRun):
             if profile["policy"]["normalize"]["dedup_mode"] == "exact":
                 marks = {row["trace_record_id"]: row for row in mark_exact(rows)}
                 excluded.extend(
-                    {**row, "reason_code": "normalize_exact_duplicate"}
+                    {**row, "level": "L0", "reason_code": "normalize_exact_duplicate"}
                     for row in rows
                     if marks[row["trace_record_id"]]["exact_duplicate"]
                 )
@@ -121,20 +123,14 @@ class ReferencePipeline(TrackedRun):
                     "Source parsing/construction errors prevent L1 publication; evidence remains in the failed attempt"
                 )
                 raise ContractError(msg)
-            snapshot.write_rows(
-                "decisions",
-                [
-                    {"trace_record_id": r["trace_record_id"], "decision": "error", "reason_code": r["reason_code"]}
-                    for r in errors
-                ]
-                + [
-                    {"trace_record_id": r["trace_record_id"], "decision": "reject", "reason_code": r["reason_code"]}
-                    for r in excluded
-                ],
-            )
+            decisions = [decision_record(r, raw, "keep", "source_record_accepted") for r in rows]
+            decisions += [decision_record(r, raw, "reject", r["reason_code"]) for r in excluded]
+            decisions = [{**row, "level": "L0", "id": None, "trace_content_hash": None} for row in decisions]
+            snapshot.write_rows("decisions", decisions)
             _lineage(snapshot, raw, rows)
             _lineage(snapshot, raw, errors, "errors")
             _lineage(snapshot, raw, excluded, "rejected")
+            _lineage(snapshot, raw, decisions, "decisions")
             require_normalized_output(
                 len(rows) + len(errors) + len(excluded), len(rows), source.get("text_field", "text")
             )
@@ -144,6 +140,7 @@ class ReferencePipeline(TrackedRun):
                 "input_records": len(rows) + len(errors) + len(excluded),
                 "error_records": len(errors),
                 "source_id": source["source_id"],
+                "raw_parent_artifact_id": raw.artifact_id,
                 "processing_profile": profile,
                 "normalization_order_status": "completed",
             }
@@ -176,17 +173,16 @@ class ReferencePipeline(TrackedRun):
                 keep = bool(text.strip())
                 (rows if keep else rejected).append(result)
                 decisions.append(
-                    {
-                        "trace_record_id": row["trace_record_id"],
-                        "decision": "keep" if keep else "reject",
-                        "reason_code": "nonempty_text" if keep else "empty_text",
-                    }
+                    decision_record(
+                        row, normalized, "keep" if keep else "reject", "nonempty_text" if keep else "empty_text"
+                    )
                 )
             snapshot.write_rows("data", rows)
             snapshot.write_rows("rejected", rejected)
             snapshot.write_rows("decisions", decisions)
             _lineage(snapshot, normalized, rows)
             _lineage(snapshot, normalized, rejected, "rejected")
+            _lineage(snapshot, normalized, decisions, "decisions")
             return {
                 "level": "L1",
                 "normalization_status": "completed",
@@ -324,11 +320,17 @@ class ReferencePipeline(TrackedRun):
         def preview(snapshot: Snapshot) -> dict[str, Any]:
             rows = self.store.read_rows(verified)
             kept, rejected, decisions = select_dedup_preview(rows)
+            by_id = {row["trace_record_id"]: row for row in rows}
+            decisions = [
+                decision_record(by_id[row["trace_record_id"]], verified, row["decision"], row["reason_code"])
+                for row in decisions
+            ]
             snapshot.write_rows("data", kept)
             snapshot.write_rows("rejected", rejected)
             snapshot.write_rows("decisions", decisions)
             _lineage(snapshot, verified, kept)
             _lineage(snapshot, verified, rejected, "rejected")
+            _lineage(snapshot, verified, decisions, "decisions")
             return {
                 "level": "L1",
                 "normalization_status": "completed",

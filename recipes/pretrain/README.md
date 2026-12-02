@@ -14,6 +14,8 @@
 
 **逐层操作必读：[L0–L4 标签、真实证据和验收边界](LAYERS.md)**。其中逐层区分数据集 metadata 与逐条 Parquet 标签，定义 L3 的 score/bucket/cluster/domain、两种 representation，以及 L4 的专项报告和停止条件。
 
+**当前 L0–L2 入口**：L0 原件旁自动写 `source_labels.parquet`；L1/L2 正文、排除和 decision 保留来源标签，lineage 绑定父 manifest。改来源标签、正文或处理政策都发布新版本。相同请求、分片恢复及来源追加使用[自动化与恢复指南](AUTOMATION.md)，不绕过层级验收。
+
 **大规模处理：[分片、CPU/内存/I/O 参数与当前扩展边界](SCALING.md)**。0.7.1 修正 raw Parquet 索引列被旧 Pandas 路径丢弃的问题，重新 normalize 的版本规则也在其中。
 
 **L0–L2 标准以 [Marin 最终对齐复查](MARIN_ALIGNMENT.md) 为准**：列明固定源码、默认参数、已修正差异、必需/尽力验收及仍未取得的运行证据。不要把“参数已对齐”读成“生产主线已验收”。
@@ -52,7 +54,7 @@ Megatron-LM 训练读取边界可能需要 `.bin/.idx`；正式数据版本仍�
 | --- | --- | --- |
 | 封存原始 L0 | `run --until ingest` | 只封存原始文件和来源，不进行 normalize；仍要求已准备好的同一 fork Linux 环境 |
 | 接入已下载的 L0 原件 | `import-l0 --config ... --source-id ... --download-plan ... --object-root ...` | 按明确根、固定 plan、实际回执和 SHA 封存零复制引用；支持完整 plan 或显式冻结子集，原件继续保留原格式 |
-| 验证复用、恢复与状态 | `--cache-mode verified/refresh/off`、`status`、`cache-explain` | 主线已接依赖节点；当前指纹仍是保守完整闭包，不承诺只改模型就复用全部上游；无 stale owner 自动抢占 |
+| 验证复用、恢复与状态 | `--cache-mode verified/refresh/off`、`status`、`cache-explain`、`run-update` | L0–L2 的参数/导入闭包、完整分片回执恢复和来源更新已接线；不能因质量配置变化清空全部上游；无 stale owner 自动抢占 |
 | 正式接入 Parquet、归一化 | `run --until normalize`；NeMo `Pipeline`、`FilePartitioningStage`、`BaseFileReader` 扩展及 `ParquetReaderStage` | 已通过真实 Linux/NeMo/Xenna 合成 CPU 接入；覆盖 Code 的源内 exact 例外及独立 QA 契约样例。默认 GPU exact 与真实来源仍待验收 |
 | 正式清洗、标记非空、保留/拒绝及合流 | `run --until clean`；NeMo `Modify`、`Score`、`Filter`、`ParquetWriter` | 合成 CPU 多文件/空分片、来源 payload 和清洗前 DF 祖先验证已通过；输出仍为 L1，不作为训练 Pool |
 | 声明式启发式过滤 | `extensions.rules=nemo_heuristic_rules@1`；复用 NeMo WordCount/Numbers/NonAlphaNumeric/RepeatedLines/RepeatedParagraphs | 可按语种和类型选择；完整规则分数及失败原因保留，不默认对所有数据启用；Linux/Ray 集成待验证 |
@@ -598,7 +600,7 @@ Linux 环境中，使用简短调用 `pipeline.add_stage(component)` 将实例�
 
 上述引用必须解析为已提交且实际消费的产物；不能只检查字符串已填写。L2 还需 `dedup_evidence_artifact_id/dedup_result_artifact_id/decontamination_evidence_artifact_id`；L3 还需同一 `l2_parent_artifact_id`、完整 `quality_attributes_artifact_id/domain_attributes_artifact_id`；L4 还需实际受验 `l3_parent_artifact_id`。这些字段的逐层检查及政策/验收报告接口详见 [LAYERS.md](LAYERS.md)。
 
-处理指纹同时绑定输入数据内容和输入 manifest SHA-256；即使数据表字节相同，模型、域映射、验收或其他 metadata 改变也不能被当成同一输入契约复用。当前层级语义为 `2.0`、提交检查为 `1.1`；旧产物保留原样，不通过修改旧 manifest 补成新验收。
+处理指纹同时绑定输入数据内容和输入 manifest SHA-256；即使数据表字节相同，模型、域映射、验收或其他 metadata 改变也不能被当成同一输入契约复用。当前层级语义为 `2.0`、提交检查为 `1.2`；旧产物保留原样，不通过修改旧 manifest 补成新验收。
 
 这些状态不是数据贡献者自行提高标签的快捷方式。未来对应 Workflow 应在真实计算、校验和证据固定后填写；目前尚未接通的执行器继续等待，不通过手工 metadata 宣称完成。
 

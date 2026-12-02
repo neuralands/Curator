@@ -1,6 +1,6 @@
 # 自动复用、依赖节点与 L0 下载接入
 
-本页描述已接线的 L0–L2 产物编排。语料计算仍使用原有 NeMo Stage、Pipeline 和执行器，发布仍使用 `Snapshot.commit`。L3 模型评分、域构建、分片恢复和训练没有因为增加编排而自动完成。
+本页描述 L0–L2 产物编排、分片恢复和标签验收。语料计算仍使用原有 NeMo Stage、Pipeline 和执行器，发布仍使用 `Snapshot.commit`。L3 模型评分、域构建和训练属于独立工作包。
 
 自动行为覆盖 `TrackedRun` 的 `run/run-reference/import-l0` 入口；直接调用低层 ArtifactStore 或独立 workflow 辅助 API 的调用者仍须负责协调，不能据此推断所有低层发布器都已获得自动锁或分片恢复能力。
 
@@ -14,15 +14,17 @@ python -m curator_pretrain status --root /absolute/path/tracking --run-id <run_i
 python -m curator_pretrain cache-explain --root /absolute/path/tracking --run-id <run_id> --node-id <node_id>
 ```
 
-`status` 中 `node_…` 是一次有指纹的产物操作；`graph_…` 是主线的依赖节点。`cache-explain` 选择前者，重新检查该操作的候选产物，报告命中、缺失、损坏或冲突。它和 `status` 不创建目录、领取任务、修复索引或下载模型；不存在的 root/run/node 报错。
+`status` 中 `node_…` 是一次有指纹的产物操作；`graph_…` 是主线的依赖节点。`cache-explain` 选择前者，重新检查该操作的候选产物，报告命中、缺失、损坏或冲突。它和 `status` 不创建 tracking 产物目录、领取任务、修复缓存索引或下载模型；不存在的 root/run/node 报错。完整验收可使用退出即删除的临时磁盘索引，不向原产物写入。
 
 `--resume-run-id` 仍要求同一代码、依赖、有效配置和执行模式，不能拿跨运行缓存放松恢复要求。改变配置创建新 run，再逐步骤查缓存。`refresh` 忽略自动命中，建立新 application/产物并比较相同请求的结果；与既有结果不一致时报告冲突，不覆盖旧结果。`off` 不查询或登记跨运行缓存，仍保留发布、来源和层级检查。显式 resume 可恢复其原 application。
 
 ## 身份和验收边界
 
-当前指纹 schema 为 `conservative-v1`：包含操作、全部有效配置（排除下面的协调器控制）、有序输入 ArtifactRef/manifest/内容摘要、完整代码与已记录依赖、实际执行模式和生产函数身份。默认值先展开。来源范围、Eval、参考 Pool、profile、来源顺序、分片和模型配置不能省略。无法追溯到本次源码快照的动态生产函数禁用缓存。
+当前指纹 schema 为 `semantic-v2`。L0–L2 已登记的操作分别固定实际参数、有序输入 ArtifactRef/manifest/内容摘要、Python 导入闭包、运行库版本、执行方式和发布契约。Reader、来源构造、profile、参考 Pool、Eval、分片和顺序随实际消费步骤绑定；默认值先展开。完整 Git/config/runtime 快照另外保留，用于审计和严格 resume。
 
-**当前仍采用保守的完整依赖闭包。** 即使只改质量模型，也可能使上游 cache miss；逐步骤源码/资产闭包尚未实现。不能把这个版本称为“只重算受影响分支”。`plan-update` 仍是只读来源变化诊断，不执行增量拼接；追加文件会改变来源 snapshot 和旧记录的 trace ID。
+闭包采用保守的整模块依赖集合；动态组件加载包含本地 recipe Python，原生动态加载包含本地 NeMo Python。代码变动可能使更大的集合失效，但文档或仅质量配置变动不再自动清空 L0–L2。未登记操作/无法证明闭包时回退完整审计身份；无法追溯生产函数时禁用自动缓存。旧 `conservative-v1` 索引保留，不原地修改为新协议。
+
+`plan-update` 只读比较文件范围；`run-update --config CONFIG --previous-plan PLAN --until clean` 则创建新 run，冻结当前清单，经同一 DAG 和 verified reuse 执行。实际 ingest 再核对计划中的文件字节/SHA；发生漂移报错。相同来源可以复用已验证的完整步骤；append/修改/删除改变来源 snapshot 时，重做完整来源的 ID、合流和下游判断，不拼接旧 L1，也不删除旧产物。该命令不启动下载。
 
 每次命中都执行实际 `ArtifactStore.verify`、生产 application 绑定和当前层级发布检查。partial 属性不能满足完整步骤缓存。坏候选保留并记录原因；输入仍合法时才可建立新产物重算。产物已发布、索引未登记时，使用封存的请求记录找到并验证原产物，再补登记；索引不能先于发布。运行期间配置、已记录源码或依赖漂移会阻止发布。
 
@@ -68,6 +70,27 @@ python -m curator_pretrain import-l0 --config /absolute/path/run.json --source-i
 
 旧复制 L0 的 schema 1.0 继续可读。verifier、NeMo 来源 Reader、CPU 参考 Reader、preflight 与 locator replay 通过同一解析函数读取新旧原件；拒绝越界、软链接和漂移。原件须持续保留在固定位置。外部文件没有不可变存储保证，因此每次完整性检查仍读取 SHA，零复制不等于零 I/O。现有 L1/dedup 的记录总量和逻辑分片上限保持生效，不能直接据此启动全库 L0→L2。
 
-## 后续工作包
+## 分片恢复与完整验收
 
-跨 attempt fragment 采纳、完整分区属性契约、移除全量 driver join、真实评分/token 计数/embedding/20 域工作流、联合 L3 和安全增量执行仍需独立交付和验收。默认模型见[阶段③](parameters/03-quality-domains.md)和[阶段④](parameters/04-tokenize-mix.md)：固定仓库 revision 只是配置身份，真实资产哈希、模型运行、政策效果与 TB 规模证据分别核对。
+每次调用 NeMo 前，`partition-plan.json` 固定完整 task 集、各 task 的父引用/文件/分区 metadata、步骤指纹和必需通道。normalize 要求 data/errors/rejected/decisions；selection 要求 data/rejected/decisions；普通 map 要求 data。lineage 由本次 coordinator 从已验证回执生成。
+
+重试或严格 resume 只采纳与当前计划完全一致的旧 attempt。verified 模式还可恢复同一请求未发布 application 的完整分片；refresh/off 不使用别的 application 的检查点，仍可恢复本次 application 的有限重试。已发布 application 的旧 fragments 不作为强制新算的捷径。payload SHA、行数、父版本、task/channel 和 producer 均核对；缺通道或坏 payload 的 task 重跑，同一 attempt 的重复或未知身份拒绝，不同 attempt 的完整结果不一致时也拒绝。采纳生成当前 attempt 的新回执，`adopted_from` 内保存旧回执内容、SHA 和 producer 身份；旧回执不改写。只有完整 cohort 和所有必需通道通过后才发布。`status.partition_attempts` 给出每次 planned/adopted/pending 数量。
+
+L0 新产物另写 `source_labels.parquet`，逐文件绑定来源、revision、文件顺序、原字节 SHA、language 和 data_types；原件不插入字段。L1/L2 正文和排除表保留逐条来源标签；decision 绑定其输入层级、父 artifact 和 manifest SHA；lineage 绑定实际输入/输出和输出通道。`trace` 输出可回到 L0 原文件及 locator。缺标签、错父版本、重复 ID、漏行或静默改标签均拒绝。
+
+L0–L2 的身份/覆盖/selection/source-view 验收改为分批读取和一次性磁盘索引，不在 driver 保留全量 ID/dict。`artifact_io.sqlite_cache_kib` 控制单协调器校验缓存；索引是可丢弃 scratch，不是分布式锁。SHA 校验没有跳过，run 的 `verification_io` 报告成功校验调用、payload 字节数和累计耗时。此计量不等于整个作业的磁盘读盘量。
+
+## 独立运行边界
+
+交接项在当前范围内的对应关系如下；源码接线、实际CPU检查、GPU/规模验收分别记录：
+
+| 交接项 | L0–L2实现与边界 |
+| --- | --- |
+| G1/G2 缓存与身份 | verified跨run引用、完整审计与步骤身份分开；未知闭包保守回退，不降低resume要求。 |
+| G3/G4 DAG与所有权 | 依赖节点、blocked/failed/cancelled、单coordinator claim、心跳、发布前复核、发布后索引恢复；没有死owner自动抢占。 |
+| G5 原件桥接 | 原格式copy或RawObjectRef、下载回执/方法pin分开核验，文件标签与实际SHA绑定。 |
+| G6 分片恢复 | 完整固定计划、所有必需通道、SHA/父引用、跨attempt新采纳证明；refresh不偷用旧成功计算。 |
+| G7 标签与关联 | L0文件标签，L1/L2逐条标签和父manifest，完整cohort/决定/lineage的磁盘索引验收；L3属性join不在此范围。 |
+| G10 来源更新 | `plan-update`只读、`run-update`安全执行；只复用完全相同的完整步骤，snapshot变化重建全来源ID及实际后代。没有“直接追加旧L1”。 |
+
+L3 属性生产/分区 join、真实评分/token 计数/embedding/20 域、联合 L3 和训练属于独立工作包。默认模型见[阶段③](parameters/03-quality-domains.md)和[阶段④](parameters/04-tokenize-mix.md)。当前主线容量与多逻辑分区限制见[SCALING](SCALING.md)；磁盘校验和分片恢复不能替代 GPU 去重、真实封存 Eval、TB 规模或多机存储验收，也不授予训练准入。

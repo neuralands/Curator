@@ -18,11 +18,12 @@ from nemo_curator.stages.text.modifiers.doc_modifier import DocumentModifier
 from nemo_curator.tasks import DocumentBatch, FileGroupTask
 
 from .artifacts import RECORD_COLUMN_TYPES, table_from_rows, validate_tracing_columns
-from .contracts import PROTECTED_COLUMNS, ContractError
+from .contracts import PROTECTED_COLUMNS, ArtifactRef, ContractError
 from .fragments import FragmentContext, new_fragment_folder, seal_fragment
+from .labels import BASE_LABEL_FIELDS, decision_record
 from .raw_formats import raw_layout
 from .source_adapter import limit_whitespace, normalize_records, read_raw_records
-from .source_readers import ReaderOptions, reject_eval_reference
+from .source_readers import ParquetRecordBudget, ReaderOptions, check_parquet_budget, reject_eval_reference
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
@@ -194,15 +195,21 @@ class SourceNormalizationReader(BaseFileReader):
         """Keep Marin's physical-column view, including stored index fields."""
         with pq.ParquetFile(path) as parquet:
             reject_eval_reference(parquet)
+            check_parquet_budget(parquet, self.source["reader"])
+            budget = ParquetRecordBudget(self.source["reader"])
             if parquet.metadata.num_rows > self.maximum_records:
                 msg = "Source partition exceeds the configured record limit; repartition the source first"
                 raise ContractError(msg)
             for group in range(parquet.num_row_groups):
                 index = 0
                 for batch in ParquetReaderStage.iter_file_batches(
-                    parquet, batch_size=self.batch_rows, row_groups=[group], use_threads=self.arrow_use_threads
+                    parquet,
+                    batch_size=budget.batch_rows(self.batch_rows),
+                    row_groups=[group],
+                    use_threads=self.arrow_use_threads,
                 ):
                     for row in batch.to_pylist():
+                        budget.check(row)
                         locator = {
                             "file_order": item["file_order"],
                             "file": item["name"],
@@ -280,10 +287,20 @@ class SourceNormalizationReader(BaseFileReader):
         )
         errors = [row for row in excluded if row["normalization_outcome"] == "error"]
         rejected = [row for row in excluded if row["normalization_outcome"] == "reject"]
+        parent = ArtifactRef(self.context.input_artifact_id, "", self.context.input_manifest_sha256)
+        decisions = [
+            decision_record(
+                {**row, "level": "L0", "id": None, "trace_content_hash": None},
+                parent,
+                row.get("normalization_outcome", "keep"),
+                row.get("reason_code", "source_record_accepted"),
+            )
+            for row in [*rows, *excluded]
+        ]
         for channel, values in (
             ("errors", errors),
             ("rejected", rejected),
-            ("decisions", [{**row, "decision": row["normalization_outcome"]} for row in excluded]),
+            ("decisions", decisions),
         ):
             context = FragmentContext(
                 self.context.attempt_root,
@@ -353,14 +370,15 @@ class CleaningDecisionTap(ProcessingStage[DocumentBatch, DocumentBatch]):
 
     def process(self, batch: DocumentBatch) -> DocumentBatch:
         rows = [
-            {
-                "trace_record_id": row["trace_record_id"],
-                "decision": "keep" if row[KEEP_FIELD] else "reject",
-                "reason_code": row[self.reason_field]
+            decision_record(
+                row,
+                ArtifactRef(self.context.input_artifact_id, "", self.context.input_manifest_sha256),
+                "keep" if row[KEEP_FIELD] else "reject",
+                row[self.reason_field]
                 if self.reason_field
                 else ("nonempty_text" if row[KEEP_FIELD] else "empty_text"),
-            }
-            for row in _physical_table(batch).select(self.inputs()[1]).to_pylist()
+            )
+            for row in _physical_table(batch).to_pylist()
         ]
         receipt = write_native_fragment(
             self.context,
@@ -388,7 +406,7 @@ class AttributeJoinStage(ProcessingStage[DocumentBatch, DocumentBatch]):
         self.columns = list(dict.fromkeys(key for row in self.attributes for key in row if key != "trace_record_id"))
         if not self.attributes:
             self.columns = [KEEP_FIELD, "trace_selection_reason"]
-        if set(self.columns) & PROTECTED_COLUMNS:
+        if set(self.columns) & BASE_LABEL_FIELDS:
             msg = "Attribute joins cannot replace protected document identity or level columns"
             raise ContractError(msg)
         self.column_types = {
@@ -449,7 +467,12 @@ class TrackedSelectionStage(ProcessingStage[DocumentBatch, FileGroupTask]):
             msg = "Selection requires the incoming framework task identity and the declared partition"
             raise ContractError(msg)
         decisions = FragmentContext(
-            context.attempt_root, context.application_id, context.attempt_id, context.input_artifact_id, "decisions"
+            context.attempt_root,
+            context.application_id,
+            context.attempt_id,
+            context.input_artifact_id,
+            "decisions",
+            context.input_manifest_sha256,
         )
         batch = CleaningDecisionTap(context=decisions, reason_field=self.reason_field).process(batch)
         receipts = {}

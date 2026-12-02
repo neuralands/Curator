@@ -56,6 +56,7 @@ class MainPipeline(TrackedRun):
         resume_run_id: str | None = None,
         input_artifacts: list[str] | None = None,
         raw_artifacts: list[str] | None = None,
+        source_update_snapshot: dict[str, Any] | None = None,
     ):
         if input_artifacts and raw_artifacts:
             msg = "Select fixed L0 or fixed L1 inputs, not both"
@@ -70,12 +71,20 @@ class MainPipeline(TrackedRun):
 
             from . import curator_stages  # noqa: F401
         except ImportError as exc:
-            msg = "Install this fork of NeMo Curator and its text dependencies in the existing Linux environment first"
+            msg = (
+                f"NeMo CPU imports failed ({getattr(exc, 'name', None) or type(exc).__name__}); "
+                "repair this fork's declared dependencies in the existing Linux environment before running. "
+                "Use preflight to inspect versions; do not replace missing regex with the standard-library re module."
+            )
             raise ContractError(msg) from exc
         if Path(nemo_curator.__file__).resolve().parent != REPOSITORY / "nemo_curator":
             msg = "NeMo Curator and this editable recipe must use the same fork checkout"
             raise ContractError(msg)
         self.backend = config.get("execution", {}).get("backend", "xenna")
+        from .runtime import ray_state_controls
+
+        self.ray_state_controls = ray_state_controls(config.get("execution", {}))
+        self.source_update_snapshot = deepcopy(source_update_snapshot)
         if Path(config["tracking_root"]).resolve().is_relative_to(REPOSITORY):
             msg = "Contributor outputs must stay outside the source repository"
             raise ContractError(msg)
@@ -95,6 +104,8 @@ class MainPipeline(TrackedRun):
             else ()
         )
         context = {
+            "ray_state_controls": self.ray_state_controls,
+            "source_update_snapshot": source_update_snapshot,
             "input_artifacts": [ref.to_dict() for ref in self.l1_refs],
             "raw_artifacts": [ref.to_dict() for ref in self.l0_refs],
             "components": {
@@ -192,10 +203,15 @@ class MainPipeline(TrackedRun):
     @staticmethod
     def _context(snapshot: Snapshot, parent_id: str, channel: str = "data") -> FragmentContext:
         return FragmentContext(
-            snapshot.work.parent, snapshot.application.application_id, snapshot.attempt_id, parent_id, channel
+            snapshot.work.parent,
+            snapshot.application.application_id,
+            snapshot.attempt_id,
+            parent_id,
+            channel,
+            next((ref.manifest_sha256 for ref in snapshot.application.inputs if ref.artifact_id == parent_id), None),
         )
 
-    def _run_tasks(
+    def _run_tasks(  # noqa: PLR0913
         self,
         snapshot: Snapshot,
         tasks: list[FileGroupTask],
@@ -203,16 +219,24 @@ class MainPipeline(TrackedRun):
         *,
         channel: str = "data",
         source_normalization: bool = False,
+        required_channels: tuple[str, ...] = ("data",),
     ) -> list[FileGroupTask]:
         from nemo_curator.pipeline import Pipeline
         from nemo_curator.tasks import FileGroupTask
 
+        from .fragment_recovery import recover_tasks
+
         plan = {task._metadata["project_partition_id"] for task in tasks}
-        result = Pipeline(name=snapshot.application.operation + ":" + channel, stages=stages).run(
-            executor=self._executor(),
-            initial_tasks=tasks,
+        pending, recovered = recover_tasks(snapshot, tasks, required_channels)
+        result = (
+            Pipeline(name=snapshot.application.operation + ":" + channel, stages=stages).run(
+                executor=self._executor(),
+                initial_tasks=pending,
+            )
+            if pending
+            else []
         )
-        outputs = list(result or [])
+        outputs = [*recovered, *(result or [])]
         if len(outputs) != len(tasks) or any(not isinstance(task, FileGroupTask) for task in outputs):
             msg = "NeMo did not return every planned partition; failed or incomplete tasks cannot be published"
             raise ContractError(msg)
@@ -270,6 +294,7 @@ class MainPipeline(TrackedRun):
                     self._writer(snapshot, raw.artifact_id),
                 ],
                 source_normalization=True,
+                required_channels=("data", "errors", "rejected", "decisions"),
             )
             plan = {task._metadata["project_partition_id"] for task in tasks}
             for channel in ("errors", "rejected", "decisions"):
@@ -287,6 +312,7 @@ class MainPipeline(TrackedRun):
                 "level": "L1",
                 "normalization_status": "completed",
                 "source_id": source["source_id"],
+                "raw_parent_artifact_id": raw.artifact_id,
                 "normalization_order_status": "pending",
                 "input_records": total,
                 "error_records": snapshot.counts["errors"],
@@ -496,6 +522,7 @@ class MainPipeline(TrackedRun):
                         reason_field=reason_field,
                     ),
                 ],
+                required_channels=("data", "rejected", "decisions"),
             )
             plan = {task._metadata["project_partition_id"] for task in tasks}
             for channel in ("rejected", "decisions"):
@@ -513,6 +540,7 @@ class MainPipeline(TrackedRun):
                 "normalization_status": "completed",
                 "eligible_for_training": False,
                 "selection_status": "completed",
+                "selection_parent_artifact_id": marked.artifact_id,
                 **metadata,
             }
 
@@ -771,10 +799,17 @@ class MainPipeline(TrackedRun):
             if sum(self.store.verify(ref)["counts"]["data"] for ref in refs) > self.max_records:
                 msg = "Combined corpus exceeds the current tracking coordinator bound"
                 raise ContractError(msg)
-            identities = [row["trace_record_id"] for ref in refs for row in self.store.read_rows(ref)]
-            if len(set(identities)) != len(identities):
-                msg = "Comparison inputs overlap in business record IDs; use a fixed background Pool excluding the tested L1 source, rather than comparing a document to its own previous version"
-                raise ContractError(msg)
+            from .record_index import EvidenceIndex
+
+            with EvidenceIndex(cache_kib=self.config["artifact_io"]["sqlite_cache_kib"]) as identities:
+                identities.add(
+                    "merged",
+                    (
+                        (row["trace_record_id"], "", None)
+                        for ref in refs
+                        for row in self.store.iter_rows(ref, columns=["trace_record_id"])
+                    ),
+                )
             self._run_tasks(
                 snapshot,
                 self._artifact_tasks(refs),
@@ -854,7 +889,26 @@ class MainPipeline(TrackedRun):
             raise ContractError(msg)
         if until == "ingest":
             return MainGraph(self, until).execute()
+        from .runtime import prepare_ray_state
+
+        prepare_ray_state(self.ray_state_controls)
         with RayClient(include_dashboard=False):
+            if self.backend == "xenna":
+                from ray.util.state import list_actors
+                from ray.util.state.exception import RayStateApiException
+
+                from .execution_journal import ExecutionBlockedError
+                from .runtime import XENNA_STATE_API_ROWS
+
+                try:
+                    list_actors(
+                        filters=[("name", "=", "curator_preflight_" + self.run_id)],
+                        limit=XENNA_STATE_API_ROWS,
+                        timeout=10,
+                    )
+                except RayStateApiException as exc:
+                    msg = "resource_unavailable: Xenna needs a live dashboard State API with limit >=40000; configure the existing Ray cluster before execution"
+                    raise ExecutionBlockedError(msg) from exc
             result = MainGraph(self, until).execute()
         return {
             **result,

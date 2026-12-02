@@ -65,7 +65,31 @@ class MainGraph:
         ):
             msg = "Configured source revision disagrees with the selected frozen L0"
             raise ContractError(msg)
-        return fixed or self.pipeline._ingest(source, source_inventory(source))
+        if fixed is not None:
+            return fixed
+        inventory = source_inventory(source)
+        if self.pipeline.source_update_snapshot is not None:
+            frozen = self.pipeline.store.run_info(self.pipeline.run_id)["execution"]["contribution"].get(
+                "source_update_snapshot"
+            )
+            if self.pipeline.source_update_snapshot != frozen:
+                msg = "Source update plan changed after run creation"
+                raise ContractError(msg)
+            observed = next(
+                (
+                    item
+                    for item in self.pipeline.source_update_snapshot["sources"]
+                    if item["source_id"] == source["source_id"]
+                ),
+                None,
+            )
+            keys = ("file_order", "name", "bytes", "sha256")
+            if observed is None or [{key: item[key] for key in keys} for item in observed["files"]] != [
+                {key: item[key] for key in keys} for item in inventory
+            ]:
+                msg = "Raw sources changed after update planning; no old snapshot or record IDs may be reused"
+                raise ContractError(msg)
+        return self.pipeline._ingest(source, inventory)
 
     def _normalize(self, inputs: dict, *, source: dict, parent: str) -> ArtifactRef:
         ref = inputs[parent]

@@ -81,7 +81,7 @@ def reader_policy(value: dict[str, Any] | None = None, *, defaults: dict[str, An
     base.update(deepcopy(value or {}))
     if (
         set(base) != READER_KEYS
-        or base["version"] != "1"
+        or base["version"] not in {"1", "2"}
         or base["html_extractor"] not in {"justext", "resiliparse", "trafilatura"}
         or base["json_mode"] not in {"lines", "document"}
     ):
@@ -127,6 +127,36 @@ def reject_eval_reference(parquet: pq.ParquetFile) -> None:
     if (parquet.schema_arrow.metadata or {}).get(EVAL_ROLE_KEY) == b"evaluation_reference":
         msg = "Protected evaluation reference tables cannot enter the training data pipeline"
         raise ContractError(msg)
+
+
+def check_parquet_budget(parquet: pq.ParquetFile, policy: dict[str, Any]) -> None:
+    decoded = sum(parquet.metadata.row_group(group).total_byte_size for group in range(parquet.num_row_groups))
+    if decoded > policy["max_decoded_bytes"]:
+        msg = "Parquet uncompressed column bytes exceed reader.max_decoded_bytes; plan smaller bounded tasks before decoding, rather than silently truncating the source"
+        raise ContractError(msg)
+
+
+def check_record_budget(row: dict[str, Any], policy: dict[str, Any]) -> int:
+    size = len(json.dumps(row, ensure_ascii=True, default=str).encode("utf-8"))
+    if size > policy["max_record_bytes"]:
+        msg = "Decoded Parquet record exceeds reader.max_record_bytes; no partial L1 is published"
+        raise ContractError(msg)
+    return size
+
+
+@dataclass
+class ParquetRecordBudget:
+    policy: dict[str, Any]
+    decoded_bytes: int = 0
+
+    def batch_rows(self, requested: int) -> int:
+        return min(requested, max(1, self.policy["max_decoded_bytes"] // self.policy["max_record_bytes"]))
+
+    def check(self, row: dict[str, Any]) -> None:
+        self.decoded_bytes += check_record_budget(row, self.policy)
+        if self.decoded_bytes > self.policy["max_decoded_bytes"]:
+            msg = "Expanded Parquet record payloads exceed reader.max_decoded_bytes; no partial L1 is published"
+            raise ContractError(msg)
 
 
 def _decoded(stream: BinaryIO, codec: str | None, stack: ExitStack) -> BinaryIO:
@@ -230,7 +260,9 @@ def _warc_records(stream: BinaryIO, policy: dict[str, Any]) -> Iterator[tuple[di
         yield locator, record, None if record["record_type"] == "response" else RecordIssue("warc_non_response")
 
 
-def _parquet_records(stream: BinaryIO, options: ReaderOptions) -> Iterator[tuple[dict, object, None]]:
+def _parquet_records(
+    stream: BinaryIO, options: ReaderOptions, policy: dict[str, Any]
+) -> Iterator[tuple[dict, object, None]]:
     from nemo_curator.stages.text.io.reader.parquet import ParquetReaderStage
 
     if options.temp_root:
@@ -241,12 +273,18 @@ def _parquet_records(stream: BinaryIO, options: ReaderOptions) -> Iterator[tuple
         spool.seek(0)
         with pq.ParquetFile(spool) as parquet:
             reject_eval_reference(parquet)
+            check_parquet_budget(parquet, policy)
+            budget = ParquetRecordBudget(policy)
             for group in range(parquet.num_row_groups):
                 index = 0
                 for batch in ParquetReaderStage.iter_file_batches(
-                    parquet, batch_size=options.batch_rows, row_groups=[group], use_threads=options.use_threads
+                    parquet,
+                    batch_size=budget.batch_rows(options.batch_rows),
+                    row_groups=[group],
+                    use_threads=options.use_threads,
                 ):
                     for row in batch.to_pylist():
+                        budget.check(row)
                         yield {"row_group": group, "row_index": index}, row, None
                         index += 1
 
@@ -347,7 +385,7 @@ def _read_records(
             records = (
                 _warc_records(stream, policy)
                 if kind == "warc"
-                else _parquet_records(stream, options)
+                else _parquet_records(stream, options, policy)
                 if kind == "parquet"
                 else _document_records(stream, kind, policy)
             )

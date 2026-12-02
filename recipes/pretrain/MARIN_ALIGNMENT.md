@@ -1,18 +1,35 @@
 # L0–L2：Marin 最终对齐复查
 
-参考固定为 Marin **`e19b29901a8da95c5898d38973448ecf61509fa2`**，复查日期 2026-12-01。该提交是目前项目已经迁入并可核对的基准；不自动追随上游 main。L0–L4 等级、业务追踪 ID、完整排除记录，以及 L0 原始格式/L1 起 Parquet 的存储边界采用项目约定；L0–L2 的正文处理、匹配和判定采用此版本 Marin。参数定义见 [PARAMETERS.md](PARAMETERS.md)，层级边界见 [LAYERS.md](LAYERS.md)。
+参考固定为 Marin **`e19b29901a8da95c5898d38973448ecf61509fa2`**，复查日期 2026-12-02。该提交是目前项目已经迁入并可核对的基准；不自动追随上游 main。L0–L4 等级、业务追踪 ID、完整排除记录，以及 L0 原始格式/L1 起 Parquet 的存储边界采用项目约定；L0–L2 的正文处理、匹配和判定采用此版本 Marin。参数定义见 [PARAMETERS.md](PARAMETERS.md)，层级边界见 [LAYERS.md](LAYERS.md)。
 
 0.9.0 将来源过滤与正文构造接在非空检查、内容 ID 和源内 exact 之前；Reader 增加 WARC/HTML、压缩与容器输入，仍复用 NeMo 提取/读写组件。完整来源配方与当前缺口见[292 项来源对照](MARIN_SOURCE_INVENTORY.md)，操作见[来源指南](SOURCE_RECIPES.md)。四阶段参数从[实际配置文件](configs/stages)加载，不再仅写在文档中。L1 起的数据表仍统一 Parquet；旧 binary Parquet 包装不能自动视为上游原件。
 
-**结论：当前有界入口的默认处理政策已按固定源码校正；0.9 的真实 Linux/NeMo/Xenna 合成 CPU 集成已有证据，0.11 的自动化主线仍需独立集成验收。默认 GPU 去重、真实来源与完整 L2 端到端对照仍未通过，不能宣称整条生产流程已经验收。** 下表区分源码/契约核对与真实运行证据。
+**结论：当前有界入口的默认处理政策已按固定源码校正；0.9 的真实 Linux/NeMo/Xenna 合成 CPU 集成已有证据，0.12 的标签、缓存和恢复改动按下述独立证据验收。默认 GPU 去重、真实来源与完整 L2 端到端对照仍未通过，不能宣称整条生产流程已经验收。** 下表区分源码/契约核对与真实运行证据。
 
-## 0.11 自动化改造的对齐边界（2026-12-02）
+## 0.12 自动化、标签与运行兼容边界（2026-12-02）
 
-本次没有改变 Marin 的正文归一化数值、源内 exact 例外、跨源去重/去污内核和阈值、来源配方绑定、16个fuzzy保留例外或Eval政策。与组织基线 `3f31aa5` 核对：阶段①已有语义参数、阶段②文件、profile与来源注册、dedup/decontam内核保持原值。新增的是已有 `TrackedRun` 上的保守验证缓存、L0–L2依赖节点、不可抢占owner，以及下载回执→原格式L0引用的接入桥，计算继续调用原有NeMo链。
+与组织基线 `3f31aa5` 比较，本轮保持 Marin 的 normalize 语义值、来源构造/绑定、16个 fuzzy 保留来源、去重/去污内核及阈值、Eval 范围不变。NeMo Reader、Modify、Score、Filter、Parquet Writer 与现有执行器继续承担计算。新增或修正的项目能力为：
 
-15项Linux有界契约检查通过，包括真实Parquet归一化、跨run复用、损坏候选、不一致重算、共享盘双进程争抢、进程在发布后退出的恢复、取消发布、严格resume、依赖阻塞和L0引用读取。该范围使用CPU参考与真实ArtifactStore，不授予NeMo/GPU或TB规模验收。新主线的实际NeMo CPU尝试被现有可复用环境缺少 `regex` 阻塞，保留错误证据；没有改检测、补假实现或另建完整环境。默认模型配置不等于真实模型推理。
+- L0 的 `source_labels.parquet` 逐文件绑定原件SHA、来源快照和标签；L1/L2 的逐条标签、Reader政策、完整决定和父manifest链接须通过发布检查。
+- L0–L2 使用精确磁盘身份索引验收全量 cohort、基础标签、locator 和 lineage；缺失、重复、错父版本或静默丢行拒绝提交，不用抽样替代。
+- `semantic-v2` 分开完整审计和步骤复用身份。已知 L0–L2 家族消费实际参数、顺序父引用与可证明的本地导入闭包；动态组件保守扩展整个实现命名空间，无法证明时回退。修改质量配置不再无理由重算未消费它的上游；修改共享实现仍可安全失效。
+- 运行前固定逻辑task及通道集合，跨attempt恢复完整合法fragment，并保存原receipt的 `adopted_from` 链；损坏/缺片的任务重算，未知/歧义回执拒绝。
+- `run-update` 执行已冻结的来源更新计划。不变来源可验证复用；追加/修改/删除创建新snapshot，重新生成trace ID并重算实际下游，不能拼接旧L1身份。
+- 补齐原生 `regex/tqdm` 直接依赖、真实backend导入预检、Ray/Xenna State API可用性与40000行上限检查。Parquet增加逐行/累计展开预算和安全读批；这些属于工程保护，不是Marin质量过滤。
 
-当前指纹为保守完整闭包，仍可能因不相关配置而重算；没有多机fencing/死owner自动接管、跨attempt分片恢复或分布式属性join。RawObjectRef不复制原件，但仍核对实际SHA并保持容量保护；下载pin与本项目Marin方法pin分别保存。详细接口、参数与限制见[AUTOMATION](AUTOMATION.md)。
+0.11 已完成的15项Linux契约检查保留为历史证据，包括缓存损坏/冲突、共享盘争抢、发布后恢复和L0引用；它们不能替代本轮真实NeMo执行。0.11 的 `regex` 缺失已修复。默认模型配置仍不等于真实模型推理。
+
+0.12在现有Linux环境、独占2 CPU/0 GPU Ray head执行 **28项检查，全部通过**；Python 3.12.16、Ray 2.60.1、Xenna 0.2.0、PyArrow 23.0.1、regex 2024.11.6、tqdm 4.67.1。62个实际recipe Python文件SHA与交付源码逐项一致：
+
+| 范围 | 实际证据 |
+| --- | --- |
+| 真实NeMo CPU，16项 | Math多字段来源构造、同题多解、原件/逐条标签、保留与排除溯源、独立run复用、仅换质量profile仍复用上游、提交前故障后完整fragment恢复、不变/追加来源更新、缺Pool/Eval不发L2，以及错标签/Reader/fuzzy标志/ID/lineage/decision父版本与等级的拒绝。 |
+| 数据与内核契约，4项 | 实际Parquet的单行/累计/字典展开预算；每边100万ID的磁盘全量关联；CPU参考Math源内exact、混合排除表、原件标签篡改和仅改metadata伪造L2的拒绝；去污自匹配、公共特征移除及短/数字/大小写反例。 |
+| 分片故障契约，8项 | 无复用指纹时的完整恢复、必需通道缺失、payload/receipt损坏、相同重复回执、未知task、跨attempt结果冲突、refresh不采用其他application的fragment。 |
+
+NeMo主线Math合成样例显式使用`marin_no_local_exact`实验profile；默认GPU exact未被这项检查替代。CPU参考的源内exact单独验证。上述测试没有物化正式Eval、没有发布生产L2，也未训练或推理模型。脚本、输入、缓存及产物均在源码仓库外，最终仅保留JSON证据；不能把这些合成/有界结果写成真实来源、GPU或TB规模已验收。
+
+没有多机fencing/死owner自动接管或L3分布式属性join；GPU默认源内exact、全局去重和大簇调度、真实完整L2及TB规模仍需各自验收。RawObjectRef仍复核实际SHA并记录校验I/O；下载pin和方法pin分别保存。接口、参数和恢复规则见[AUTOMATION](AUTOMATION.md)。
 
 ## 逐项对照
 

@@ -1,7 +1,7 @@
 {
   "schema_version": "1.0",
   "stage": 1,
-  "version": "2",
+  "version": "3",
   "parameters": {
     "automation": {
       "cache_mode": "verified",
@@ -23,7 +23,7 @@
     },
     "reader": {
       "json_mode": "lines",
-      "version": "1",
+      "version": "2",
       "html_extractor": "resiliparse",
       "html_extractor_kwargs": {
         "required_stopword_density": 0.32,
@@ -38,6 +38,7 @@
       ]
     },
     "execution": {
+      "ray_state_api_limit": 40000,
       "parquet_batch_rows": 1024,
       "arrow_use_threads": false
     },

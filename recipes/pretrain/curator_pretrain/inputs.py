@@ -10,8 +10,10 @@ import pyarrow.parquet as pq
 
 from .artifacts import validate_tracing_columns
 from .contracts import LEVEL_SCHEMA_VERSION, ArtifactRef, ContractError, validate_level_metadata
+from .record_index import EvidenceIndex
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
     from pathlib import Path
 
     from .artifacts import ArtifactStore
@@ -38,7 +40,7 @@ def resolve_l0_inputs(store: ArtifactStore, artifact_ids: list[str], source_ids:
     return tuple(refs)
 
 
-def _partition_ids(path: Path, allowed_levels: frozenset[str] = frozenset({"L1"})) -> set[str]:
+def _partition_ids(path: Path, allowed_levels: frozenset[str] = frozenset({"L1"})) -> Iterator[str]:
     parquet = pq.ParquetFile(path)
     names = parquet.schema_arrow.names
     if "text" not in names or not (
@@ -47,23 +49,20 @@ def _partition_ids(path: Path, allowed_levels: frozenset[str] = frozenset({"L1"}
     ):
         msg = "A normalized L1 must contain document text"
         raise ContractError(msg)
-    table = parquet.read(
-        columns=[
-            name for name in names if name.startswith("trace_") or name in {"level", "level_schema_version", "text"}
-        ]
-    )
-    validate_tracing_columns(table)
-    if table["text"].null_count:
-        msg = "Normalized L1 text must be non-null; malformed records belong to the errors channel"
-        raise ContractError(msg)
-    ids = table["trace_record_id"].to_pylist()
-    if len(set(ids)) != len(ids):
-        msg = "Normalized L1 business identities must be unique"
-        raise ContractError(msg)
-    if not set(table["level"].to_pylist()) <= allowed_levels:
-        msg = "Fixed-input records do not match the allowed input data levels"
-        raise ContractError(msg)
-    return set(ids)
+    columns = [
+        name for name in names if name.startswith("trace_") or name in {"level", "level_schema_version", "text"}
+    ]
+    validate_tracing_columns(pa.Table.from_batches([], schema=parquet.schema_arrow).select(columns))
+    for batch in parquet.iter_batches(columns=columns, batch_size=1024, use_threads=False):
+        table = pa.Table.from_batches([batch])
+        validate_tracing_columns(table)
+        if table["text"].null_count:
+            msg = "Normalized L1 text must be non-null; malformed records belong to the errors channel"
+            raise ContractError(msg)
+        if not set(table["level"].to_pylist()) <= allowed_levels:
+            msg = "Fixed-input records do not match the allowed input data levels"
+            raise ContractError(msg)
+        yield from table["trace_record_id"].to_pylist()
 
 
 def _ready_metadata(metadata: dict) -> None:
@@ -91,7 +90,6 @@ def resolve_l1_inputs(
         raise ContractError(msg)
     refs = []
     input_bytes = 0
-    identities: set[str] = set()
     for artifact_id in artifact_ids:
         ref = store.resolve(artifact_id)
         manifest = store.verify(ref)
@@ -107,11 +105,12 @@ def resolve_l1_inputs(
         if maximum_input_bytes is not None and input_bytes > maximum_input_bytes:
             msg = "Fixed L1 data shards exceed the configured input byte bound"
             raise ContractError(msg)
-        for path in paths:
-            batch_ids = _partition_ids(path, allowed_levels)
-            if identities & batch_ids:
-                msg = "Normalized L1 business identities must be unique across all inputs and shards"
-                raise ContractError(msg)
-            identities.update(batch_ids)
         refs.append(ref)
+    with EvidenceIndex() as identities:
+        for ref in refs:
+            for path in sorted((store.root / ref.relative_path / "data").glob("*.parquet")):
+                identities.add(
+                    "fixed_inputs", ((identity, "", None) for identity in _partition_ids(path, allowed_levels))
+                )
+            store.verify(ref)
     return tuple(refs)

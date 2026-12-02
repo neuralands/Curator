@@ -47,6 +47,10 @@ def _handoff_parsers(commands: argparse._SubParsersAction) -> None:
     )
     update.add_argument("--config", type=Path, required=True)
     update.add_argument("--previous-plan", type=Path, help="JSON output saved from an earlier plan-update")
+    execute = commands.add_parser("run-update", help="Execute the frozen current source set using verified step reuse")
+    execute.add_argument("--config", type=Path, required=True)
+    execute.add_argument("--previous-plan", type=Path)
+    execute.add_argument("--until", choices=["ingest", "normalize", "clean", "dedup", "decontam"], default="clean")
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -206,6 +210,14 @@ def _preflight_command(args: argparse.Namespace) -> dict:
 
 
 def _command(args: argparse.Namespace) -> dict:
+    if args.command == "run-update":
+        from .incremental import execute_update
+
+        return execute_update(
+            load_config(args.config),
+            json.loads(args.previous_plan.read_text()) if args.previous_plan else None,
+            until=args.until,
+        )
     from .model_configuration import model_choices
     from .reuse import explain_node
     from .scaling import scale_plan

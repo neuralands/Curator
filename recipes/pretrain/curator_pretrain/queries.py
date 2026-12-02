@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import TYPE_CHECKING, Any
 
 import pyarrow as pa
@@ -43,13 +44,18 @@ def _matching_rows(
 
 
 def trace_record(store: ArtifactStore, artifact_id: str, record_id: str) -> dict[str, Any]:
-    visited: set[tuple[str, str]] = set()
+    visited: dict[tuple[str, str, str | None], bool] = {}
 
-    def walk(ref: ArtifactRef, identity: str) -> dict[str, Any]:
-        key = (ref.artifact_id, identity)
+    def walk(ref: ArtifactRef, identity: str, raw_locator: str | None = None) -> dict[str, Any]:
+        key = (ref.artifact_id, identity, raw_locator)
         if key in visited:
-            return {"artifact_id": ref.artifact_id, "record_id": identity, "already_visited": True}
-        visited.add(key)
+            return {
+                "artifact_id": ref.artifact_id,
+                "record_id": identity,
+                "already_visited": True,
+                "found": visited[key],
+            }
+        visited[key] = False
         manifest = store.verify(ref)
         records = {
             channel: _matching_rows(store, ref, channel, "trace_record_id", identity)
@@ -61,6 +67,48 @@ def trace_record(store: ArtifactStore, artifact_id: str, record_id: str) -> dict
         if any(edge["input_artifact_id"] not in parents for edge in edges):
             msg = "Lineage refers to an undeclared input artifact"
             raise ContractError(msg)
+        locator = next(
+            (
+                row.get("trace_source_locator")
+                for values in records.values()
+                for row in values
+                if row.get("trace_source_locator")
+            ),
+            raw_locator,
+        )
+        raw_origin = None
+        if manifest["metadata"].get("level") == "L0" and locator is not None:
+            from .raw_objects import raw_file_path
+
+            position = json.loads(locator)
+            metadata = manifest["metadata"]
+            entry = next(
+                (
+                    item
+                    for item in metadata["files"]
+                    if item["file_order"] == position.get("file_order") and item["name"] == position.get("file")
+                ),
+                None,
+            )
+            if entry is None:
+                msg = "Trace locator is absent from its declared raw parent"
+                raise ContractError(msg)
+            raw_origin = {
+                "artifact": ref.to_dict(),
+                "source_snapshot_id": metadata["source_snapshot_id"],
+                "original_file": str(raw_file_path(store.root / ref.relative_path, entry, metadata)),
+                "original_sha256": entry["sha256"],
+                "locator": position,
+                "source_label_table": str(store.root / ref.relative_path / "source_labels.parquet")
+                if metadata.get("source_label_schema_version")
+                else None,
+            }
+        parent_results = [walk(parents[edge["input_artifact_id"]], edge["input_record_id"], locator) for edge in edges]
+        if not edges and not any(records.values()):
+            parent_results = [walk(parent, identity, locator) for parent in parents.values()]
+            parent_results = [result for result in parent_results if result.get("found")]
+        found = bool(any(records.values()) or raw_origin or any(result.get("found") for result in parent_results))
+        visited[key] = found
         return {
             "artifact_id": ref.artifact_id,
             "record_id": identity,
@@ -68,7 +116,10 @@ def trace_record(store: ArtifactStore, artifact_id: str, record_id: str) -> dict
             "metadata": manifest["metadata"],
             "records": records,
             "relations": edges,
-            "parents": [walk(parents[edge["input_artifact_id"]], edge["input_record_id"]) for edge in edges],
+            "raw_origin": raw_origin,
+            "found": found,
+            "found_in_output": bool(any(records.values())),
+            "parents": parent_results,
         }
 
     return walk(store.resolve(artifact_id), record_id)

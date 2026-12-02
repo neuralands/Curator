@@ -58,10 +58,12 @@ class ExecutionJournal:
             if events:
                 nodes[node.name] = {**events[-1], "events": events}
         run_events = [json.loads(path.read_text()) for path in (folder / "events").glob("*.json")]
+        partitions = [event for event in run_events if event.get("event") == "partitions_planned"]
         return {
             "pipeline_run_id": run_id,
             "nodes": nodes,
             "last_run_event": max(run_events, key=lambda event: event["time"]) if run_events else None,
+            "partition_attempts": sorted(partitions, key=lambda event: event["time"]),
         }
 
 

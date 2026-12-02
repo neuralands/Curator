@@ -31,7 +31,7 @@ MAX_BOUNDED_RECORDS = 100_000
 SECTION_KEYS = {
     "automation": AUTOMATION_KEYS,
     "artifact_io": ARTIFACT_IO_KEYS,
-    "execution": {"backend", "executor_config", "parquet_batch_rows", "arrow_use_threads"},
+    "execution": {"backend", "executor_config", "parquet_batch_rows", "arrow_use_threads", "ray_state_api_limit"},
     "limits": {"max_records", "max_input_bytes"},
     "dedup": {"reference_commit", "max_whitespace_run_chars", "minhash", "verification", "reference_pool_artifact_id"},
     "quality": {
@@ -116,6 +116,9 @@ def _validate_sections(config: dict[str, Any]) -> None:
         msg = "execution.parquet_batch_rows must be positive and arrow_use_threads must be a boolean"
         raise ContractError(msg)
     _validate_extensions(config.get("extensions", {}))
+    from .runtime import validate_ray_state_limit
+
+    validate_ray_state_limit(execution)
 
 
 def _validate_extensions(settings: object) -> None:
