@@ -216,6 +216,8 @@ class Application:
     inputs: tuple[ArtifactRef, ...]
     recipe_fingerprint: str
     relative_path: str
+    reuse_fingerprint: str | None = None
+    reuse_identity: dict[str, Any] | None = None
 
 
 class Snapshot:
@@ -227,6 +229,7 @@ class Snapshot:
         self.counts: dict[str, int] = {}
         self._next_parts: dict[str, int] = {}
         self._closed = False
+        self.publication_guard = lambda: None
 
     @contextmanager
     def _partition_output(self, channel: str) -> Iterator[tuple[Path, BinaryIO]]:
@@ -305,6 +308,9 @@ class Snapshot:
         return target
 
     def _validate_storage(self, metadata: dict[str, Any]) -> None:
+        if metadata.get("raw_storage") is not None and metadata.get("level") != "L0":
+            msg = "Raw object references belong only to original L0 artifacts"
+            raise ContractError(msg)
         for channel in CHANNELS:
             folder = self.work / channel
             for path in folder.rglob("*"):
@@ -335,9 +341,7 @@ class Snapshot:
             raise ContractError(msg)
         validate_level_metadata(metadata)
         if metadata["level"] == "L0":
-            if not (self.work / "raw").exists() or (self.work / "data").exists():
-                msg = "L0 preserves original files; normalized data belongs to L1"
-                raise ContractError(msg)
+            self._validate_raw_level(metadata)
             return
         paths = sorted((self.work / "data").glob("*.parquet"))
         if not paths:
@@ -347,6 +351,19 @@ class Snapshot:
             self._validate_corpus_partition(path, metadata["level"], metadata.get("representation", "text"))
         if metadata.get("representation") == "tokenized":
             self._validate_tokenized_parent(metadata, paths)
+
+    def _validate_raw_level(self, metadata: dict[str, Any]) -> None:
+        if metadata.get("raw_storage") is not None:
+            from .raw_objects import validate_raw_objects
+
+            if metadata.get("raw_objects") != self.application.parameters.get("raw_objects"):
+                msg = "Raw object references differ from the declared producer inputs"
+                raise ContractError(msg)
+            roots = self.application.parameters.get("raw_object_roots", [])
+            validate_raw_objects(self.work, metadata, authorized_roots=roots)
+        elif not (self.work / "raw").exists() or (self.work / "data").exists():
+            msg = "L0 preserves original files; normalized data belongs to L1"
+            raise ContractError(msg)
 
     def _validate_corpus_partition(self, path: Path, level: str, representation: str = "text") -> None:
         parquet = pq.ParquetFile(path)
@@ -573,6 +590,7 @@ class Snapshot:
             msg = "Snapshot already committed"
             raise ContractError(msg)
         app = self.application
+        self.publication_guard()
         if not any((self.work / channel).exists() for channel in ("data", "raw", "attributes", "reports")):
             msg = "A snapshot needs a materialized main result, including for empty output"
             raise ContractError(msg)
@@ -612,9 +630,11 @@ class Snapshot:
             "report": ("reports/",),
             "handoff": ("reports/", "attributes/"),
         }.get(metadata.get("artifact_kind"), ("data/", "raw/"))
+        if metadata.get("raw_storage") is not None:
+            primary_prefixes = ("raw_objects.parquet",)
         logical_files = [item for item in inventory if item["path"].startswith(primary_prefixes)]
         manifest = {
-            "schema_version": "1.0",
+            "schema_version": "2.0" if metadata.get("raw_storage") is not None else "1.0",
             "artifact_id": app.artifact_id,
             "pipeline_run_id": app.pipeline_run_id,
             "application_id": app.application_id,
@@ -623,6 +643,8 @@ class Snapshot:
             "operation": {"name": app.operation, "effective_parameters": app.parameters},
             "inputs": [ref.to_dict() for ref in app.inputs],
             "recipe_fingerprint": app.recipe_fingerprint,
+            "reuse_fingerprint": app.reuse_fingerprint,
+            "reuse_identity": app.reuse_identity,
             "logical_digest": digest(logical_files),
             "code": self.store.run_info(app.pipeline_run_id)["code"],
             "counts": self.counts,
@@ -638,8 +660,21 @@ class Snapshot:
                 "inventory_sha256": file_sha256(self.work / "files.jsonl"),
             },
         )
+        destination = self._publish()
+        ref = ArtifactRef(app.artifact_id, app.relative_path, file_sha256(destination / "manifest.json"))
+        self.store.verify(ref)
+        self.store.register(ref)
+        self.store.event(
+            app.pipeline_run_id, "application_completed", application_id=app.application_id, artifact=ref.to_dict()
+        )
+        self._closed = True
+        return ref
+
+    def _publish(self) -> Path:
+        app = self.application
         destination = self.store.root / app.relative_path
         destination.parent.mkdir(parents=True, exist_ok=True)
+        self.publication_guard()
         try:
             self.work.rename(destination)
         except OSError:
@@ -652,20 +687,17 @@ class Snapshot:
             ):
                 msg = "Conflicting successful artifact"
                 raise ContractError(msg) from None
-        ref = ArtifactRef(app.artifact_id, app.relative_path, file_sha256(destination / "manifest.json"))
-        self.store.verify(ref)
-        self.store.register(ref)
-        self.store.event(
-            app.pipeline_run_id, "application_completed", application_id=app.application_id, artifact=ref.to_dict()
-        )
-        self._closed = True
-        return ref
+        return destination
 
 
 class ArtifactStore:
-    def __init__(self, root: Path | str):
-        self.root = Path(root).resolve()
-        self.root.mkdir(parents=True, exist_ok=True)
+    def __init__(self, root: Path | str, *, create: bool = True):
+        self.root = Path(root).resolve(strict=not create)
+        if create:
+            self.root.mkdir(parents=True, exist_ok=True)
+        elif not self.root.is_dir():
+            msg = "Inspection requires an existing artifact store"
+            raise ContractError(msg)
 
     def create_run(
         self, config: dict[str, Any], repository: Path, recipe_dir: Path, *, execution: dict[str, Any] | None = None
@@ -703,13 +735,15 @@ class ArtifactStore:
             {"time": _now(), "event": event, **fields},
         )
 
-    def new_application(
+    def new_application(  # noqa: PLR0913
         self,
         run_id: str,
         operation: str,
         parameters: dict[str, Any],
         inputs: tuple[ArtifactRef, ...] = (),
         source_id: str | None = None,
+        *,
+        reuse_identity: dict[str, Any] | None = None,
     ) -> Application:
         input_manifests = [self.verify(ref) for ref in inputs]
         fingerprint = digest(
@@ -724,7 +758,18 @@ class ArtifactStore:
         )
         app_id, artifact_id = new_id("apply"), new_id("artifact")
         relative = f"sources/{validate_id(source_id)}/{artifact_id}" if source_id else f"artifacts/{artifact_id}"
-        app = Application(run_id, app_id, artifact_id, operation, parameters, inputs, fingerprint, relative)
+        app = Application(
+            run_id,
+            app_id,
+            artifact_id,
+            operation,
+            parameters,
+            inputs,
+            fingerprint,
+            relative,
+            digest(reuse_identity) if reuse_identity is not None else None,
+            reuse_identity,
+        )
         _json_new(self.root / "runs" / run_id / "applications" / app_id / "application.json", self._app_dict(app))
         return app
 
@@ -795,6 +840,9 @@ class ArtifactStore:
             msg = "Artifact manifest checksum mismatch"
             raise ContractError(msg)
         manifest = json.loads((folder / "manifest.json").read_text())
+        if manifest.get("schema_version") not in {"1.0", "2.0"}:
+            msg = "Unsupported artifact manifest schema"
+            raise ContractError(msg)
         if manifest["artifact_id"] != ref.artifact_id or manifest["status"] != "completed":
             msg = "Artifact is not a completed result with the requested identity"
             raise ContractError(msg)
@@ -834,6 +882,9 @@ class ArtifactStore:
         if actual != listed | {"manifest.json", "files.jsonl", "_SUCCESS"}:
             msg = "Artifact contains files outside its sealed inventory"
             raise ContractError(msg)
+        from .raw_objects import verify_reference_manifest
+
+        verify_reference_manifest(folder, manifest)
         return manifest
 
     def read_rows(self, ref: ArtifactRef, channel: str = "data") -> list[dict[str, Any]]:

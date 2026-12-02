@@ -23,10 +23,13 @@
 | --- | --- |
 | **从 L0 开始贡献数据与派生结果**：接入、normalize、清洗、去重去污和后续操作 | [进入「数据与派生结果」贡献路线 →](recipes/pretrain/README.md#data-contributors) |
 | **新增或替换组件**，接入主流程并完成验证 | [进入「组件」贡献路线 →](recipes/pretrain/README.md#component-contributors) |
+| **改进基础设施**：分片、吞吐、调度、恢复和完整性 | [进入「基础设施」贡献路线 →](recipes/pretrain/SCALING.md) |
 
 **[查看主流程图、运行范围与完整贡献指南 →](recipes/pretrain/README.md)**
 
 **[每一步的参数定义与默认值 →](recipes/pretrain/PARAMETERS.md)** · [版本化 Marin profile →](recipes/pretrain/configs/marin-profiles.json) · [Eval 联合目录（待物化）→](recipes/pretrain/configs/decontamination-union-catalog.json)
+
+**[自动复用、依赖状态与下载 L0 零复制接入 →](recipes/pretrain/AUTOMATION.md)** · [默认模型与 Qwen tokenizer →](recipes/pretrain/parameters/03-quality-domains.md)
 
 **[L0–L4：每层标签怎么填、何时验收、缺什么就停在哪里 →](recipes/pretrain/LAYERS.md)**
 

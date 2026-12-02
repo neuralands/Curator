@@ -20,6 +20,7 @@ from .extensions import component_catalog
 from .inputs import resolve_l0_inputs, resolve_l1_inputs
 from .profiles import source_profile
 from .raw_formats import raw_format, raw_layout, require_normalization_reader
+from .raw_objects import raw_file_path
 from .source_adapter import read_jsonl_records, require_normalization_partition
 from .source_readers import read_records, reject_eval_reference
 from .source_recipes import needs_raw_text, validate_source_scope
@@ -132,7 +133,7 @@ def _input_specs(
                     "role": metadata.get("role", "training"),
                     "sealed_files": metadata["files"],
                     "files": [
-                        str(store.root / ref.relative_path / "raw" / f"{entry['file_order']:06d}-{entry['name']}")
+                        str(raw_file_path(store.root / ref.relative_path, entry, metadata))
                         for entry in metadata["files"]
                     ],
                 }

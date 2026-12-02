@@ -4,13 +4,16 @@
 from __future__ import annotations
 
 import json
+import threading
 from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from .artifacts import ArtifactStore, Snapshot, capture_code
+from .artifacts import ArtifactStore, Snapshot, capture_code, code_identity
+from .automation import automation_settings
 from .config import RECIPE_DIR, REPOSITORY, _bounds, _validate_sections
-from .contracts import LEVEL_SCHEMA_VERSION, ArtifactRef, ContractError, digest, file_sha256
+from .contracts import LEVEL_SCHEMA_VERSION, ArtifactRef, ContractError, digest
+from .execution_journal import OwnershipLostError, claimed_execution
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -29,6 +32,10 @@ class TrackedRun(ABC):
         resume_run_id: str | None = None,
         execution_context: dict[str, Any] | None = None,
     ):
+        self.automation = automation_settings(config)
+        self.cancelled = threading.Event()
+        self.coordinator_guard = lambda: None
+        config = {**config, "automation": self.automation}
         self.config = config
         self.execution_mode = execution_mode
         execution = {"mode": execution_mode}
@@ -64,38 +71,9 @@ class TrackedRun(ABC):
         callback: Callable[[Snapshot], dict[str, Any]],
         source_slug: str | None = None,
     ) -> ArtifactRef:
-        app = None
-        if self.resuming:
-            folder = self.store.root / "runs" / self.run_id / "applications"
-            for path in folder.glob("*/application.json"):
-                existing = self.store.load_application(self.run_id, path.parent.name)
-                if existing.operation != operation:
-                    continue
-                if existing.parameters != parameters or existing.inputs != inputs:
-                    msg = "Resume input contents or operation parameters changed; start a new run"
-                    raise ContractError(msg)
-                app = existing
-                target = self.store.root / app.relative_path
-                if (target / "_SUCCESS").exists():
-                    ref = ArtifactRef(app.artifact_id, app.relative_path, file_sha256(target / "manifest.json"))
-                    self.store.verify(ref)
-                    self.store.register(ref)
-                    return ref
-        app = app or self.store.new_application(self.run_id, operation, parameters, inputs, source_slug)
-        snapshot = self.store.start_attempt(app)
-        try:
-            metadata = callback(snapshot)
-            return snapshot.commit({"execution_mode": self.execution_mode, **metadata})
-        except BaseException as exc:
-            self.store.event(
-                self.run_id,
-                "attempt_cancelled" if isinstance(exc, KeyboardInterrupt) else "attempt_failed",
-                application_id=app.application_id,
-                attempt_id=snapshot.attempt_id,
-                error_type=type(exc).__name__,
-                message=str(exc),
-            )
-            raise
+        from .orchestration import OperationRunner
+
+        return OperationRunner(self).execute(operation, parameters, inputs, callback, source_slug)
 
     def _ingest(self, source: dict[str, Any], inventory: list[dict[str, Any]]) -> ArtifactRef:
         snapshot_id = "snapshot_" + digest(
@@ -128,8 +106,11 @@ class TrackedRun(ABC):
 
     def run(self, until: str = "verify") -> dict[str, Any]:
         try:
-            return self._run(until)
+            with claimed_execution(self.store, self.run_id, "coordinator:" + self.run_id, self.automation) as owner:
+                self.coordinator_guard = owner.assert_owned
+                return self._run(until)
         except BaseException as exc:
+            self.cancelled.set()
             self.store.event(
                 self.run_id,
                 "run_cancelled" if isinstance(exc, KeyboardInterrupt) else "run_failed",
@@ -137,6 +118,20 @@ class TrackedRun(ABC):
                 message=str(exc),
             )
             raise
+
+    def assert_publishable(self) -> None:
+        if self.cancelled.is_set():
+            msg = "The coordinator cancelled this operation; publication is prohibited"
+            raise OwnershipLostError(msg)
+        self.coordinator_guard()
+        self.assert_frozen_request()
+
+    def assert_frozen_request(self) -> None:
+        frozen = self.store.run_info(self.run_id)
+        current, _, _ = capture_code(REPOSITORY, RECIPE_DIR)
+        if self.config != frozen["config"] or code_identity(current) != code_identity(frozen["code"]):
+            msg = "Configuration, source or recorded dependencies changed during the run; start a new run"
+            raise ContractError(msg)
 
     def _finish(self, refs: list[ArtifactRef], status: str) -> dict[str, Any]:
         result = {

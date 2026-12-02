@@ -12,6 +12,7 @@ from .contracts import PROTECTED_COLUMNS, ArtifactRef, assert_level, digest
 from .dedup import content_id
 from .quality import assign_buckets, ensemble_max_buckets
 from .raw_formats import raw_layout
+from .raw_objects import raw_file_path, validate_raw_objects
 from .reports import domain_mapping, quality_policies, require, resolve_report
 from .source_readers import read_records
 
@@ -84,6 +85,11 @@ def _raw(snapshot: Snapshot, metadata: dict[str, Any]) -> None:
         + digest({"source": metadata["source_id"], "revision": metadata.get("revision"), "files": entries}),
         "Raw-source identity must bind the actual source version and original file inventory",
     )
+    if metadata.get("raw_storage") is not None:
+        validate_raw_objects(
+            snapshot.work, metadata, authorized_roots=snapshot.application.parameters.get("raw_object_roots", [])
+        )
+        return
     expected = {f"{item['file_order']:06d}-{item['name']}": item for item in entries}
     actual = {
         path.relative_to(snapshot.work / "raw").as_posix(): path
@@ -133,7 +139,7 @@ def _reader_policies(snapshot: Snapshot, proofs: dict) -> dict:
 
 def _replay_locators(snapshot: Snapshot, replay: dict) -> None:
     for raw_ref, entry, policy, wanted in replay.values():
-        source = snapshot.store.root / raw_ref.relative_path / "raw" / f"{entry['file_order']:06d}-{entry['name']}"
+        source = raw_file_path(snapshot.store.root / raw_ref.relative_path, entry)
         remaining = set(wanted)
         for locator, _, _ in read_records(
             source, entry, {"source_id": "verification", "reader": policy}, extract=False
@@ -179,7 +185,7 @@ def _origins(snapshot: Snapshot, rows: list[dict[str, Any]], proofs: dict, *, al
             key = raw_ref.artifact_id, entry["file_order"], policy_id
             replay.setdefault(key, [raw_ref, entry, policies[policy_id], {}])[3][digest(locator)] = locator
         elif raw_layout(entry["name"]) == ("jsonl", None):
-            source = snapshot.store.root / raw_ref.relative_path / "raw" / f"{entry['file_order']:06d}-{entry['name']}"
+            source = raw_file_path(snapshot.store.root / raw_ref.relative_path, entry, origin)
             index = locator.get("row_index")
             if type(index) is int and index >= 0:
                 parquet_metadata.setdefault((source, "requested_lines"), set()).add(index)
@@ -206,6 +212,10 @@ def _origins(snapshot: Snapshot, rows: list[dict[str, Any]], proofs: dict, *, al
 def _locator_bounds(
     snapshot: Snapshot, raw_ref: ArtifactRef, locator: dict[str, Any], entry: dict[str, Any], cache: dict
 ) -> None:
+    key = (raw_ref.artifact_id, entry["file_order"], "raw_path")
+    if key not in cache:
+        cache[key] = raw_file_path(snapshot.store.root / raw_ref.relative_path, entry)
+    source = cache[key]
     index = locator.get("row_index")
     require(
         isinstance(index, int) and not isinstance(index, bool) and index >= 0,
@@ -217,7 +227,6 @@ def _locator_bounds(
         "Container/extracted records require a frozen reader policy and replay verification",
     )
     if kind == "parquet":
-        source = snapshot.store.root / raw_ref.relative_path / "raw" / f"{entry['file_order']:06d}-{entry['name']}"
         if source not in cache:
             cache[source] = pq.ParquetFile(source).metadata
         metadata = cache[source]
@@ -233,7 +242,6 @@ def _locator_bounds(
             isinstance(offset, int) and not isinstance(offset, bool) and 0 <= offset < entry["bytes"],
             "Source byte offset lies outside the actual L0 file",
         )
-        source = snapshot.store.root / raw_ref.relative_path / "raw" / f"{entry['file_order']:06d}-{entry['name']}"
         key = (source, "jsonl_offsets")
         if key not in cache:
             wanted = cache[(source, "requested_lines")]

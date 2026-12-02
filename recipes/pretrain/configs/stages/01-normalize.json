@@ -1,8 +1,18 @@
 {
   "schema_version": "1.0",
   "stage": 1,
-  "version": "1",
+  "version": "2",
   "parameters": {
+    "automation": {
+      "cache_mode": "verified",
+      "claim_wait_timeout_s": 30,
+      "poll_interval_s": 0.5,
+      "heartbeat_interval_s": 10,
+      "max_attempts": 1,
+      "retry_initial_s": 1,
+      "retry_max_s": 30,
+      "max_ready_nodes": 1
+    },
     "normalize": {
       "text_conversion": "utf8_replace_else_str",
       "max_whitespace_run_chars": 128,

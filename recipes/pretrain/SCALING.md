@@ -2,6 +2,8 @@
 
 先运行 `python -m curator_pretrain scale-plan --config /absolute/path/main.json`，再运行对应停止点的 `preflight`。前者统计所有原文件的物理字节数；Parquet 额外只读 footer，报告编码未压缩体积、行数和 row group。非 Parquet 不解码，其记录数、解码体积和 row group 指标为 `null`，不能当作零；JSONL 的记录预算由后续 `preflight` 有界扫描。格式适配阻塞项适用于 normalize 及之后，不阻止原格式 L0 封存。规划不启动作业，不授予复用或入池资格。
 
+产物依赖、跨 run 缓存、单 coordinator 所有权、有限重试及已下载 L0 的零复制接入见 [AUTOMATION.md](AUTOMATION.md)。默认 `automation.max_ready_nodes=1`，与 NeMo worker 并发分开；提高并发仍需对应执行器/共享存储验收。零复制保留 SHA 复核 I/O，并未解除本页的全局 ID、逻辑分区、大簇和数据量限制。
+
 `--footer-workers` 是并发文件元数据读取线程数，整数 1–32，默认 4。共享盘先从少量并发开始，按元数据延迟调整。待处理 future 最多为 `2 × footer_workers`，不会一次提交所有文件。`--file-details` 是每来源按路径排序保留的文件明细数，范围 0–1000，默认 32；明细省略不影响完整物理字节数或已知 Parquet 指标的汇总。原配置的文件清单仍驻留内存，规划器不替代外部输入 manifest。
 
 **当前主线仍是有总量保护的集成路线。** 默认 `max_records=5000`、硬上限 100000、`max_input_bytes=67108864`；Marin 需要多个 normalized 分区时仍停止。不是把这些上限调大，就已经获得分布式去重、全局排序和验收 join。不要对大语料逐文件运行独立 dedup 后拼接成 L2。

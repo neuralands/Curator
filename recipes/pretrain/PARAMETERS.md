@@ -15,7 +15,7 @@
 
 优先级：阶段建议文件 → profile覆盖（normalize/dedup/decontam来源策略）或运行配置显式覆盖（execution/limits/quality/domains/tokenization/mix/scheduling）→ source.reader覆盖。后两者用于兼容旧配置；新贡献建议把参数改在所选阶段文件/profile中，main只负责接线。rules由阶段②提供默认，可由extensions.rules显式选择。components展示来源有效profile，run配置保留全部展开值；不能只检查文件名。
 
-修改规则：语种、类型、字段映射、提取策略和来源例外可逐来源登记；共同Pool的MinHash/核验/去污语义不得混合。算法/质量/域结构改动需新版本与配对验证，纯工程参数还需证明保留/排除集合及原因不变。阶段③④的待填写null不能凭空补成已验证资产。正式运行边界见START_HERE。
+修改规则：语种、类型、字段映射、提取策略和来源例外可逐来源登记；共同Pool的MinHash/核验/去污语义不得混合。算法/质量/域结构改动需新版本与配对验证，纯工程参数还需证明保留/排除集合及原因不变。阶段③④提供可覆盖的固定模型默认值；资产SHA、实际Pool、Eval、映射和实验预算仍需绑定真实结果。正式运行边界见START_HERE。协调器与缓存参数定义见[AUTOMATION](AUTOMATION.md#所有权与参数)。
 
 ## 对齐复查结论与明确差异
 
@@ -206,11 +206,11 @@ Marin 的 LMH gate 检查加载成功、正确的非空 leaf 数和实际行数�
 | 参数 | 定义、默认与作用 |
 | --- | --- |
 | `input_level` | 固定 **L3**：评分和 20 域聚类均已合并完成。L0/L1/L2 不发布训练 tokenized 语料。 |
-| `tokenizer_id` | 训练 tokenizer 的 Qwen 仓库身份，模板为 `Qwen/Qwen3.5-0.8B-Base`；使用前验证实际资产。 |
-| `tokenizer_revision` | 固定 tokenizer 资产 revision，模板 `null`，实际执行前必须补齐。不能仅用浮动 main。 |
+| `tokenizer_id` | 训练 tokenizer 的 Qwen 仓库身份，默认为 `Qwen/Qwen3.5-0.8B-Base`；使用前验证实际资产。 |
+| `tokenizer_revision` | 固定 tokenizer revision，默认 `dc7cdfe2ee4154fa7e30f5b51ca41bfa40174e68`；不能仅用浮动 main，更换时与质量长度计数同步。 |
 | `tokenizer_assets_sha256` | 完整 tokenizer 文件集合的版本化校验清单指纹，模板 `null`；写入 tokenized 产物。 |
 | `add_special_tokens` | 调用 tokenizer 时是否自动加其特定 special tokens，布尔值，默认 `false`。 |
-| `append_eod / eod_token_id` | 是否在完整文档末尾加 EOD，默认 `true`；实际 EOD ID 从固定 Qwen 资产读取，模板 `null`，不臆造编号。避免与自动 special tokens 重复。 |
+| `append_eod / eod_token_id` | 是否在完整文档末尾加 EOD，默认 `true`；固定 Qwen 默认资产的 `<\|endoftext\|>` ID 为 `248044`，来自其 tokenizer_config。替换资产时重新核对，避免与自动 special tokens 重复。 |
 | `truncate` | 当前固定 `false`，保存完整文档 token 序列；截断是新的派生数据方法，不能用库存计算悄悄完成。 |
 
 L3 分两种独立 representation：**`text` 是未训练分词的 Parquet 正文；`tokenized` 是从它派生的 Parquet `input_ids/token_count` 表。** 两者均为 L3，不能因分词升为 L4。Tokenized manifest 必须指向 `text_parent_artifact_id`，继承同一评分、20 域、dedup/eval 证据，并逐文档保留业务 ID、内容 hash、质量结果和域；`token_count` 精确等于 token 列表长度，开启 EOD 时末 token 必须一致。ID 宽度支持完整 Qwen 词表，不能假定 uint16 足够。

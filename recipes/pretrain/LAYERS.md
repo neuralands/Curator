@@ -30,6 +30,8 @@
 
 L0 保留上游原始格式和字节：JSONL、WARC、Parquet、压缩包等均直接封存，不要求转成 Parquet 或插入项目 ID。项目的逐条追踪从 L1 建立。L0 封存不解析记录，不验证正文列，也不解压原件；归一化、提取和解压属于 L0 → L1 的独立处理。
 
+`import-l0` 的引用模式另记 `raw_storage=raw-object-v1`、`raw_object_roots`（本次明确授权的规范化绝对根）、`raw_objects`（逐文件的固定相对位置、字节数与SHA）、`l0_import.scope`（完整plan或显式冻结子集）、下载/方法两个独立pin与plan/file证据。它使用manifest schema 2.0；旧复制模式仍是1.0。原文件继续保留在固定位置，Parquet引用表不替代原始字节。全量未完成时不能把已完成子集称为完整来源；verifier持续核对外部原件，细节见[L0接入规范](AUTOMATION.md#已下载原件显式接入不再次复制)。
+
 当前归一化接线支持 Parquet、JSONL/NDJSON、JSON、HTML/text、WARC/ARC、gzip/bz2/xz/zstd 与 ZIP/TAR，使用原生 NeMo 读写/提取及定位薄适配。`.json` 默认仍按 JSON Lines；对象/数组整文件模式须显式选择。来源转换和文件子集还必须匹配[完整配方](SOURCE_RECIPES.md)；未知格式或尚未支持来源仅封存 L0。既有辅助 binary 归档不改标上游原件。
 
 **提交检查**：封存文件集合与 inventory 完全一致；每文件字节数和 SHA-256 一致；来源快照身份与来源、版本及清单绑定；输出位于仓库外且不可覆盖。失败停在未提交 attempt，不生成 L0。

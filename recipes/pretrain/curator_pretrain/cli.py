@@ -11,6 +11,7 @@ from pathlib import Path
 from .artifacts import ArtifactStore
 from .config import RECIPE_DIR, load_config
 from .eval_catalog import DEFAULT_CATALOG, catalog_status, check_eval_manifest, manifest_template
+from .execution_journal import ExecutionBlockedError, ExecutionJournal
 from .extensions import component_catalog
 from .incremental import build_update_plan
 from .pipeline import MainPipeline
@@ -19,6 +20,22 @@ from .validation import CHECKS, main_pipeline_plan, validation_plan
 
 
 def _handoff_parsers(commands: argparse._SubParsersAction) -> None:
+    raw_import = commands.add_parser(
+        "import-l0", help="Seal verified download receipts as referenced original L0 bytes"
+    )
+    raw_import.add_argument("--config", type=Path, required=True)
+    raw_import.add_argument("--source-id", required=True)
+    raw_import.add_argument("--download-plan", type=Path, required=True)
+    raw_import.add_argument("--object-root", type=Path, required=True)
+    raw_import.add_argument("--scope", choices=["complete", "frozen_subset"], default="complete")
+    raw_import.add_argument("--resume-run-id")
+    status = commands.add_parser("status", help="Read persisted node states without starting or repairing work")
+    status.add_argument("--root", type=Path, required=True)
+    status.add_argument("--run-id", required=True)
+    cache = commands.add_parser("cache-explain", help="Revalidate a recorded node's cache without modifying it")
+    cache.add_argument("--root", type=Path, required=True)
+    cache.add_argument("--run-id", required=True)
+    cache.add_argument("--node-id", required=True)
     pool_import = commands.add_parser(
         "import-pool", help="Check external handoff evidence without bypassing layer gates"
     )
@@ -78,6 +95,7 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--until", choices=["ingest", "normalize", "clean", "dedup", "decontam"], default="clean")
     run.add_argument("--from-l0", action="append", default=[], help="Normalize an existing raw L0 in a new run")
     run.add_argument("--resume-run-id")
+    run.add_argument("--cache-mode", choices=["verified", "refresh", "off"])
     run.add_argument(
         "--from-l1", action="append", default=[], help="Start cleaning from a sealed normalized L1 artifact ID"
     )
@@ -87,10 +105,15 @@ def _parser() -> argparse.ArgumentParser:
     reference.add_argument("--config", type=Path, required=True)
     reference.add_argument("--until", choices=["ingest", "normalize", "exact", "verify"], default="exact")
     reference.add_argument("--resume-run-id")
+    reference.add_argument("--cache-mode", choices=["verified", "refresh", "off"])
     components = commands.add_parser(
         "components", help="Inspect registered contributor interfaces and effective parameters"
     )
     components.add_argument("--config", type=Path, required=True)
+    models = commands.add_parser(
+        "model-defaults", help="Inspect effective model references without downloads or execution"
+    )
+    models.add_argument("--config", type=Path, required=True)
     inspect = commands.add_parser("inspect", help="Verify a committed artifact and show its manifest")
     inspect.add_argument("--root", type=Path, required=True)
     inspect.add_argument("--artifact-id", required=True)
@@ -158,6 +181,8 @@ def _pipeline_command(args: argparse.Namespace) -> dict:
     )
     if args.command == "plan":
         return main_pipeline_plan(config, input_artifacts=fixed_l1, raw_artifacts=fixed_l0)
+    if args.cache_mode is not None:
+        config["automation"] = {**config["automation"], "cache_mode": args.cache_mode}
     if args.command == "run-reference":
         from .reference_pipeline import ReferencePipeline
 
@@ -181,13 +206,29 @@ def _preflight_command(args: argparse.Namespace) -> dict:
 
 
 def _command(args: argparse.Namespace) -> dict:
+    from .model_configuration import model_choices
+    from .reuse import explain_node
     from .scaling import scale_plan
 
     if args.command == "import-pool":
         from .pool_import import import_pool
 
         return import_pool(args.root, args.manifest, args.resume_run_id)
+    if args.command == "import-l0":
+        from .l0_import import L0ImportRun
+
+        return L0ImportRun(
+            load_config(args.config, check_files=False),
+            args.source_id,
+            args.download_plan,
+            args.object_root,
+            args.scope,
+            args.resume_run_id,
+        ).run("ingest")
     readers = {
+        "model-defaults": lambda: model_choices(load_config(args.config, check_files=False, require_sources=False)),
+        "status": lambda: ExecutionJournal.status(args.root, args.run_id),
+        "cache-explain": lambda: explain_node(args.root, args.run_id, args.node_id),
         "scale-plan": lambda: scale_plan(
             load_config(args.config), footer_workers=args.footer_workers, file_details=args.file_details
         ),
@@ -195,9 +236,11 @@ def _command(args: argparse.Namespace) -> dict:
         "eval-catalog": lambda: catalog_status(args.catalog),
         "eval-template": lambda: _write_eval_template(args),
         "eval-check": lambda: _eval_check(args),
-        "trace": lambda: trace_record(ArtifactStore(args.root), args.artifact_id, args.record_id),
-        "compare": lambda: compare_artifacts(ArtifactStore(args.root), args.left, args.right),
-        "inspect": lambda: ArtifactStore(args.root).verify(ArtifactStore(args.root).resolve(args.artifact_id)),
+        "trace": lambda: trace_record(ArtifactStore(args.root, create=False), args.artifact_id, args.record_id),
+        "compare": lambda: compare_artifacts(ArtifactStore(args.root, create=False), args.left, args.right),
+        "inspect": lambda: ArtifactStore(args.root, create=False).verify(
+            ArtifactStore(args.root, create=False).resolve(args.artifact_id)
+        ),
         "validation-plan": lambda: validation_plan(args.kind, args.eval_manifest),
         "components": lambda: component_catalog(
             load_config(args.config, check_files=False, require_sources=False), RECIPE_DIR
@@ -215,8 +258,13 @@ def main(argv: list[str] | None = None) -> int:
     try:
         result = _command(args)
         print(json.dumps(result, ensure_ascii=False, indent=2))
+        if result.get("target_satisfied") is False:
+            return 2 if result["status"] == "failed_target_unmet" else 3
         if args.command == "preflight" and result["errors"]:
             return 2
+    except ExecutionBlockedError as exc:
+        print(f"{type(exc).__name__}: {exc}", file=sys.stderr)
+        return 3
     except (ValueError, FileNotFoundError, KeyError) as exc:
         print(f"{type(exc).__name__}: {exc}", file=sys.stderr)
         return 2

@@ -5,11 +5,11 @@
 | 参数 | 定义、默认与调整规则 |
 | --- | --- |
 | `tokenization.input_level` | 固定L3；联合评分/域已完成后才发布正式tokenized语料。 |
-| `tokenizer_id / tokenizer_revision / tokenizer_assets_sha256` | 固定同一Qwen tokenizer的身份、版本与资产校验；示例ID为Qwen/Qwen3.5-0.8B-Base，其余默认null待实际核实。 |
-| `add_special_tokens / append_eod / eod_token_id` | 是否自动添加模型特殊token（默认false）、是否文档末追加EOD（默认true）及实际EOD ID（默认null待资产核实）；必须明确计入库存和有效token预算的口径。 |
+| `tokenizer_id / tokenizer_revision / tokenizer_assets_sha256` | 默认 `Qwen/Qwen3.5-0.8B-Base@dc7cdfe2ee4154fa7e30f5b51ca41bfa40174e68`。前两者已固定并与阶段③计数资产一致；完整tokenizer文件集合SHA仍保持null，待实际文件核验后生成，不能用commit号冒充SHA。 |
+| `add_special_tokens / append_eod / eod_token_id` | 自动添加模型special tokens默认false，完整文档末追加EOD默认true。固定默认资产的 `<\|endoftext\|>` ID 为248044，已核对其[tokenizer_config](https://huggingface.co/Qwen/Qwen3.5-0.8B-Base/blob/dc7cdfe2ee4154fa7e30f5b51ca41bfa40174e68/tokenizer_config.json)；替换资产时重新读取，不沿用旧编号。库存和loss预算明确是否计入EOD。 |
 | `truncate` | 默认false，不截断正式正文token；packing/sequence sampling是loader边界，不在这里静默截长文。 |
 | `mix.structure / initialization` | 固定上述四步；默认fixed_base_cpt，从相同固定Base出发比较配比。from-scratch须另开实验组，不能共拟合。 |
-| `base_checkpoint / base_checkpoint_revision` | 实际Base权重/配置及不可变版本；默认null，未确定时不能提交训练。 |
+| `base_checkpoint / base_checkpoint_revision` | 默认同一 `Qwen/Qwen3.5-0.8B-Base` 固定提交，按既定设计做相同Base的短CPT对照。实际权重校验、Megatron结构/权重适配和真实训练尚未完成；模型ID不是可直接使用的Megatron本地checkpoint。 |
 | `effective_token_budget` | 每个可比trial实际参与loss的token预算，正整数；默认null等待实验定义。不是文件字节、文档数或仅计划步数。 |
 | `seed / maximum_exposure` | 候选种子默认42；每域计划等效遍历上限默认4，定义为预算×域权重/真实Qwen库存，超出拒绝。 |
 | `scheduling.workers` | 同时持有的独立trial资源槽数，默认1；正整数，不等于节点数或允许超卖GPU数。 |

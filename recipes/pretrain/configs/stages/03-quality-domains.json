@@ -1,7 +1,7 @@
 {
   "schema_version": "1.0",
   "stage": 3,
-  "version": "1",
+  "version": "2",
   "parameters": {
     "quality": {
       "profile": "nemotron_cc",
@@ -30,14 +30,59 @@
       ],
       "reference_pool_artifact_id": null,
       "scoring_model_revisions": null,
+      "scorer_profiles": {
+        "nemotron_cc": [
+          {
+            "name": "nemotron_edu",
+            "component": "FineWebNemotronEduClassifier",
+            "model_id": "nvidia/nemocurator-fineweb-nemotron-4-edu-classifier",
+            "revision": "842316292abe5bc78521758f5498d6a05adc0f8b",
+            "score_direction": "higher_is_better",
+            "max_seq_length": 512,
+            "model_inference_batch_size": 256,
+            "autocast": true
+          },
+          {
+            "name": "mixtral_edu",
+            "component": "FineWebMixtralEduClassifier",
+            "model_id": "nvidia/nemocurator-fineweb-mixtral-edu-classifier",
+            "revision": "768fe255b7e7fbe222014e84cc6576a565516523",
+            "score_direction": "higher_is_better",
+            "max_seq_length": 512,
+            "model_inference_batch_size": 256,
+            "autocast": true
+          },
+          {
+            "name": "dclm",
+            "component": "FastTextQualityFilter",
+            "model_id": "mlfoundations/fasttext-oh-eli5",
+            "revision": "cd8b714a90f2dbcd3b02cf5fc972e5d7c7f4f107",
+            "filename": "openhermes_reddit_eli5_vs_rw_v2_bigram_200k_train.bin",
+            "score_direction": "higher_is_better"
+          }
+        ],
+        "climb_fasttext": [
+          {
+            "name": "quality",
+            "component": "ClimbFastTextQualityLabeler",
+            "model_id": "nvidia/nemotron-climb-fasttext-classifiers",
+            "revision": "5a8e0e082d0d64f34281b6f6ff2555a158c36496",
+            "filename": "best_model_quality.bin",
+            "score_direction": "higher_is_better"
+          }
+        ]
+      },
       "tokenizer_id": "Qwen/Qwen3.5-0.8B-Base",
-      "tokenizer_revision": null
+      "tokenizer_revision": "dc7cdfe2ee4154fa7e30f5b51ca41bfa40174e68"
     },
     "domains": {
       "method": "marin_spherical_kmeans_cosine_average_linkage",
       "fine_clusters": 5000,
       "semantic_domains": 20,
-      "embedding_model_revision": null,
+      "embedding_model_id": "Qwen/Qwen3-Embedding-0.6B",
+      "embedding_model_revision": "97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3",
+      "embedding_tokenizer_id": "Qwen/Qwen3-Embedding-0.6B",
+      "embedding_tokenizer_revision": "97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3",
       "mapping_artifact_id": null
     }
   }

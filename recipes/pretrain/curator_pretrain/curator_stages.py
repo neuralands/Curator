@@ -220,9 +220,11 @@ class SourceNormalizationReader(BaseFileReader):
             raise ContractError(msg)
         path = Path(task.data[0]).resolve(strict=True)
         if not hasattr(self, "_source_file_index"):
-            root = Path(self.raw_root).resolve(strict=True) / "raw"
+            from .raw_objects import raw_file_path
+
+            root = Path(self.raw_root).resolve(strict=True)
             self._source_file_index = {
-                root / f"{item['file_order']:06d}-{item['name']}": item for item in self.provenance["files"]
+                raw_file_path(root, item, self.provenance): item for item in self.provenance["files"]
             }
         inventory = self._source_file_index
         if path not in inventory:

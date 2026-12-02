@@ -2,6 +2,8 @@
 
 建议值由 [01-normalize.json](../configs/stages/01-normalize.json) 实际加载；来源差异写在 `sources[].reader`、字段映射与版本化 normalize profile 中。更改先建新配置/版本，不覆盖原件或恢复中的 run。WARC/HTML 的依赖来自 NeMo `text_cpu`；zstd 流使用 recipe 的 `raw_readers` 可选依赖，安装方式见[环境说明](../README.md)。
 
+同文件的 `automation` 是工程协调器配置；各键的定义、秒/次数/并发单位、建议值和失败行为见 [AUTOMATION.md](../AUTOMATION.md#所有权与参数)。它不修改下表的 Marin 处理语义。
+
 | 参数 | 定义、建议值与调整规则 |
 | --- | --- |
 | `normalize.text_conversion` | 固定 `utf8_replace_else_str`：bytes 用 UTF-8 replacement 解码，其他非空值用 str；缺失/纯空白正文排除。 |

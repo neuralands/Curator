@@ -1,16 +1,16 @@
 {
   "schema_version": "1.0",
   "stage": 4,
-  "version": "1",
+  "version": "2",
   "parameters": {
     "tokenization": {
       "input_level": "L3",
       "tokenizer_id": "Qwen/Qwen3.5-0.8B-Base",
-      "tokenizer_revision": null,
+      "tokenizer_revision": "dc7cdfe2ee4154fa7e30f5b51ca41bfa40174e68",
       "tokenizer_assets_sha256": null,
       "add_special_tokens": false,
       "append_eod": true,
-      "eod_token_id": null,
+      "eod_token_id": 248044,
       "truncate": false
     },
     "mix": {
@@ -21,8 +21,8 @@
         "predictor_and_selection"
       ],
       "initialization": "fixed_base_cpt",
-      "base_checkpoint": null,
-      "base_checkpoint_revision": null,
+      "base_checkpoint": "Qwen/Qwen3.5-0.8B-Base",
+      "base_checkpoint_revision": "dc7cdfe2ee4154fa7e30f5b51ca41bfa40174e68",
       "effective_token_budget": null,
       "seed": 42,
       "maximum_exposure": 4

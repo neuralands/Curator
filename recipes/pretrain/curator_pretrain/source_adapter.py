@@ -21,6 +21,7 @@ from .contracts import (
 )
 from .dedup import content_id
 from .raw_formats import raw_layout, require_normalization_reader
+from .raw_objects import raw_file_path
 from .source_preparation import PreparedSourceRecord
 from .source_readers import (
     ReaderOptions,
@@ -58,7 +59,7 @@ def read_raw_records(
     extract: bool = True,
 ) -> Iterator[tuple[dict[str, Any], Any, RecordIssue | str | None]]:
     for item in files:
-        path = folder / "raw" / f"{item['file_order']:06d}-{item['name']}"
+        path = raw_file_path(folder, item)
         kind = require_normalization_reader(path)
         if kind == "parquet" and raw_layout(path)[1] is None:
             parquet = pq.ParquetFile(path)

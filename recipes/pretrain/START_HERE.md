@@ -29,6 +29,10 @@ python -m curator_pretrain run --config /absolute/path/my-run.json --until clean
 
 5. 从返回的 ArtifactRef 用 `inspect` 核对 manifest，用 `trace` 回溯保留/排除记录。检查全部 `data/rejected/errors/decisions/lineage`；输出都是 Parquet。确认保留数、排除数、错误数和来源范围，交付固定引用。具体命令见[结果检查](README.md#a5-检查产物与回溯记录)。
 
+已有下载原件先看 [L0 接入桥](AUTOMATION.md#已下载原件显式接入不再次复制)，避免重新复制 TB 文件。重复运行默认验证复用成功产物；用 `status/cache-explain` 查看节点和原因。更换配置创建新 run；只有原配置/源码完全相同才用 resume。缺少 Eval/参考 Pool 时依赖节点会阻塞，独立上游可以完成；目标没有完成时仍以非零退出，不授予 L2。
+
+默认模型及 tokenizer 已固定在阶段③④文件；`python -m curator_pretrain model-defaults --config /absolute/path/my-run.json` 可只读查看实际选择。允许贡献者覆盖，不能直接使用浮动 main；更换 Qwen token 资产时同时修改长度计数和正式分词配置。模型文件的实际 SHA、政策、Eval 和数据路径仍须核实，不能把默认模型配置当作运行验收。
+
 上述clean命令适用于已接线的文本Reader；HTML/WARC复用NeMo提取器，压缩和容器记录保留可重放的原件定位。当前仍是有界运行；未知格式先停在ingest，不改写或改后缀。
 
 `preflight` 在 `ingest` 只检查原文件位置和物理字节预算，不解压、不解析记录；`normalize` 起检查 Parquet metadata/正文列，或有界扫描未压缩 JSONL 的物理行。它还检查冻结输入、参考范围、规则参数和可发现的运行依赖，不启动 Ray、不下载模型、不授予训练资格。`selected_rule_policy` 显示实际选择；`effective_rule_filters` 展开内置规则参数，自定义组件依其自身定义校验。`--static-only` 跳过运行环境要求，成功也不表示可以在本机执行主线。输出有 `errors` 时退出码为 2，禁止继续；`static_checks_passed` 只说明所列前置检查通过，不代表 GPU、NFS 或逐条内容已经验收。

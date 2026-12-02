@@ -16,13 +16,12 @@ from .extensions import ACTIVE_SLOTS, resolve_extensions
 from .fragments import FragmentContext, adopt_fragments
 from .inputs import resolve_l0_inputs, resolve_l1_inputs
 from .profiles import common_policy, source_profile
-from .raw_formats import require_normalization_reader
+from .raw_objects import raw_file_path
 from .source_adapter import (
     cleaned_level,
     nonempty_text,
     require_normalization_partition,
     require_normalized_output,
-    source_inventory,
 )
 from .tracking import TrackedRun
 
@@ -111,7 +110,7 @@ class MainPipeline(TrackedRun):
 
         report = preflight(
             self.config,
-            until=until,
+            until="clean" if until in {"dedup", "decontam"} else until,
             input_artifacts=[ref.artifact_id for ref in self.l1_refs],
             raw_artifacts=[ref.artifact_id for ref in self.l0_refs],
         )
@@ -241,10 +240,7 @@ class MainPipeline(TrackedRun):
             sum(item["bytes"] for item in provenance["files"]),
             profile["policy"]["normalize"]["target_partition_bytes"],
         )
-        files = {
-            str((root / "raw" / f"{item['file_order']:06d}-{item['name']}").resolve()): raw.artifact_id
-            for item in provenance["files"]
-        }
+        files = {str(raw_file_path(root, item, provenance)): raw.artifact_id for item in provenance["files"]}
 
         def apply(snapshot: Snapshot) -> dict[str, Any]:
             tasks = self._tasks(list(files), files)
@@ -810,18 +806,17 @@ class MainPipeline(TrackedRun):
         if not identity:
             msg = "Dedup requires an explicit sealed original reference Pool; it cannot silently compare only the new source"
             raise ContractError(msg)
-        reference = resolve_l1_inputs(
+        return resolve_l1_inputs(
             self.store,
             [identity],
             maximum_records=self.max_records,
             maximum_input_bytes=self.max_input_bytes,
             allowed_levels=frozenset({"L1", "L2"}),
         )[0]
-        if until == "decontam":
-            require_eval(self.config.get("eval_manifest"), catalog_path=self.config.get("eval_catalog"))
-        return reference
 
-    def _raw_sources(self, reference: ArtifactRef | None) -> tuple[list[dict[str, Any]], list[ArtifactRef]]:
+    def _source_inputs(
+        self, reference: ArtifactRef | None = None
+    ) -> tuple[list[dict[str, Any]], list[ArtifactRef], int]:
         sources = [] if self.l1_refs else self.config["sources"]
         if self.l0_refs:
             by_id = {source["source_id"]: source for source in sources}
@@ -838,28 +833,12 @@ class MainPipeline(TrackedRun):
         if input_bytes > self.max_input_bytes:
             msg = "Candidate and reference inputs exceed the current coordinator byte bound"
             raise ContractError(msg)
-        raw_refs = list(self.l0_refs)
-        if not raw_refs:
-            raw_refs = [self._ingest(source, source_inventory(source)) for source in sources]
-        return sources, raw_refs
-
-    def _prepare_sources(
-        self, sources: list[dict[str, Any]], raw_refs: list[ArtifactRef], until: str
-    ) -> list[ArtifactRef]:
-        normalized, cleaned = list(self.l1_refs), []
-        if until != "normalize":
-            for index, ref in enumerate(self.l1_refs):
-                source_id = self.store.verify(ref)["metadata"].get("source_id", f"fixed_l1_{index}")
-                cleaned.append(self._clean({"source_id": source_id}, ref))
-        for source, raw in zip(sources, raw_refs, strict=True):
-            ref = self._normalize(source, raw)
-            normalized.append(ref)
-            if until != "normalize":
-                cleaned.append(self._clean(source, ref))
-        return normalized if until == "normalize" else cleaned
+        return sources, list(self.l0_refs), input_bytes
 
     def _run(self, until: str) -> dict[str, Any]:
         from nemo_curator.core.client import RayClient
+
+        from .pipeline_graph import MainGraph
 
         if until not in {"ingest", "normalize", "clean", "dedup", "decontam"}:
             msg = "The NeMo composition supports ingest/normalize/clean/dedup/decontam"
@@ -873,35 +852,10 @@ class MainPipeline(TrackedRun):
         if self.l1_refs and until == "ingest":
             msg = "Fixed L1 inputs are already normalized; use normalize or clean, not the L0 ingest boundary"
             raise ContractError(msg)
-        reference = self._reference_input(until)
-        sources, raw_refs = self._raw_sources(reference)
         if until == "ingest":
-            return {
-                **self._finish(raw_refs, "stopped_after_ingest"),
-                "eligible_for_training": False,
-                "next_stage": "normalize",
-            }
-        for ref in raw_refs:
-            for item in self.store.verify(ref)["metadata"]["files"]:
-                require_normalization_reader(item["name"])
+            return MainGraph(self, until).execute()
         with RayClient(include_dashboard=False):
-            prepared = self._prepare_sources(sources, raw_refs, until)
-            if until == "normalize":
-                refs = prepared
-            else:
-                union = self._merge((*prepared, *((reference,) if reference else ())))
-                refs = [self._dedup(union, reference)] if reference else [union]
-                if until == "decontam":
-                    refs = [self._decontam(refs[0], union, reference)]
-        result = self._finish(
-            refs,
-            {
-                "normalize": "stopped_after_normalize",
-                "clean": "stopped_after_clean",
-                "dedup": "dedup_completed_eval_pending",
-                "decontam": "l2_completed_quality_and_clustering_pending",
-            }[until],
-        )
+            result = MainGraph(self, until).execute()
         return {
             **result,
             "eligible_for_training": False,
