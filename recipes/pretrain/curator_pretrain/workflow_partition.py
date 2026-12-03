@@ -152,6 +152,7 @@ class LineageWriter:
             [
                 {
                     "input_artifact_id": self.parent.artifact_id,
+                    "input_manifest_sha256": self.parent.manifest_sha256,
                     "input_record_id": identity,
                     "output_artifact_id": self.snapshot.application.artifact_id,
                     "output_record_id": identity,
@@ -193,7 +194,9 @@ class _VerifiedParentStore(ArtifactStore):
         manifest: dict[str, Any],
         view_index: RecordIdentityIndex | None = None,
     ):
-        self.root = store.root
+        super().__init__(store.root, create=False)
+        self.verification_metrics = store.verification_metrics
+        self._verification_lock = store._verification_lock
         self.parent: ArtifactRef | None = parent
         self.manifest = manifest
         self.view_index = view_index
@@ -291,6 +294,7 @@ class _SourceWriters:
             [
                 {
                     "input_artifact_id": self.parent.artifact_id,
+                    "input_manifest_sha256": self.parent.manifest_sha256,
                     "input_record_id": identity,
                     "output_artifact_id": child.application.artifact_id,
                     "output_record_id": identity,

@@ -2,6 +2,8 @@
 
 **第一次使用：[从 L0 开始的操作顺序、默认规则、可选过滤与陷阱](START_HERE.md)。** 下文按数据、组件和基础设施贡献说明接口与交付要求；参数集中在 [PARAMETERS.md](PARAMETERS.md)，逐层标签集中在 [LAYERS.md](LAYERS.md)。
 
+**自动运行必读：[跨 run 验证复用、依赖阻塞、状态与 L0 下载接入](AUTOMATION.md)。** 模型默认值已固定并可覆盖，可用 `model-defaults --config ...` 只读查看；这不表示模型或正式 L3 已通过验收。
+
 按你的实际任务选择贡献路线：
 
 - **贡献数据与派生结果**：从 L0 开始接入、重新 normalize、生成清洗候选，或沿后续边界贡献去重去污、评分、聚类和 tokenized 结果；每一步有独立输入、输出和验收。
@@ -11,6 +13,8 @@
 先完成与你的任务对应的路线。**逐步参数定义与默认值集中见 [PARAMETERS.md](PARAMETERS.md)，可执行语义配置集中见 [marin-profiles.json](configs/marin-profiles.json)**；质量和 Mix 的共用参考在本文末尾。需要新增代码时，使用第二类贡献路线的接口与验证规范。
 
 **逐层操作必读：[L0–L4 标签、真实证据和验收边界](LAYERS.md)**。其中逐层区分数据集 metadata 与逐条 Parquet 标签，定义 L3 的 score/bucket/cluster/domain、两种 representation，以及 L4 的专项报告和停止条件。
+
+**当前 L0–L2 入口**：L0 原件旁自动写 `source_labels.parquet`；L1/L2 正文、排除和 decision 保留来源标签，lineage 绑定父 manifest。改来源标签、正文或处理政策都发布新版本。相同请求、分片恢复及来源追加使用[自动化与恢复指南](AUTOMATION.md)，不绕过层级验收。
 
 **大规模处理：[分片、CPU/内存/I/O 参数与当前扩展边界](SCALING.md)**。0.7.1 修正 raw Parquet 索引列被旧 Pandas 路径丢弃的问题，重新 normalize 的版本规则也在其中。
 
@@ -49,6 +53,8 @@ Megatron-LM 训练读取边界可能需要 `.bin/.idx`；正式数据版本仍�
 | 操作 | 当前入口与组件 | 实现及验证边界 |
 | --- | --- | --- |
 | 封存原始 L0 | `run --until ingest` | 只封存原始文件和来源，不进行 normalize；仍要求已准备好的同一 fork Linux 环境 |
+| 接入已下载的 L0 原件 | `import-l0 --config ... --source-id ... --download-plan ... --object-root ...` | 按明确根、固定 plan、实际回执和 SHA 封存零复制引用；支持完整 plan 或显式冻结子集，原件继续保留原格式 |
+| 验证复用、恢复与状态 | `--cache-mode verified/refresh/off`、`status`、`cache-explain`、`run-update` | L0–L2 的参数/导入闭包、完整分片回执恢复和来源更新已接线；不能因质量配置变化清空全部上游；无 stale owner 自动抢占 |
 | 正式接入 Parquet、归一化 | `run --until normalize`；NeMo `Pipeline`、`FilePartitioningStage`、`BaseFileReader` 扩展及 `ParquetReaderStage` | 已通过真实 Linux/NeMo/Xenna 合成 CPU 接入；覆盖 Code 的源内 exact 例外及独立 QA 契约样例。默认 GPU exact 与真实来源仍待验收 |
 | 正式清洗、标记非空、保留/拒绝及合流 | `run --until clean`；NeMo `Modify`、`Score`、`Filter`、`ParquetWriter` | 合成 CPU 多文件/空分片、来源 payload 和清洗前 DF 祖先验证已通过；输出仍为 L1，不作为训练 Pool |
 | 声明式启发式过滤 | `extensions.rules=nemo_heuristic_rules@1`；复用 NeMo WordCount/Numbers/NonAlphaNumeric/RepeatedLines/RepeatedParagraphs | 可按语种和类型选择；完整规则分数及失败原因保留，不默认对所有数据启用；Linux/Ray 集成待验证 |
@@ -95,7 +101,7 @@ Crater 外网下载失败时，先在当前命令使用清华、华为或腾讯�
 
 | 贡献操作 | 固定输入 → 输出 | 当前调用与下一道门槛 |
 | --- | --- | --- |
-| 接入/封存 | 任意上游原始文件 → 同格式 L0 | `--until ingest`；只复制与核验字节，不解析、解压或改写 |
+| 接入/封存 | 任意上游原始文件 → 同格式 L0 | `--until ingest` 复制封存；已有下载区可用 `import-l0` 核验并封存固定对象引用；均不解析、解压或改写原件 |
 | 修改字段映射或 normalize profile | 同一个 L0 → 独立 L1-A/L1-B | `--from-l0 <id> --until normalize`；对照正文、内容 ID、保留/排除与来源还原 |
 | 修改清洗方法 | 同一个 L1 → 独立清洗后 L1-A/L1-B | 路线 B；分别继续同一 dedup/decontam/quality/domain 政策 |
 | 跨源去重 | 清洗后 L1＋固定参考 Pool → 去重后 L1 | `--until dedup`；保存 exact/fuzzy 证据，等待 eval 去污 |
@@ -256,6 +262,8 @@ python -m curator_pretrain run --config /absolute/path/main.json \
 ```
 
 `--until clean` 执行到原生清洗与合流，尚不执行正式去重；`--resume-run-id` 引用刚才的运行 ID，用于同一逻辑运行的恢复或继续。它不会忽略输入、配置、代码、依赖或执行模式变化。改配方后应开始新运行，不能拿旧 ID 继续冒充同一实验。
+
+新 run 默认先查完整且匹配的缓存，返回原 ArtifactRef；旧结果的 producer 身份不变。主线缺 Pool/Eval 时，下游保持 blocked，独立上游可继续完成；目标未满足不会以退出码 0 报成功。依赖节点、所有权、缓存失效和导入边界见 [AUTOMATION.md](AUTOMATION.md)。
 
 主线依次保存正文改写、非空标记、保留/拒绝与合流结果，**这些输出仍是 L1**。成功到此输出 `status=stopped_after_clean`、`eligible_for_training=false`。基线空白压缩已在 normalize 执行，Cleaner 中重复应用是幂等的；自定义 Cleaner 改写正文后仍重算内容 ID。`run --until exact/verify` 不属于 CLI，正式去重边界是 `dedup`。
 
@@ -592,7 +600,7 @@ Linux 环境中，使用简短调用 `pipeline.add_stage(component)` 将实例�
 
 上述引用必须解析为已提交且实际消费的产物；不能只检查字符串已填写。L2 还需 `dedup_evidence_artifact_id/dedup_result_artifact_id/decontamination_evidence_artifact_id`；L3 还需同一 `l2_parent_artifact_id`、完整 `quality_attributes_artifact_id/domain_attributes_artifact_id`；L4 还需实际受验 `l3_parent_artifact_id`。这些字段的逐层检查及政策/验收报告接口详见 [LAYERS.md](LAYERS.md)。
 
-处理指纹同时绑定输入数据内容和输入 manifest SHA-256；即使数据表字节相同，模型、域映射、验收或其他 metadata 改变也不能被当成同一输入契约复用。当前层级语义为 `2.0`、提交检查为 `1.1`；旧产物保留原样，不通过修改旧 manifest 补成新验收。
+处理指纹同时绑定输入数据内容和输入 manifest SHA-256；即使数据表字节相同，模型、域映射、验收或其他 metadata 改变也不能被当成同一输入契约复用。当前层级语义为 `2.0`、提交检查为 `1.2`；旧产物保留原样，不通过修改旧 manifest 补成新验收。
 
 这些状态不是数据贡献者自行提高标签的快捷方式。未来对应 Workflow 应在真实计算、校验和证据固定后填写；目前尚未接通的执行器继续等待，不通过手工 metadata 宣称完成。
 

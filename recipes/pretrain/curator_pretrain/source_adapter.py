@@ -21,10 +21,13 @@ from .contracts import (
 )
 from .dedup import content_id
 from .raw_formats import raw_layout, require_normalization_reader
+from .raw_objects import raw_file_path
 from .source_preparation import PreparedSourceRecord
 from .source_readers import (
+    ParquetRecordBudget,
     ReaderOptions,
     RecordIssue,
+    check_parquet_budget,
     parse_json_line,
     read_records,
     reader_policy,
@@ -58,15 +61,19 @@ def read_raw_records(
     extract: bool = True,
 ) -> Iterator[tuple[dict[str, Any], Any, RecordIssue | str | None]]:
     for item in files:
-        path = folder / "raw" / f"{item['file_order']:06d}-{item['name']}"
+        path = raw_file_path(folder, item)
         kind = require_normalization_reader(path)
         if kind == "parquet" and raw_layout(path)[1] is None:
             parquet = pq.ParquetFile(path)
             reject_eval_reference(parquet)
+            policy = reader_policy((source or {}).get("reader"))
+            check_parquet_budget(parquet, policy)
+            budget = ParquetRecordBudget(policy)
             for group in range(parquet.num_row_groups):
                 row_index = 0
-                for batch in parquet.iter_batches(batch_size=1024, row_groups=[group]):
+                for batch in parquet.iter_batches(batch_size=budget.batch_rows(1024), row_groups=[group]):
                     for row in batch.to_pylist():
+                        budget.check(row)
                         locator = {
                             "file_order": item["file_order"],
                             "file": item["name"],
@@ -126,6 +133,7 @@ def normalize_records(  # noqa: PLR0913
     apply_text_policy: bool = True,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     policy = policy or {"bare": False, "drop_fields": [], "max_whitespace_run_chars": 128}
+    reader_hash = digest(reader_policy(source.get("reader")))
     rows, errors = [], []
     for locator, record_payload, record_issue in records:
         payload, error = record_payload, record_issue
@@ -141,9 +149,21 @@ def normalize_records(  # noqa: PLR0913
             "trace_source_snapshot_id": provenance["source_snapshot_id"],
             "trace_source_id": source["source_id"],
             "trace_source_locator": json.dumps(locator, sort_keys=True),
-            "level": "L1",
+            "trace_reader_policy_sha256": reader_hash,
+            "level": "L0",
             "level_schema_version": LEVEL_SCHEMA_VERSION,
             "source_payload_json": json.dumps(original, ensure_ascii=True, default=str),
+            "trace_source_revision": provenance.get("revision", source.get("revision")),
+            "trace_source_record_id": (
+                str(original.get(source.get("id_field", "id")))
+                if isinstance(original, dict) and original.get(source.get("id_field", "id")) is not None
+                else None
+            ),
+            "language": source.get("language"),
+            "data_types": source.get("data_types", ["other"]),
+            "trace_processing_profile": profile["name"] if profile else "marin_default",
+            "trace_processing_profile_sha256": profile["policy_sha256"] if profile else None,
+            "trace_keep_fuzzy_duplicates": profile["policy"]["dedup"]["keep_fuzzy_duplicates"] if profile else False,
         }
         text = payload.get(source.get("text_field", "text")) if isinstance(payload, dict) else None
         if error or not isinstance(payload, dict):
@@ -177,6 +197,16 @@ def normalize_records(  # noqa: PLR0913
         replaced = (
             PROTECTED_COLUMNS
             | L3_ATTRIBUTE_COLUMNS
+            | {"domain", "cluster"}
+            | {
+                "eligible_for_training",
+                "normalization_status",
+                "deduplication_status",
+                "decontamination_status",
+                "quality_scoring_status",
+                "clustering_status",
+                "representation",
+            }
             | {source.get("id_field", "id"), source.get("text_field", "text"), "source_id", "input_ids", "token_count"}
         )
         auxiliary = (
@@ -192,6 +222,7 @@ def normalize_records(  # noqa: PLR0913
             {
                 **auxiliary,
                 **base,
+                "level": "L1",
                 "id": hashed_text,
                 "source_id": original_value,
                 "trace_source_record_id": original_id,

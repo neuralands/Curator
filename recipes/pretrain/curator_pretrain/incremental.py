@@ -269,3 +269,30 @@ def build_update_plan(config: dict[str, Any], previous_plan: dict[str, Any] | No
             "dataset_cpt": "pending",
         },
     }
+
+
+def execute_update(
+    config: dict[str, Any], previous_plan: dict[str, Any] | None = None, *, until: str = "clean"
+) -> dict[str, Any]:
+    """Execute the current frozen source set through the existing verified DAG.
+
+    An unchanged source can reuse complete, verified steps. An append creates
+    a new complete source snapshot and all of its trace IDs; this never appends
+    old L1 rows to a newly normalized source.
+    """
+    from .pipeline import MainPipeline
+
+    plan = build_update_plan(config, previous_plan)
+    pipeline = MainPipeline(config, source_update_snapshot=plan["snapshot"])
+    pipeline.store.event(pipeline.run_id, "source_update_planned", plan=plan)
+    result = pipeline.run(until)
+    return {
+        **result,
+        "source_update": {
+            "snapshot_sha256": plan["snapshot"]["sha256"],
+            "summary": plan["summary"],
+            "reuse_policy": "verified_complete_steps_only",
+            "append_record_identity": "new_complete_snapshot_and_locators",
+            "deleted_artifacts": False,
+        },
+    }

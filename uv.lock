@@ -5620,6 +5620,8 @@ dependencies = [
     { name = "pandas" },
     { name = "pyarrow" },
     { name = "ray", extra = ["data", "default"] },
+    { name = "regex" },
+    { name = "tqdm" },
     { name = "torch", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux') or (platform_machine == 'x86_64' and sys_platform == 'linux')" },
     { name = "transformers" },
 ]
@@ -6220,6 +6222,8 @@ requires-dist = [
     { name = "rapidsmpf-cu13", marker = "extra == 'deduplication-cuda13'", specifier = "==26.8.*" },
     { name = "ray", extras = ["data", "default"], specifier = ">=2.57.0" },
     { name = "ray", extras = ["serve"], marker = "extra == 'inference-server'", specifier = ">=2.57.0" },
+    { name = "regex", specifier = ">=2024.11.6" },
+    { name = "tqdm", specifier = ">=4.66,<5" },
     { name = "requests", marker = "extra == 'translation-nmt'" },
     { name = "resiliparse", marker = "extra == 'text-cpu'" },
     { name = "s3fs", marker = "extra == 'interleaved-cpu'", specifier = ">=2024.12.0" },

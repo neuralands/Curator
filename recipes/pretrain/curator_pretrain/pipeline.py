@@ -16,13 +16,12 @@ from .extensions import ACTIVE_SLOTS, resolve_extensions
 from .fragments import FragmentContext, adopt_fragments
 from .inputs import resolve_l0_inputs, resolve_l1_inputs
 from .profiles import common_policy, source_profile
-from .raw_formats import require_normalization_reader
+from .raw_objects import raw_file_path
 from .source_adapter import (
     cleaned_level,
     nonempty_text,
     require_normalization_partition,
     require_normalized_output,
-    source_inventory,
 )
 from .tracking import TrackedRun
 
@@ -57,6 +56,7 @@ class MainPipeline(TrackedRun):
         resume_run_id: str | None = None,
         input_artifacts: list[str] | None = None,
         raw_artifacts: list[str] | None = None,
+        source_update_snapshot: dict[str, Any] | None = None,
     ):
         if input_artifacts and raw_artifacts:
             msg = "Select fixed L0 or fixed L1 inputs, not both"
@@ -71,12 +71,20 @@ class MainPipeline(TrackedRun):
 
             from . import curator_stages  # noqa: F401
         except ImportError as exc:
-            msg = "Install this fork of NeMo Curator and its text dependencies in the existing Linux environment first"
+            msg = (
+                f"NeMo CPU imports failed ({getattr(exc, 'name', None) or type(exc).__name__}); "
+                "repair this fork's declared dependencies in the existing Linux environment before running. "
+                "Use preflight to inspect versions; do not replace missing regex with the standard-library re module."
+            )
             raise ContractError(msg) from exc
         if Path(nemo_curator.__file__).resolve().parent != REPOSITORY / "nemo_curator":
             msg = "NeMo Curator and this editable recipe must use the same fork checkout"
             raise ContractError(msg)
         self.backend = config.get("execution", {}).get("backend", "xenna")
+        from .runtime import ray_state_controls
+
+        self.ray_state_controls = ray_state_controls(config.get("execution", {}))
+        self.source_update_snapshot = deepcopy(source_update_snapshot)
         if Path(config["tracking_root"]).resolve().is_relative_to(REPOSITORY):
             msg = "Contributor outputs must stay outside the source repository"
             raise ContractError(msg)
@@ -96,6 +104,8 @@ class MainPipeline(TrackedRun):
             else ()
         )
         context = {
+            "ray_state_controls": self.ray_state_controls,
+            "source_update_snapshot": source_update_snapshot,
             "input_artifacts": [ref.to_dict() for ref in self.l1_refs],
             "raw_artifacts": [ref.to_dict() for ref in self.l0_refs],
             "components": {
@@ -111,7 +121,7 @@ class MainPipeline(TrackedRun):
 
         report = preflight(
             self.config,
-            until=until,
+            until="clean" if until in {"dedup", "decontam"} else until,
             input_artifacts=[ref.artifact_id for ref in self.l1_refs],
             raw_artifacts=[ref.artifact_id for ref in self.l0_refs],
         )
@@ -193,10 +203,15 @@ class MainPipeline(TrackedRun):
     @staticmethod
     def _context(snapshot: Snapshot, parent_id: str, channel: str = "data") -> FragmentContext:
         return FragmentContext(
-            snapshot.work.parent, snapshot.application.application_id, snapshot.attempt_id, parent_id, channel
+            snapshot.work.parent,
+            snapshot.application.application_id,
+            snapshot.attempt_id,
+            parent_id,
+            channel,
+            next((ref.manifest_sha256 for ref in snapshot.application.inputs if ref.artifact_id == parent_id), None),
         )
 
-    def _run_tasks(
+    def _run_tasks(  # noqa: PLR0913
         self,
         snapshot: Snapshot,
         tasks: list[FileGroupTask],
@@ -204,16 +219,24 @@ class MainPipeline(TrackedRun):
         *,
         channel: str = "data",
         source_normalization: bool = False,
+        required_channels: tuple[str, ...] = ("data",),
     ) -> list[FileGroupTask]:
         from nemo_curator.pipeline import Pipeline
         from nemo_curator.tasks import FileGroupTask
 
+        from .fragment_recovery import recover_tasks
+
         plan = {task._metadata["project_partition_id"] for task in tasks}
-        result = Pipeline(name=snapshot.application.operation + ":" + channel, stages=stages).run(
-            executor=self._executor(),
-            initial_tasks=tasks,
+        pending, recovered = recover_tasks(snapshot, tasks, required_channels)
+        result = (
+            Pipeline(name=snapshot.application.operation + ":" + channel, stages=stages).run(
+                executor=self._executor(),
+                initial_tasks=pending,
+            )
+            if pending
+            else []
         )
-        outputs = list(result or [])
+        outputs = [*recovered, *(result or [])]
         if len(outputs) != len(tasks) or any(not isinstance(task, FileGroupTask) for task in outputs):
             msg = "NeMo did not return every planned partition; failed or incomplete tasks cannot be published"
             raise ContractError(msg)
@@ -241,10 +264,7 @@ class MainPipeline(TrackedRun):
             sum(item["bytes"] for item in provenance["files"]),
             profile["policy"]["normalize"]["target_partition_bytes"],
         )
-        files = {
-            str((root / "raw" / f"{item['file_order']:06d}-{item['name']}").resolve()): raw.artifact_id
-            for item in provenance["files"]
-        }
+        files = {str(raw_file_path(root, item, provenance)): raw.artifact_id for item in provenance["files"]}
 
         def apply(snapshot: Snapshot) -> dict[str, Any]:
             tasks = self._tasks(list(files), files)
@@ -274,6 +294,7 @@ class MainPipeline(TrackedRun):
                     self._writer(snapshot, raw.artifact_id),
                 ],
                 source_normalization=True,
+                required_channels=("data", "errors", "rejected", "decisions"),
             )
             plan = {task._metadata["project_partition_id"] for task in tasks}
             for channel in ("errors", "rejected", "decisions"):
@@ -291,6 +312,7 @@ class MainPipeline(TrackedRun):
                 "level": "L1",
                 "normalization_status": "completed",
                 "source_id": source["source_id"],
+                "raw_parent_artifact_id": raw.artifact_id,
                 "normalization_order_status": "pending",
                 "input_records": total,
                 "error_records": snapshot.counts["errors"],
@@ -500,6 +522,7 @@ class MainPipeline(TrackedRun):
                         reason_field=reason_field,
                     ),
                 ],
+                required_channels=("data", "rejected", "decisions"),
             )
             plan = {task._metadata["project_partition_id"] for task in tasks}
             for channel in ("rejected", "decisions"):
@@ -517,6 +540,7 @@ class MainPipeline(TrackedRun):
                 "normalization_status": "completed",
                 "eligible_for_training": False,
                 "selection_status": "completed",
+                "selection_parent_artifact_id": marked.artifact_id,
                 **metadata,
             }
 
@@ -775,10 +799,17 @@ class MainPipeline(TrackedRun):
             if sum(self.store.verify(ref)["counts"]["data"] for ref in refs) > self.max_records:
                 msg = "Combined corpus exceeds the current tracking coordinator bound"
                 raise ContractError(msg)
-            identities = [row["trace_record_id"] for ref in refs for row in self.store.read_rows(ref)]
-            if len(set(identities)) != len(identities):
-                msg = "Comparison inputs overlap in business record IDs; use a fixed background Pool excluding the tested L1 source, rather than comparing a document to its own previous version"
-                raise ContractError(msg)
+            from .record_index import EvidenceIndex
+
+            with EvidenceIndex(cache_kib=self.config["artifact_io"]["sqlite_cache_kib"]) as identities:
+                identities.add(
+                    "merged",
+                    (
+                        (row["trace_record_id"], "", None)
+                        for ref in refs
+                        for row in self.store.iter_rows(ref, columns=["trace_record_id"])
+                    ),
+                )
             self._run_tasks(
                 snapshot,
                 self._artifact_tasks(refs),
@@ -810,18 +841,17 @@ class MainPipeline(TrackedRun):
         if not identity:
             msg = "Dedup requires an explicit sealed original reference Pool; it cannot silently compare only the new source"
             raise ContractError(msg)
-        reference = resolve_l1_inputs(
+        return resolve_l1_inputs(
             self.store,
             [identity],
             maximum_records=self.max_records,
             maximum_input_bytes=self.max_input_bytes,
             allowed_levels=frozenset({"L1", "L2"}),
         )[0]
-        if until == "decontam":
-            require_eval(self.config.get("eval_manifest"), catalog_path=self.config.get("eval_catalog"))
-        return reference
 
-    def _raw_sources(self, reference: ArtifactRef | None) -> tuple[list[dict[str, Any]], list[ArtifactRef]]:
+    def _source_inputs(
+        self, reference: ArtifactRef | None = None
+    ) -> tuple[list[dict[str, Any]], list[ArtifactRef], int]:
         sources = [] if self.l1_refs else self.config["sources"]
         if self.l0_refs:
             by_id = {source["source_id"]: source for source in sources}
@@ -838,28 +868,12 @@ class MainPipeline(TrackedRun):
         if input_bytes > self.max_input_bytes:
             msg = "Candidate and reference inputs exceed the current coordinator byte bound"
             raise ContractError(msg)
-        raw_refs = list(self.l0_refs)
-        if not raw_refs:
-            raw_refs = [self._ingest(source, source_inventory(source)) for source in sources]
-        return sources, raw_refs
-
-    def _prepare_sources(
-        self, sources: list[dict[str, Any]], raw_refs: list[ArtifactRef], until: str
-    ) -> list[ArtifactRef]:
-        normalized, cleaned = list(self.l1_refs), []
-        if until != "normalize":
-            for index, ref in enumerate(self.l1_refs):
-                source_id = self.store.verify(ref)["metadata"].get("source_id", f"fixed_l1_{index}")
-                cleaned.append(self._clean({"source_id": source_id}, ref))
-        for source, raw in zip(sources, raw_refs, strict=True):
-            ref = self._normalize(source, raw)
-            normalized.append(ref)
-            if until != "normalize":
-                cleaned.append(self._clean(source, ref))
-        return normalized if until == "normalize" else cleaned
+        return sources, list(self.l0_refs), input_bytes
 
     def _run(self, until: str) -> dict[str, Any]:
         from nemo_curator.core.client import RayClient
+
+        from .pipeline_graph import MainGraph
 
         if until not in {"ingest", "normalize", "clean", "dedup", "decontam"}:
             msg = "The NeMo composition supports ingest/normalize/clean/dedup/decontam"
@@ -873,35 +887,29 @@ class MainPipeline(TrackedRun):
         if self.l1_refs and until == "ingest":
             msg = "Fixed L1 inputs are already normalized; use normalize or clean, not the L0 ingest boundary"
             raise ContractError(msg)
-        reference = self._reference_input(until)
-        sources, raw_refs = self._raw_sources(reference)
         if until == "ingest":
-            return {
-                **self._finish(raw_refs, "stopped_after_ingest"),
-                "eligible_for_training": False,
-                "next_stage": "normalize",
-            }
-        for ref in raw_refs:
-            for item in self.store.verify(ref)["metadata"]["files"]:
-                require_normalization_reader(item["name"])
+            return MainGraph(self, until).execute()
+        from .runtime import prepare_ray_state
+
+        prepare_ray_state(self.ray_state_controls)
         with RayClient(include_dashboard=False):
-            prepared = self._prepare_sources(sources, raw_refs, until)
-            if until == "normalize":
-                refs = prepared
-            else:
-                union = self._merge((*prepared, *((reference,) if reference else ())))
-                refs = [self._dedup(union, reference)] if reference else [union]
-                if until == "decontam":
-                    refs = [self._decontam(refs[0], union, reference)]
-        result = self._finish(
-            refs,
-            {
-                "normalize": "stopped_after_normalize",
-                "clean": "stopped_after_clean",
-                "dedup": "dedup_completed_eval_pending",
-                "decontam": "l2_completed_quality_and_clustering_pending",
-            }[until],
-        )
+            if self.backend == "xenna":
+                from ray.util.state import list_actors
+                from ray.util.state.exception import RayStateApiException
+
+                from .execution_journal import ExecutionBlockedError
+                from .runtime import XENNA_STATE_API_ROWS
+
+                try:
+                    list_actors(
+                        filters=[("name", "=", "curator_preflight_" + self.run_id)],
+                        limit=XENNA_STATE_API_ROWS,
+                        timeout=10,
+                    )
+                except RayStateApiException as exc:
+                    msg = "resource_unavailable: Xenna needs a live dashboard State API with limit >=40000; configure the existing Ray cluster before execution"
+                    raise ExecutionBlockedError(msg) from exc
+            result = MainGraph(self, until).execute()
         return {
             **result,
             "eligible_for_training": False,

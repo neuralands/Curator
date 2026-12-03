@@ -17,7 +17,7 @@ STAGE_FILES = {
     "mix": "04-tokenize-mix.json",
 }
 STAGE_SECTIONS = {
-    "normalize": {"normalize", "reader", "execution", "limits"},
+    "normalize": {"normalize", "reader", "execution", "limits", "automation"},
     "clean": {"dedup", "decontamination", "rules", "eval_reference", "artifact_io"},
     "quality": {"quality", "domains"},
     "mix": {"tokenization", "mix", "scheduling"},
@@ -42,6 +42,17 @@ def load_stage_parameters(selection: dict[str, str] | None = None, *, folder: Pa
         path = path.resolve(strict=True)
         payload = path.read_text(encoding="utf-8")
         blob = json.loads(payload)
+        inherited = None
+        if (
+            stage == "normalize"
+            and isinstance(blob, dict)
+            and blob.get("version") == "1"
+            and isinstance(blob.get("parameters"), dict)
+            and set(blob["parameters"]) == STAGE_SECTIONS[stage] - {"automation"}
+        ):
+            default_file = DEFAULT_STAGE_DIR / filename
+            blob["parameters"]["automation"] = json.loads(default_file.read_text())["parameters"]["automation"]
+            inherited = {"path": str(default_file), "sha256": file_sha256(default_file), "sections": ["automation"]}
         if (
             not isinstance(blob, dict)
             or set(blob) != {"schema_version", "stage", "version", "parameters"}
@@ -62,6 +73,8 @@ def load_stage_parameters(selection: dict[str, str] | None = None, *, folder: Pa
             "sha256": file_sha256(path),
             "utf8_json": payload,
         }
+        if inherited is not None:
+            files[stage]["inherited_defaults"] = inherited
     return {"files": files, "parameters": parameters}
 
 

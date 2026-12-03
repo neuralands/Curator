@@ -12,13 +12,16 @@ from .contracts import PROTECTED_COLUMNS, ArtifactRef, assert_level, digest
 from .dedup import content_id
 from .quality import assign_buckets, ensemble_max_buckets
 from .raw_formats import raw_layout
+from .raw_objects import raw_file_path, validate_raw_objects
 from .reports import domain_mapping, quality_policies, require, resolve_report
 from .source_readers import read_records
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from .artifacts import Snapshot
 
-PUBLICATION_SCHEMA_VERSION = "1.1"
+PUBLICATION_SCHEMA_VERSION = "1.2"
 ORIGIN_FIELDS = frozenset(
     {"trace_source_locator", "trace_source_record_id", "trace_source_revision", "source_payload_json"}
 )
@@ -51,6 +54,7 @@ def ancestors(snapshot: Snapshot) -> dict[str, tuple[ArtifactRef, dict[str, Any]
     while pending:
         ref = pending.pop()
         if ref.artifact_id in found:
+            require(found[ref.artifact_id][0] == ref, "An ancestor artifact has conflicting manifest references")
             continue
         manifest = snapshot.store.verify(ref)
         found[ref.artifact_id] = ref, manifest
@@ -72,6 +76,14 @@ def _same_records(actual: dict[str, dict[str, Any]], expected: dict[str, dict[st
 
 
 def _raw(snapshot: Snapshot, metadata: dict[str, Any]) -> None:
+    from .labels import validate_source_file_labels
+
+    validate_source_file_labels(snapshot.work, metadata)
+    labels = snapshot.application.parameters.get("source_labels", snapshot.application.parameters)
+    require(
+        all(metadata.get(key) == labels.get(key) for key in ("data_types", "language", "role")),
+        "L0 labels must match the effective source contribution parameters",
+    )
     assert_level("L0", metadata.get("data_types", []))
     entries = metadata.get("files", [])
     require(
@@ -84,6 +96,11 @@ def _raw(snapshot: Snapshot, metadata: dict[str, Any]) -> None:
         + digest({"source": metadata["source_id"], "revision": metadata.get("revision"), "files": entries}),
         "Raw-source identity must bind the actual source version and original file inventory",
     )
+    if metadata.get("raw_storage") is not None:
+        validate_raw_objects(
+            snapshot.work, metadata, authorized_roots=snapshot.application.parameters.get("raw_object_roots", [])
+        )
+        return
     expected = {f"{item['file_order']:06d}-{item['name']}": item for item in entries}
     actual = {
         path.relative_to(snapshot.work / "raw").as_posix(): path
@@ -133,7 +150,7 @@ def _reader_policies(snapshot: Snapshot, proofs: dict) -> dict:
 
 def _replay_locators(snapshot: Snapshot, replay: dict) -> None:
     for raw_ref, entry, policy, wanted in replay.values():
-        source = snapshot.store.root / raw_ref.relative_path / "raw" / f"{entry['file_order']:06d}-{entry['name']}"
+        source = raw_file_path(snapshot.store.root / raw_ref.relative_path, entry)
         remaining = set(wanted)
         for locator, _, _ in read_records(
             source, entry, {"source_id": "verification", "reader": policy}, extract=False
@@ -146,7 +163,14 @@ def _replay_locators(snapshot: Snapshot, replay: dict) -> None:
         )
 
 
-def _origins(snapshot: Snapshot, rows: list[dict[str, Any]], proofs: dict, *, allow_blank: bool = False) -> None:
+def _origins(
+    snapshot: Snapshot,
+    rows: list[dict[str, Any]],
+    proofs: dict,
+    *,
+    allow_blank: bool = False,
+    locator_check: Callable | None = None,
+) -> None:
     raw = _raw_origins(proofs)
     file_indexes = {key: {item["file_order"]: item for item in origin["files"]} for key, (_, origin) in raw.items()}
     parquet_metadata = {}
@@ -164,6 +188,12 @@ def _origins(snapshot: Snapshot, rows: list[dict[str, Any]], proofs: dict, *, al
             "Every normalized record must trace to an actually consumed L0 source snapshot",
         )
         require(origin.get("role", "training") == "training", "Evaluation references cannot enter a training corpus")
+        require(
+            row.get("data_types") == origin.get("data_types")
+            and row.get("language") == origin.get("language")
+            and row.get("trace_source_revision") == origin.get("revision"),
+            "Source labels/revision must remain linked to their frozen L0 subject",
+        )
         locator = json.loads(row["trace_source_locator"])
         files = file_indexes[row["trace_source_snapshot_id"]]
         require(
@@ -173,13 +203,15 @@ def _origins(snapshot: Snapshot, rows: list[dict[str, Any]], proofs: dict, *, al
             "Record locator does not refer to a file in its consumed L0 inventory",
         )
         entry = files[locator["file_order"]]
-        if "reader_policy_sha256" in locator:
+        if locator_check is not None:
+            locator_check(raw_ref, origin, locator, entry, policies, row)
+        elif "reader_policy_sha256" in locator:
             policy_id = locator["reader_policy_sha256"]
             require(policy_id in policies, "An extracted record must consume the exact declared reader policy")
             key = raw_ref.artifact_id, entry["file_order"], policy_id
             replay.setdefault(key, [raw_ref, entry, policies[policy_id], {}])[3][digest(locator)] = locator
         elif raw_layout(entry["name"]) == ("jsonl", None):
-            source = snapshot.store.root / raw_ref.relative_path / "raw" / f"{entry['file_order']:06d}-{entry['name']}"
+            source = raw_file_path(snapshot.store.root / raw_ref.relative_path, entry, origin)
             index = locator.get("row_index")
             if type(index) is int and index >= 0:
                 parquet_metadata.setdefault((source, "requested_lines"), set()).add(index)
@@ -191,7 +223,12 @@ def _origins(snapshot: Snapshot, rows: list[dict[str, Any]], proofs: dict, *, al
             "Business record ID no longer matches its frozen raw-source locator",
         )
         assert_level(row["level"], row.get("data_types", []))
-        if "text" in row:
+        if allow_blank and row["level"] == "L0" and row.get("text") is None:
+            require(
+                row.get("id") is None and row.get("trace_content_hash") is None,
+                "An unconstructed L0 subject cannot claim a normalized content identity",
+            )
+        elif "text" in row:
             require(
                 isinstance(row["text"], str)
                 and (allow_blank or bool(row["text"].strip()))
@@ -206,6 +243,10 @@ def _origins(snapshot: Snapshot, rows: list[dict[str, Any]], proofs: dict, *, al
 def _locator_bounds(
     snapshot: Snapshot, raw_ref: ArtifactRef, locator: dict[str, Any], entry: dict[str, Any], cache: dict
 ) -> None:
+    key = (raw_ref.artifact_id, entry["file_order"], "raw_path")
+    if key not in cache:
+        cache[key] = raw_file_path(snapshot.store.root / raw_ref.relative_path, entry)
+    source = cache[key]
     index = locator.get("row_index")
     require(
         isinstance(index, int) and not isinstance(index, bool) and index >= 0,
@@ -217,7 +258,6 @@ def _locator_bounds(
         "Container/extracted records require a frozen reader policy and replay verification",
     )
     if kind == "parquet":
-        source = snapshot.store.root / raw_ref.relative_path / "raw" / f"{entry['file_order']:06d}-{entry['name']}"
         if source not in cache:
             cache[source] = pq.ParquetFile(source).metadata
         metadata = cache[source]
@@ -233,7 +273,6 @@ def _locator_bounds(
             isinstance(offset, int) and not isinstance(offset, bool) and 0 <= offset < entry["bytes"],
             "Source byte offset lies outside the actual L0 file",
         )
-        source = snapshot.store.root / raw_ref.relative_path / "raw" / f"{entry['file_order']:06d}-{entry['name']}"
         key = (source, "jsonl_offsets")
         if key not in cache:
             wanted = cache[(source, "requested_lines")]
@@ -253,29 +292,9 @@ def _locator_bounds(
         )
 
 
-def _selection(snapshot: Snapshot, selected: ArtifactRef, marked: ArtifactRef) -> None:
-    source = _keyed(snapshot.store.read_rows(marked))
-    output = _keyed(snapshot.store.read_rows(selected))
-    excluded = _keyed(snapshot.store.read_rows(selected, "rejected"))
-    decisions = _keyed(snapshot.store.read_rows(selected, "decisions"))
-    require(
-        set(output).isdisjoint(excluded)
-        and set(output) | set(excluded) == set(source)
-        and set(decisions) == set(source),
-        "Dedup selection must retain/reject/decide every detected input exactly once",
-    )
-    require(
-        set(output) == {key for key, row in source.items() if row.get("trace_clean_keep") is True},
-        "Dedup selection is inconsistent with its actual detection evidence",
-    )
-    _same_records(
-        output,
-        {key: source[key] for key in output},
-        (PROTECTED_COLUMNS - {"level"}) | ORIGIN_FIELDS | {"text", "data_types", "language"},
-    )
-
-
-def _l2(snapshot: Snapshot, metadata: dict[str, Any], data: dict, proofs: dict) -> None:
+def _l2_dependencies(
+    snapshot: Snapshot, metadata: dict[str, Any], proofs: dict
+) -> tuple[ArtifactRef, ArtifactRef, ArtifactRef]:
     pool, pool_manifest = _consumed(
         proofs, metadata.get("dedup_reference_pool_artifact_id"), "L2 requires the consumed original reference Pool"
     )
@@ -313,7 +332,6 @@ def _l2(snapshot: Snapshot, metadata: dict[str, Any], data: dict, proofs: dict) 
         and selection_manifest["metadata"].get("dedup_evidence_artifact_id") == marked.artifact_id,
         "Dedup evidence and selected result do not describe this fixed reference Pool",
     )
-    _selection(snapshot, selected, marked)
     require(
         selected.artifact_id in {value["artifact_id"] for value in decon_manifest["inputs"]}
         and decon_manifest["metadata"].get("processing_role") == "decontamination_detection"
@@ -325,27 +343,7 @@ def _l2(snapshot: Snapshot, metadata: dict[str, Any], data: dict, proofs: dict) 
     evaluation = decon_manifest["operation"]["effective_parameters"].get("eval_manifest")
     frozen = snapshot.store.run_info(decon_manifest["pipeline_run_id"])["config"].get("frozen_policy_files", {})
     verify_frozen_eval(evaluation, snapshot.store.root / decon.relative_path, frozen)
-    source = _keyed(snapshot.store.read_rows(decon))
-    _same_records(
-        source,
-        _keyed(snapshot.store.read_rows(selected)),
-        (PROTECTED_COLUMNS - {"level"}) | ORIGIN_FIELDS | {"text", "data_types", "language"},
-    )
-    require(
-        all(
-            isinstance(row.get("trace_decon_result"), dict)
-            and isinstance(row["trace_decon_result"].get("contaminated"), bool)
-            for row in source.values()
-        ),
-        "Every deduplicated document needs a definite contamination decision",
-    )
-    expected = {key: row for key, row in source.items() if not row["trace_decon_result"]["contaminated"]}
-    _same_records(data, expected, (PROTECTED_COLUMNS - {"level"}) | ORIGIN_FIELDS | {"text", "data_types", "language"})
-    rejected, decisions = _keyed(rows_in(snapshot, "rejected")), _keyed(rows_in(snapshot, "decisions"))
-    require(
-        set(rejected) == set(source) - set(data) and set(decisions) == set(source),
-        "L2 must retain all contaminated records and a complete decision table",
-    )
+    return marked, selected, decon
 
 
 def _l3(snapshot: Snapshot, metadata: dict[str, Any], data: dict, proofs: dict) -> None:
@@ -489,22 +487,7 @@ def _l4(snapshot: Snapshot, metadata: dict[str, Any], data: dict, proofs: dict) 
     )
 
 
-def _normalization_order(snapshot: Snapshot, metadata: dict[str, Any], data: dict, proofs: dict) -> None:
-    parent, _ = _consumed(
-        proofs, metadata.get("normalization_parent_artifact_id"), "Normalization ordering must consume its real parent"
-    )
-    original = _keyed(snapshot.store.read_rows(parent))
-    _same_records(data, original, PROTECTED_COLUMNS | ORIGIN_FIELDS | {"id", "text", "data_types", "language"})
-    order = [(row["id"], row["trace_record_id"]) for row in data.values()]
-    require(
-        len(list((snapshot.work / "data").glob("*.parquet"))) == 1
-        and order == sorted(order)
-        and metadata.get("source_local_exact_status") in {"completed", "disabled_by_profile"},
-        "The bounded Marin normalized view must be one ID-sorted shard after the declared local exact policy",
-    )
-
-
-def _corpus_view(snapshot: Snapshot, metadata: dict[str, Any], data: dict, proofs: dict) -> None:
+def _corpus_view_parent(snapshot: Snapshot, metadata: dict[str, Any], proofs: dict) -> ArtifactRef:
     parent, manifest = _consumed(
         proofs, metadata.get("view_parent_artifact_id"), "A corpus view needs its exact parent"
     )
@@ -543,6 +526,11 @@ def _corpus_view(snapshot: Snapshot, metadata: dict[str, Any], data: dict, proof
         ),
         "A source view must preserve Arrow column types",
     )
+    return parent
+
+
+def _corpus_view(snapshot: Snapshot, metadata: dict[str, Any], data: dict, proofs: dict) -> None:
+    parent = _corpus_view_parent(snapshot, metadata, proofs)
     edges = rows_in(snapshot, "lineage")
     require(
         metadata.get("source_id") == metadata["view_source_id"]
@@ -590,6 +578,11 @@ def validate_publication(snapshot: Snapshot, metadata: dict[str, Any]) -> None:
     if metadata["level"] == "L0":
         _raw(snapshot, metadata)
         return
+    if metadata["level"] in {"L1", "L2"}:
+        from .l012_validation import validate_l012
+
+        validate_l012(snapshot, metadata, ancestors(snapshot))
+        return
     data = _keyed(rows_in(snapshot))
     if metadata.get("processing_role") == "corpus_view":
         refs = [
@@ -599,32 +592,9 @@ def validate_publication(snapshot: Snapshot, metadata: dict[str, Any]) -> None:
         _corpus_view(snapshot, metadata, data, {refs[0].artifact_id: (refs[0], snapshot.store.verify(refs[0]))})
         return
     proofs = ancestors(snapshot)
-    pending_map = metadata["level"] == "L1" and metadata.get("processing_role") == "record_map"
-    _origins(
-        snapshot,
-        list(data.values()),
-        proofs,
-        allow_blank=pending_map and metadata.get("selection_status") == "pending",
-    )
+    _origins(snapshot, list(data.values()), proofs)
     level = metadata["level"]
-    if level == "L1" and metadata.get("processing_role") == "record_map":
-        require(
-            metadata.get("selection_status") == "pending",
-            "A map is an unselected working snapshot; final selection must run before contribution",
-        )
-        parent, _ = _consumed(
-            proofs, metadata.get("map_parent_artifact_id"), "A record map must consume its actual parent"
-        )
-        _same_records(
-            data,
-            _keyed(snapshot.store.read_rows(parent)),
-            (PROTECTED_COLUMNS - {"trace_content_hash", "level"}) | ORIGIN_FIELDS,
-        )
-    elif level == "L1" and metadata.get("processing_role") == "normalization_order":
-        _normalization_order(snapshot, metadata, data, proofs)
-    elif level == "L2":
-        _l2(snapshot, metadata, data, proofs)
-    elif level == "L3" and metadata.get("representation", "text") == "text":
+    if level == "L3" and metadata.get("representation", "text") == "text":
         _l3(snapshot, metadata, data, proofs)
     elif level == "L4" and metadata.get("representation", "text") == "text":
         _l4(snapshot, metadata, data, proofs)

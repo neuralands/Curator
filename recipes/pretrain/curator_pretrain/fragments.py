@@ -10,8 +10,10 @@ from typing import TYPE_CHECKING, Any
 import pyarrow as pa
 import pyarrow.parquet as pq
 
+from .artifact_io import io_parameters
 from .artifacts import CHANNELS, _json_new, validate_tracing_columns
 from .contracts import ContractError, digest, file_sha256, new_id
+from .record_index import EvidenceIndex
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -26,6 +28,7 @@ class FragmentContext:
     attempt_id: str
     input_artifact_id: str
     channel: str = "data"
+    input_manifest_sha256: str | None = None
 
 
 def new_fragment_folder(context: FragmentContext) -> Path:
@@ -63,7 +66,12 @@ def write_fragment(context: FragmentContext, task_id: str, table: pa.Table) -> P
 
 
 def seal_fragment(
-    context: FragmentContext, task_id: str, payload: Path, *, framework_task_id: str | None = None
+    context: FragmentContext,
+    task_id: str,
+    payload: Path,
+    *,
+    framework_task_id: str | None = None,
+    adopted_from: dict[str, Any] | None = None,
 ) -> Path:
     if not task_id or context.channel not in CHANNELS or context.attempt_root.name != context.attempt_id:
         msg = "Invalid fragment identity or channel"
@@ -83,29 +91,19 @@ def seal_fragment(
         "sha256": file_sha256(payload),
         "rows": pq.ParquetFile(payload).metadata.num_rows,
     }
+    plan_path = context.attempt_root / "partition-plan.json"
+    if plan_path.exists():
+        plan = json.loads(plan_path.read_text())
+        if task_id not in plan["tasks"] or context.channel not in plan["required_channels"]:
+            msg = "Worker output is outside its predeclared task/channel plan"
+            raise ContractError(msg)
+        receipt["partition_plan_sha256"] = file_sha256(plan_path)
+        receipt["partition_contract_sha256"] = digest(plan["tasks"][task_id])
+    if adopted_from is not None:
+        receipt["adopted_from"] = adopted_from
     path = folder / "receipt.json"
     _json_new(path, receipt)
     return path
-
-
-def _fragment_record_ids(payload: Path) -> set[str]:
-    identities = pq.ParquetFile(payload).read(columns=["trace_record_id"])["trace_record_id"].to_pylist()
-    distinct = set(identities)
-    if any(not isinstance(identity, str) or not identity for identity in identities) or len(distinct) != len(
-        identities
-    ):
-        msg = "Business records must be nonempty and unique within each partition"
-        raise ContractError(msg)
-    return distinct
-
-
-def _parent_record_ids(snapshot: Snapshot, parent_id: str) -> set[str]:
-    parent_ref = next(ref for ref in snapshot.application.inputs if ref.artifact_id == parent_id)
-    identities: set[str] = set()
-    for path in sorted((snapshot.store.root / parent_ref.relative_path / "data").glob("*.parquet")):
-        for batch in pq.ParquetFile(path).iter_batches(columns=["trace_record_id"]):
-            identities.update(batch["trace_record_id"].to_pylist())
-    return identities
 
 
 def _validate_source_records(payload: Path, provenance: dict[str, Any], files: dict[int, dict[str, Any]]) -> None:
@@ -114,7 +112,7 @@ def _validate_source_records(payload: Path, provenance: dict[str, Any], files: d
         msg = "Source normalization requires a declared raw source snapshot"
         raise ContractError(msg)
     columns = ["trace_record_id", "trace_source_snapshot_id", "trace_source_id", "trace_source_locator"]
-    for batch in pq.ParquetFile(payload).iter_batches(columns=columns):
+    for batch in pq.ParquetFile(payload).iter_batches(columns=columns, batch_size=1024, use_threads=False):
         for row in batch.to_pylist():
             locator = json.loads(row["trace_source_locator"])
             item = files.get(locator.get("file_order"))
@@ -139,13 +137,7 @@ def _validate_source_records(payload: Path, provenance: dict[str, Any], files: d
                 raise ContractError(msg)
 
 
-def _cached_parent_records(snapshot: Snapshot, parent_id: str, cache: dict[str, set[str]]) -> set[str]:
-    if parent_id not in cache:
-        cache[parent_id] = _parent_record_ids(snapshot, parent_id)
-    return cache[parent_id]
-
-
-def adopt_fragments(  # noqa: C901,PLR0912,PLR0915
+def adopt_fragments(
     snapshot: Snapshot,
     receipt_paths: list[Path],
     expected_task_ids: set[str],
@@ -157,9 +149,20 @@ def adopt_fragments(  # noqa: C901,PLR0912,PLR0915
     if channel not in CHANNELS:
         msg = "Unknown fragment channel"
         raise ContractError(msg)
+    with EvidenceIndex(cache_kib=io_parameters(snapshot)["sqlite_cache_kib"]) as index:
+        _check_and_import(snapshot, receipt_paths, expected_task_ids, channel, source_normalization, index)
+
+
+def _check_and_import(  # noqa: C901,PLR0912,PLR0913,PLR0915
+    snapshot: Snapshot,
+    receipt_paths: list[Path],
+    expected_task_ids: set[str],
+    channel: str,
+    source_normalization: bool,
+    index: EvidenceIndex,
+) -> None:
     seen = set()
-    seen_records: set[str] = set()
-    parent_records: dict[str, set[str]] = {}
+    indexed_parents = set()
     source_metadata: dict[str, tuple[dict[str, Any], dict[int, dict[str, Any]]]] = {}
     receipts = []
     attempt_root = snapshot.work.parent.resolve()
@@ -170,6 +173,16 @@ def adopt_fragments(  # noqa: C901,PLR0912,PLR0915
             msg = "Receipt belongs to another attempt"
             raise ContractError(msg)
         receipt = json.loads(path.read_text())
+        plan_path = snapshot.work / "partition-plan.json"
+        if plan_path.exists():
+            plan = json.loads(plan_path.read_text())
+            if (
+                receipt.get("partition_plan_sha256") != file_sha256(plan_path)
+                or receipt["task_id"] not in plan["tasks"]
+                or receipt.get("partition_contract_sha256") != digest(plan["tasks"][receipt["task_id"]])
+            ):
+                msg = "Fragment does not match the plan fixed before worker execution"
+                raise ContractError(msg)
         if receipt["task_id"] in seen or receipt["task_id"] not in expected_task_ids:
             msg = "Duplicate or unexpected task receipt; choose one authoritative attempt per task"
             raise ContractError(msg)
@@ -188,25 +201,38 @@ def adopt_fragments(  # noqa: C901,PLR0912,PLR0915
         if pq.ParquetFile(payload).metadata.num_rows != receipt["rows"]:
             msg = "Fragment count mismatch"
             raise ContractError(msg)
-        distinct = _fragment_record_ids(payload)
-        if seen_records & distinct:
-            msg = "Business records must be unique across all output partitions"
-            raise ContractError(msg)
         parent_id = receipt["input_artifact_id"]
+        for batch in pq.ParquetFile(payload).iter_batches(
+            columns=["trace_record_id"], batch_size=io_parameters(snapshot)["parquet_batch_rows"], use_threads=False
+        ):
+            index.add("output", ((value, "", None) for value in batch["trace_record_id"].to_pylist()))
+            index.add("output:" + parent_id, ((value, "", None) for value in batch["trace_record_id"].to_pylist()))
         if source_normalization:
             if parent_id not in source_metadata:
                 parent = next(ref for ref in snapshot.application.inputs if ref.artifact_id == parent_id)
                 metadata = snapshot.store.verify(parent)["metadata"]
                 source_metadata[parent_id] = metadata, {item["file_order"]: item for item in metadata["files"]}
             _validate_source_records(payload, *source_metadata[parent_id])
-        elif not distinct <= _cached_parent_records(snapshot, parent_id, parent_records):
-            msg = "Automatic passthrough lineage requires existing records in the declared parent data"
-            raise ContractError(msg)
-        seen_records.update(distinct)
+        elif parent_id not in indexed_parents:
+            parent_ref = next(ref for ref in snapshot.application.inputs if ref.artifact_id == parent_id)
+            index.add(
+                "parent:" + parent_id,
+                (
+                    (row["trace_record_id"], "", None)
+                    for row in snapshot.store.iter_rows(parent_ref, columns=["trace_record_id"])
+                ),
+            )
+            indexed_parents.add(parent_id)
         seen.add(receipt["task_id"])
         receipts.append((receipt, payload))
     if seen != expected_task_ids:
         msg = "Expected partitions are missing; incomplete results cannot be committed"
+        raise ContractError(msg)
+    if any(
+        index.mismatch("output:" + parent_id, "parent:" + parent_id, compare_hash=False)
+        for parent_id in indexed_parents
+    ):
+        msg = "Automatic passthrough lineage requires existing records in the declared parent data"
         raise ContractError(msg)
     _json_new(snapshot.work / f"fragment_plan-{channel}.json", {"expected_task_ids": sorted(expected_task_ids)})
     _import_fragments(snapshot, receipts, channel, source_normalization=source_normalization)
@@ -223,12 +249,19 @@ def _import_fragments(
     for receipt, payload in sorted(receipts, key=lambda item: item[0]["task_id"]):
         snapshot.import_parquet(channel, payload, receipt["sha256"])
         _json_new(snapshot.work / "receipts" / f"{new_id('receipt')}.json", receipt)
-        for batch in pq.ParquetFile(payload).iter_batches(columns=["trace_record_id"]):
+        for batch in pq.ParquetFile(payload).iter_batches(
+            columns=["trace_record_id"], batch_size=io_parameters(snapshot)["parquet_batch_rows"], use_threads=False
+        ):
             snapshot.write_rows(
                 "lineage",
                 [
                     {
                         "input_artifact_id": receipt["input_artifact_id"],
+                        "input_manifest_sha256": next(
+                            ref.manifest_sha256
+                            for ref in snapshot.application.inputs
+                            if ref.artifact_id == receipt["input_artifact_id"]
+                        ),
                         "input_record_id": identity,
                         "output_artifact_id": snapshot.application.artifact_id,
                         "output_record_id": identity,
