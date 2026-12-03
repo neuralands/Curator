@@ -2,12 +2,14 @@
 
 **CPU 和 GPU 使用同一份联合锁、固定源码及发布批次。** 依赖入口是 [environment/pyproject.toml](environment/pyproject.toml)，完整结果在 [environment/uv.lock](environment/uv.lock)。`cpu` 与 `cuda13` 两个互斥运行组明确保存实际差异；不能靠覆盖包的上限，把两组拼成一个不兼容环境。
 
-当前已完成联合依赖解析、固定基础镜像和构建定义；**实际镜像构建、运行验收及可选镜像地址以下表的证据为准**。没有发布 digest 的条目不能当作已可选的团队环境。L3 模型、embedding、Data Mix 和训练环境不属于本轮已支持范围。
+两个目标均已通过 Linux CI 的干净构建、原生 wheel 构建与实际安装依赖检查；CPU 另通过原生 Reader/Pipeline/worker 验证。**构建、CPU 执行、真实 GPU 算子和发布是分别验收的边界。** 没有发布 digest 的候选不能当作已可选的团队环境。L3 模型、embedding、Data Mix 和训练环境不属于本轮已支持范围。
 
 | 目标 | 用途 | 发布状态 |
 | --- | --- | --- |
-| CPU / `cpu` | L0、CPU Reader/来源构造、规则处理、追踪、适用的去污内核与参考计算 | Linux CI 已完成干净构建与依赖检查；真实管线验收及发布另见实际记录 |
-| GPU / `cuda13` | 上述能力及 NeMo 原生源内 exact、跨源 exact/fuzzy、图连通分量 | 待构建、GPU 验收和登记 digest |
+| CPU / `cpu` | L0、CPU Reader/来源构造、规则处理、追踪、适用的去污内核与参考计算 | 已构建，213 个安装包依赖检查、原生 JSONL/Parquet 管线、Xenna worker/异常回传通过；真实来源和发布另验 |
+| GPU / `cuda13` | 上述能力及 NeMo 原生源内 exact、跨源 exact/fuzzy、图连通分量 | 已构建，283 个安装包依赖检查通过；真实 GPU 算子、驱动/ABI 与发布仍待验收 |
+
+已验证的构建源码为 `3ab067e6fb774d471ee57a23ab9a5589fd2260e9`，联合锁 SHA-256 为 `aaf09f306df8e1b5cef80e6b5475e18f103887ebbfb50bf94f90f04773cf9dd5`。[完整 CI](https://github.com/neuralands/Curator/actions/runs/47156279970)含 CPU/GPU 两份紧凑报告与独立镜像归档；该批次归档保留至2026-12-10，报告保留至2026-12-17。两种目标构建的 pinned Marin Python/native wheel 字节 SHA 完全一致。CI 产物是候选交付，不是已经发布的 registry 引用；正式发布后另登记 digest、真实 GPU 验收及适用范围。
 
 ## 哪些版本跟随 Marin，哪些确实不能同装
 
