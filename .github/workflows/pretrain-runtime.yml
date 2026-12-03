@@ -13,8 +13,8 @@ on:
       profile:
         description: Runtime group; cuda13 builds still need separate GPU execution acceptance
         type: choice
-        options: [cpu, cuda13]
-        default: cpu
+        options: [both, cpu, cuda13]
+        default: both
 
 permissions:
   contents: read
@@ -27,9 +27,13 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.profile != 'both' && format('["{0}"]', inputs.profile) || '["cpu","cuda13"]') }}
     env:
       SOURCE_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
-      RUNTIME_PROFILE: ${{ inputs.profile || 'cpu' }}
+      RUNTIME_PROFILE: ${{ matrix.profile }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -55,6 +59,67 @@ jobs:
           docker run --rm --entrypoint cat curator-runtime:candidate \
             /opt/curator-runtime/runtime-system-packages.txt > "$RUNNER_TEMP/runtime-system-packages.txt"
           docker image inspect curator-runtime:candidate > "$RUNNER_TEMP/image-inspect.json"
+      - name: Execute native CPU readers, stages and workers
+        if: matrix.profile == 'cpu'
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          set -o pipefail
+          docker run --rm -i --cpus 2 --memory 6g --shm-size 1g --entrypoint python \
+            curator-runtime:candidate - <<'PY' 2>&1 | tee "$RUNNER_TEMP/worker-report.log"
+          import json, os, tempfile
+          from pathlib import Path
+          from curator_pretrain.runtime import prepare_ray_state, ray_state_controls
+          prepare_ray_state(ray_state_controls({"backend": "xenna"}))
+          import pyarrow as pa
+          import pyarrow.parquet as pq
+          import ray
+          from nemo_curator.core.client import RayClient
+          from nemo_curator.pipeline import Pipeline
+          from nemo_curator.backends.xenna import XennaExecutor
+          from nemo_curator.stages.text.io.reader import JsonlReader, ParquetReader
+          from nemo_curator.stages.text.io.writer import ParquetWriter
+          from nemo_curator.stages.text.modifiers import Modify
+          from nemo_curator.stages.text.filters import Score, Filter
+          def nonempty(value): return bool(value)
+          @ray.remote
+          def child(): return os.getpid()
+          @ray.remote
+          def failure(): raise ValueError("runtime-worker-probe")
+          with tempfile.TemporaryDirectory() as scratch, RayClient(num_cpus=2, num_gpus=0, include_dashboard=True):
+              root = Path(scratch)
+              row = {"text": "  preserved body  ", "id": "runtime-probe"}
+              (root / "input.jsonl").write_text(json.dumps(row) + "\n")
+              pq.write_table(pa.Table.from_pylist([row]), root / "input.parquet")
+              results = []
+              for kind, reader in (("jsonl", JsonlReader), ("parquet", ParquetReader)):
+                  output = root / kind
+                  pipeline = Pipeline(name="runtime-" + kind, stages=[
+                      reader(file_paths=[str(root / ("input." + kind))]), Modify(str.strip),
+                      Score(nonempty, score_field="has_text"), Filter(nonempty, filter_field="has_text"),
+                      ParquetWriter(path=str(output)),
+                  ])
+                  pipeline.build()
+                  pipeline.stages = [stage.with_(num_workers=1) for stage in pipeline.stages]
+                  pipeline.run(executor=XennaExecutor(config={"execution_mode": "batch"}))
+                  rows = [row for path in output.glob("*.parquet") for row in pq.read_table(path).to_pylist()]
+                  assert rows == [{"text": "preserved body", "id": "runtime-probe", "has_text": True}], rows
+                  results.append({"reader": kind, "rows": rows})
+              assert ray.get(child.remote()) != os.getpid()
+              try:
+                  ray.get(failure.remote())
+              except ray.exceptions.RayTaskError as error:
+                  assert "runtime-worker-probe" in str(error)
+              else:
+                  raise AssertionError("Worker exception did not reach the driver")
+              print(json.dumps({"status": "passed", "native_pipeline": results, "worker_exception": "passed"}))
+          PY
+      - name: Export immutable candidate archive
+        shell: bash
+        run: |
+          set -o pipefail
+          docker save curator-runtime:candidate | gzip -1 > "$RUNNER_TEMP/image.tar.gz"
+          sha256sum "$RUNNER_TEMP/image.tar.gz" > "$RUNNER_TEMP/image.tar.gz.sha256"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
@@ -67,4 +132,8 @@ jobs:
             ${{ runner.temp }}/build-manifest.json
             ${{ runner.temp }}/runtime-system-packages.txt
             ${{ runner.temp }}/image-inspect.json
+            ${{ runner.temp }}/worker-report.log
+            ${{ runner.temp }}/image.tar.gz
+            ${{ runner.temp }}/image.tar.gz.sha256
           retention-days: 14
+          compression-level: 0
