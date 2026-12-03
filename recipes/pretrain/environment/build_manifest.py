@@ -12,9 +12,9 @@ from pathlib import Path
 
 import dupekit
 
-from curator_pretrain.contracts import file_sha256
-from curator_pretrain.dedup import _check_native
-from curator_pretrain.environment import wheel_identity
+from curator_pretrain.core.contracts import file_sha256
+from curator_pretrain.infra.environment import wheel_identity
+from curator_pretrain.stages.s02_curation.dedup import _check_native
 
 
 def main() -> None:

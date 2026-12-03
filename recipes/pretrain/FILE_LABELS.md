@@ -19,7 +19,7 @@ L0 引用模式没有原件副本时，`raw/...` 是 artifact 内的逻辑文件
 
 ## 独立文件中有哪些绑定信息
 
-每份标签 Parquet 的 schema metadata 键 `curator_pretrain.file_labels` 保存 JSON 上下文，可用 `pyarrow.parquet.read_schema(path).metadata` 查看，不依赖总表才能读到绑定：
+每份标签 Parquet 的 schema metadata 键 `curator_pretrain.core.file_labels` 保存 JSON 上下文，可用 `pyarrow.parquet.read_schema(path).metadata` 查看，不依赖总表才能读到绑定：
 
 | 字段 | 定义 |
 | --- | --- |

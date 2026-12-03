@@ -11,6 +11,8 @@
 
 已验证的构建源码为 `3ab067e6fb774d471ee57a23ab9a5589fd2260e9`，联合锁 SHA-256 为 `aaf09f306df8e1b5cef80e6b5475e18f103887ebbfb50bf94f90f04773cf9dd5`。[完整 CI](https://github.com/neuralands/Curator/actions/runs/47156279970)含 CPU/GPU 两份紧凑报告与独立镜像归档；该批次归档保留至2026-12-10，报告保留至2026-12-17。两种目标构建的 pinned Marin Python/native wheel 字节 SHA 完全一致。CI 产物是候选交付，不是已经发布的 registry 引用；正式发布后另登记 digest、真实 GPU 验收及适用范围。
 
+当前 **0.15 候选**增加 Marin 分区键所需 `msgspec=0.20.0` 并更新 recipe；联合锁共286项解析条目，SHA-256 为 `4906d71cbd51b07d9a069231535802f6a270a1629a8b3caf4d72daaf119e1084`。解析条目数不是每个运行组实际安装数。下述历史构建只覆盖其记录的源码；新版迁移/partitioned 主线必须重新通过 CI，真实 GPU 与 registry 发布另验，不能继承旧版通过状态。
+
 ## 哪些版本跟随 Marin，哪些确实不能同装
 
 算法固定 Marin `e19b29901a8da95c5898d38973448ecf61509fa2`；保留其 NumPy 2.3.5、PyArrow 23.0.1、datasets 5.0.1、fsspec 2026.6.0、GPU Numba 0.63.1、CPU Torch 2.13.0、setuptools 84.1.0、transformers 5.12.1 等实际数据栈版本。NeMo、recipe 和原生内核一起解析。锁不继承通用推理镜像的约束 override；不安装整个 Marin 的训练/eval workspace，也不把它们的可选依赖当作 L0–L2 的必需条件。

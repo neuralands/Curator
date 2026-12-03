@@ -6,44 +6,38 @@
 
 `--footer-workers` 是并发文件元数据读取线程数，整数 1–32，默认 4。共享盘先从少量并发开始，按元数据延迟调整。待处理 future 最多为 `2 × footer_workers`，不会一次提交所有文件。`--file-details` 是每来源按路径排序保留的文件明细数，范围 0–1000，默认 32；明细省略不影响完整物理字节数或已知 Parquet 指标的汇总。原配置的文件清单仍驻留内存，规划器不替代外部输入 manifest。
 
-**当前主线仍是有总量保护的集成路线。** 默认 `max_records=5000`、硬上限 100000、`max_input_bytes=67108864`；Marin 需要多个 normalized 分区时仍停止。不是把这些上限调大，就已经获得分布式去重、全局排序和验收 join。不要对大语料逐文件运行独立 dedup 后拼接成 L2。
+**默认仍是有总量保护的 `bounded` 路线；`partitioned` 是已接线、待真实 GPU/规模验收的工程路线。** 在 `stage_parameters.normalize` 选择 [01-normalize-partitioned.json](configs/stages/01-normalize-partitioned.json)，一起选择 frame、原 row-group 任务、磁盘索引、固定逻辑分区和文件关联。该文件取消项目总量配额，Reader 的单文件容量与全部完整性门槛仍保留。参数定义和失败行为见[阶段①参数](parameters/01-normalize.md)。不能只增大 bounded 上限，就称为可扩展；也不能逐文件独立 dedup 后拼成 L2。
 
 ## 三种粒度分别控制什么
 
 | 粒度 | 定义、用途与当前实现 |
 | --- | --- |
 | Marin 逻辑分区 | 同一来源的 normalize 输出布局。固定版本按原始文件总体积计算 `max(1, total_bytes // target_partition_bytes)`，其中默认 `target_partition_bytes=268435456` 字节；按内容 ID 分组、排序并执行来源内 exact。它影响后续 DF 的 shard/row 前缀采样，不能为了多占 CPU 改变。 |
-| 执行任务 | 当前用 NeMo `FilePartitioningStage(files_per_partition=1)` 为每个完整文件建立任务，按实际文件大小 `task_weight` 从大到小提交，大小相同按路径稳定排序。发布仍按预声明 partition ID 验收和排序，原 locator/DF 布局不由完成先后决定。压缩文件大小只是工作量近似；Xenna/Ray Data 不会因此自动采用 RAFT 的加权批分配。文件少于可用 worker 时，多申请 CPU 不会自动拆任务。 |
-| 读批与 row group | Parquet row group 是文件内编码单元；读批是迭代器每次交付的行数。NeMo `ParquetReaderStage.iter_file_batches` 支持按原始 row-group 索引逐批读。它减少瞬时副本，**不会**生成独立调度任务、改变原始 locator 或移除整来源的总量上限。 |
+| 执行任务 | bounded 按完整文件；partitioned 将原始 Parquet row group 交给 NeMo 子任务，保留原 file/group/row locator。压缩或容器输入仍按完整原件顺序消费，不为每批反复解压。按工作量从大到小提交，输出按预声明顺序采纳；任务完成先后不决定 DF 布局。 |
+| 读批与 frame | 原生 `ParquetReaderStage.iter_file_batches` 控制行批，frame 另查解码字节预算。worker 内部串联既有 Modify/Score/Filter 等组件；一个任务所有 frame 成功并写齐必需 channel 后才有完整 receipt。frame 不单独进入 NeMo 调度器。 |
+
 
 L0 是不可变原件。若确需重写文件布局，创建派生版本并保存原文件、row group、row index 的映射，不覆盖已有 L0。已有 L1 的 normalized shard/row 顺序也不能任意重排；Marin 的 common-feature DF 使用冻结布局下的每来源前缀，而不是随机抽样或按内容哈希选样。
 
 Parquet footer 的 `total_uncompressed_size` 是列编码未压缩字节数，不是 Python 对象、Arrow buffers 或 worker 的真实 RSS。高压缩率、长正文、嵌套列、超大单行和单个超大 row group 都要单独检查。每批 1024 行不能保证每批小于某个字节数。
 
-## 已接入的优化
+## 当前接线、NeMo 复用与 Marin 差异
 
-- normalize 的 Parquet 分支通过原生 NeMo Reader 的 Arrow 批接口消费文件，复用同一个已打开的 footer；不再先创建整文件 Pandas、整文件 Arrow 和整文件 Python list。未压缩 JSONL/NDJSON 分支逐物理行读取，保留原文件字节偏移。L0–L2 发布、fragment 采纳与来源合流使用临时磁盘身份索引，逐批验证完整记录集合、基础标签、决定和 lineage；locator 按原文件与 Reader 政策重放一次，不在 driver 保留全部记录 ID/偏移。该索引是单 coordinator 的可丢弃 scratch，不是共享 WAL 或 lease 数据库。最终规范化排序和 GPU 去重适配仍有总量边界。
-- 一次 select 只读取输入一次，复用原生 `Filter`、`Modify`、`ParquetWriter` 产生保留、排除及决定记录。三个 channel 继续分别验收；任一缺失、重复或数量不守恒都拒绝发布。
-- 原生 `Score` 在正文变换后计算 XXH3，再用 `Modify` 复制到身份字段；源 Adapter 仍会建立初始内容 ID，这不是整条路线只计算一次 hash。后续若去掉重复计算，须保持中间追踪/错误契约，不能换成其他哈希。
-- 属性 join 在 worker 初始化时推断每列 Arrow 类型，在处理每批时只检查和提取本批 ID。避免每批重新扫描全量属性、重建全量 key set。
-- MinHash 输入的字符前缀与 LSH 的 band 十进制键改用 Arrow 原生内核，减少逐文档 Python 字符串和 uint64 列表副本。前缀仍在 CleanText 之前，band 编号、完整 uint64 十进制值和原 cuDF index 保持不变；没有替换 dupekit 哈希、签名、候选与 containment 算法。
-- 去污 common-feature 统计消费按原 shard/row 顺序的迭代器，不再把所有正文按来源另存一份。局部/全局 DF、空文档的采样位置、阈值、证据输出顺序保持一致。计数器、采样证据和 Bloom 仍有内存成本。
-- 流式追踪读取在开始和结束重新校验产物。完整性校验、排除记录、失败 attempt 及父子关系均保留；不靠关闭这些检查换吞吐。
-- 采纳 worker receipt 时，同一父产物的 manifest/原文件定位表在本次采纳前后校验，避免每个 fragment 再完整读取同一份 L0。校验清单逐行流式消费；压缩/容器 locator 按原文件与 Reader 政策分组重放，不逐条重复解压。
-- WARC 复用原生 iterator 的流式记录读取；plain text 不初始化 HTML 依赖。压缩输入实行累计解码预算、单记录预算和容器成员预算，超预算整次失败，不截断或发布部分 L1。Parquet 同时检查 footer 编码体积、逐行追踪 payload 体积和累计展开体积；字典编码的重复长正文也受累计预算约束。行批仍不是 RSS 上限，详见[阶段①参数](parameters/01-normalize.md)。
-- 重试前对照预声明 task 集与分片计划，只采纳全部必需 channel 均有合法 receipt 的分片；缺失或损坏的任务重算。原 receipt 保留，新采纳证明记录 `adopted_from`。`status` 显示 planned/adopted/pending，不从已成功分片倒推期望总数。
-- 完整 SHA 复核继续执行；运行结果和结束事件输出 `verification_io` 的成功校验调用数、SHA payload 字节数与耗时。它是校验层读量，不包含内核解码/OS 缓存或设备实际读盘量，不能拿它当端到端吞吐。
+| 环节 | 原生复用与项目补充 | 当前边界 |
+| --- | --- | --- |
+| 来源接入/正文构造 | NeMo Reader、Modify 多输入、Score、Filter、Writer；具名来源函数和 profile 定义 Marin 分支。原字段定位先于转换，正文构造先于非空/内容 ID/源内 exact。 | 不支持的来源继续列在[来源对照](MARIN_SOURCE_INVENTORY.md)；仅支持一个开关不等于完整来源政策通过。 |
+| 分区与排序 | NeMo 文件任务、原生 Arrow reader/writer；缺少的稳定 iterator 由外部 run/多轮 merge 薄层提供。P 和 router 逐字对照固定 Marin 的 `shard_keys`。 | 当前每来源一个排序 worker，支持多 P 但未实现分布式 shuffle sort；不能把有界内存实现当作 TB 吞吐结论。原生内存中排序与新外部排序是两条明确路线。 |
+| Exact | 原生 `ExactDeduplicationWorkflow` 的预计算 XXH3/排名接口。partitioned 仅传键和排名；occurrence → 来源/正文分片的映射留在 attempt 的磁盘索引。 | 两次 Exact 范围不同；全局优先级是来源、normalized shard/row。源内 trace tie 是项目确定性补充，上游同 ID tie 未承诺全环境一致。 |
+| Fuzzy | 复用原生 NeMo MinHash/LSH 生命周期、shuffle 与 connected components，实际特征内核为 pinned dupekit；按完整簇调用 Marin containment。 | 超出已支持簇上限仍失败，不当 singleton；原生 shuffle/显存配置仍由 NeMo 管理，GPU/大簇需实测。 |
+| 属性关联 | 属性按每个输入正文文件写 Parquet，manifest 绑定正文路径、SHA 和行数；worker 仅打开本片属性，按 trace ID/行位逐批关联。空正文片也需完成证据。 | **Marin 为稀疏 `{id, dup_doc=true}`；本版为 dense occurrence 属性过渡**，多保存负例和原因。它与标签文件分开。尚未宣称实现 upstream 稀疏物理格式。 |
+| DF/去污 | 固定清洗前 normalized shard/row 前缀，空文档占位置。partitioned 使用磁盘计数器、逐源 drop 文件；只读 Bloom 复用。eval 特征由 NeMo reader/writer 流式写出。 | Bloom、单文档特征和当前来源 drop set 仍驻留内存；需要真实长文档/多源和正式 Eval 证据。不能用已清洗/去重正文重抽 DF。 |
+| 追踪/恢复 | 同一提交器、磁盘身份索引、完整 channel、SHA、逐文件标签及 lineage。先固定全部任务，再分窗口提交；缺 channel、重复/错 task、篡改顺序均拒绝。lineage 逐批写成 channel 级 Parquet，避免每个小批都创建文件。 | 文件清单/任务计划仍在 coordinator；不能声称无限文件数。完整 SHA 前后复查保留，会产生可测量的重复 I/O。 |
 
-新增工程参数：
+NeMo 已有读取、执行、过滤、写出和去重分组框架，没有另造一套。项目只补固定语义差异、外部有序 iterator、有限 frame 桥接及产物契约。frame 容器转发内层 CPU `setup_on_node/setup/teardown`，CPU 请求取顺序组件最大值；GPU 组件必须独立预约原生 Stage。worker 数/runtime_env 等部署设置应配置在外层 Stage，不能假设内层设置自动合并。
 
-| 参数 | 定义、单位、默认值与影响 |
-| --- | --- |
-| `execution.parquet_batch_rows` | normalize 原始 Parquet 请求的最大批行数；正整数，默认 **1024 行**。实际批上限还取 `max(1, floor(reader.max_decoded_bytes / reader.max_record_bytes))`，默认最多 **32 行**；预算校验仍逐行执行。增大只在预算允许时减少交接，不能作为 RSS 承诺。 |
-| `execution.arrow_use_threads` | 正式主线文件 Reader 是否启用 Arrow 文件解码线程；布尔值，默认 **false**。外层已经并行处理文件时，关闭可避免每个 worker 再展开多核解码；单 worker 的吞吐是否改善须实测。不是全局线程池大小，也不控制 GPU/Rust 内核。 |
-| `--file-details` | `scale-plan` 每来源保留的文件明细条数；0–1000，默认 **32**。按路径取前缀，超出时标记截断；全量统计与最大文件/row group 不因明细上限而截断。 |
-| `--footer-workers` | `scale-plan` 的并发 footer 读取数；1–32，默认 **4**。仅影响只读规划，不改变正式 recipe。 |
+[阶段①文件](configs/stages/01-normalize-partitioned.json)保存 data_mode、frame/sort 字节、merge fan-in、scratch 预算与任务窗口；逐项定义、范围、默认及影响见[参数页](parameters/01-normalize.md)。这不修改 Marin 256MiB 逻辑分区、128 空白、MinHash/containment 或 DF 阈值。Reader 累计预算仍按原件验收；Parquet row-group 任务不能绕过完整原件 locator 重放与发布校验。
 
-这几个参数不改变 Marin 的算法默认值；进入运行配置或规划报告。改变配置建立新 run，恢复既有 run 时必须使用原配置和代码。
+`scale-plan` 报告所选 data_mode、原件体积、原 row-group 数、逻辑 P 和工程设置；它不启动作业或授予规模资格。`verification_io` 记录 SHA payload 读取量/耗时，不是设备实际吞吐。任务 scratch 不等于全运行磁盘配额，原生 GPU shuffle 临时文件仍须单独预算。不要关闭 SHA、排除表或逐文件标签换取速度。
 
 ## Normalize 的兼容性修正
 
@@ -75,7 +69,7 @@ Arrow 前缀与 band 键只减少 CPU 中间对象；dupekit、主机到 GPU 传
 
 ## 依赖兼容性
 
-对齐 Marin 的方法和超参数，不等于复制其整套 Python 环境。例如 Marin 的 eval 环境固定 Pandas 2.2.2，而 NeMo 使用的 Ray Data 2.57 及以上要求 Pandas ≥ 2.2.3；强行合并会导致依赖解析冲突。执行环境以当前 NeMo 的依赖约束和锁文件解析，外部 eval 提取器使用单独环境并记录版本。不要通过忽略依赖检查混装；CPU 测试也不能替代 cuDF、dupekit 和 GPU 生命周期验证。
+对齐 Marin 的方法和超参数，不等于复制其整套 Python 环境。例如 Marin 的 eval 环境固定 Pandas 2.2.2，而 NeMo 使用的 Ray Data 2.57 及以上要求 Pandas ≥ 2.2.3；强行合并会导致依赖解析冲突。L0–L2 按 [联合环境](ENVIRONMENT.md)在兼容范围优先选择 pinned Marin 版本；训练/eval harness 不强装入数据运行组。不要通过忽略依赖检查混装；CPU 测试也不能替代 cuDF、dupekit 和 GPU 生命周期验证。
 
 根依赖显式声明原生文本工具所需的 `regex` 和 Pipeline 所需的 `tqdm`。预检不仅判断包可发现，还导入实际选用的执行后端；缺依赖在处理之前报错，不等 worker 运行后才发现。
 
@@ -83,18 +77,11 @@ Xenna 监控依赖 Ray State API，需要 `ray[default]` 及可用的 dashboard 
 
 Ray 的 session/socket 路径还受 Linux Unix socket 路径长度上限约束；很长的个人产物路径可能使 dashboard 启动失败。`RAY_TMPDIR` 是 Ray 默认临时目录的父路径，显式 `temp_dir` 是本次 head 的临时根；二者应使用本任务独占的短路径。必要时把仅运行期间使用的 socket 放在节点本地短目录，运行日志与检查证据归档回个人 shared，退出时只清理本任务的服务与临时目录。正文、快照、模型与恢复状态仍按持久化目录规则保存。
 
-## 完成大规模 L0 → L2 前仍需接通
+## 生产规模验收仍需什么
 
-| 环节 | 所需工作与保持的验收边界 |
-| --- | --- |
-| normalize 多逻辑分区 | 用 NeMo/Ray 的 shuffle、外部排序组合固定 Marin 的内容 ID 分组、排序及代表策略；与 pinned Marin 输出、分区布局和后续 DF 样本对照。不能逐文件独立 exact。 |
-| 全局 exact / fuzzy | 把文档及排名映射保持在分片表中，复用 NeMo 的 exact、MinHash/LSH、shuffle、CC 和移除能力；Marin 的哈希内核与 containment 核验不换。当前 driver 仍持有完整有界文档/属性列表。 |
-| 极大重复簇 | 按 Marin 上限和候选规则处理，保存 fallback、截断与未决记录；不因 worker 变多就改候选上限、代表顺序或把超限簇当 singleton。 |
-| 全局验收与 join | L0–L2 的原始 cohort、保留/排除、基础标签、locator 与 lineage 已逐批配合磁盘索引执行精确唯一键/反连接验收；仍需真实大规模测量。L3 属性合成和 GPU workflow 的 driver 中间表未因此变成分布式 join，不能用抽样校验或局部去重代替。 |
-| 公共 eval 索引 | 冻结相同 eval、提取版本、DF 策略和 Bloom；按阶段/worker 复用只读索引。并行索引构建要保留逐输入完成证据、self-match 和全局 feature 合并。 |
-| 文件与索引 I/O | 已整合批量列校验、来源更新规划、按来源分片和磁盘身份索引；source view 继承真实父记录与验收，交接清单不授予层级。工程参数在阶段② `artifact_io`。正文拆分为一次全量读批，前后仍保留父产物完整性检查；发布层仍有有界 cohort，尚未达到 TB 级分布式验收。 |
+新 partitioned 路线已接线，验收不能只看能 import 或配置可加载。需在同一最终源码上完成：实际 Linux NeMo 来源构造/读写/错误通道；真实 GPU Exact/MinHash/LSH/CC/containment/选择；多 P、空片与恢复；与固定 Marin 的保留/删除集合、代表、正文和 DF 样本对照；代表性真实来源及共享盘规模/故障测试。
 
-完成上述接线并做 Linux/Ray/实际数据验证以前，不能把当前 smoke/reference 结果写成“TB 级 L0 → L2 已验证”。
+记录各阶段 wall time、输入/输出/校验 I/O、shuffle 和 spill 字节、峰值 RSS/显存、临时磁盘、共享盘元数据延迟、task/writer 数和失败重算量。当前单来源排序/磁盘索引、dense 属性、完整 SHA 与原生 GPU 参数可能成为下一步瓶颈。未取得对应证据前，不写“TB 级 L0 → L2 已验证”；缺正式 Pool/Eval 继续停在 L1。
 
 ## 性能验收与 Marin 复核
 

@@ -4,7 +4,7 @@
 
 ## 贡献者从哪里配置
 
-建议值集中在 [sublabel-profiles.json](configs/sublabel-profiles.json)。运行配置的 `sublabel_profiles` 可指定一份复制到仓库外的政策文件；省略/null 使用仓库默认文件。`sources[].sublabel_profile` 可选择具名 profile，例如 `"sublabel_profile": "code_metadata_and_rules"`。无需修改算法或按文件名增加数据集分支。
+建议值集中在 [sublabel-profiles.json](configs/labels/sublabel-profiles.json)。运行配置的 `sublabel_profiles` 可指定一份复制到仓库外的政策文件；省略/null 使用仓库默认文件。`sources[].sublabel_profile` 可选择具名 profile，例如 `"sublabel_profile": "code_metadata_and_rules"`。无需修改算法或按文件名增加数据集分支。
 
 选择顺序：显式 source profile → `recipe_bindings` 绑定 → 含 `data_types=code` 的来源使用 `code_profile` → 其余使用 `default_profile`。这些选择仅影响子标签，不能借此获得 fuzzy 保留例外或训练准入。
 

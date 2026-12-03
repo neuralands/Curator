@@ -28,7 +28,7 @@ Zephyr/storage orchestration imports are omitted; lint-only exception locals
 and formatting follow this repository. The Apache-2.0 author header
 is retained. NeMo supplies the Stage, Score, Filter and Parquet execution path.
 
-`configs/marin-profiles.json` records the reference normalize, MinHash,
+`configs/sources/marin-profiles.json` records the reference normalize, MinHash,
 containment and decontamination semantics. The 16 source bindings come from
 `experiments/datakit/reference_pipeline.py`; they only change fuzzy-removal
 policy. `configs/decontamination-union-catalog.json` is the user's unmaterialized

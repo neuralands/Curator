@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -35,6 +36,54 @@ class ParquetWriter(BaseWriter):
     write_kwargs: dict[str, Any] = field(default_factory=dict)
     file_extension: str = "parquet"
     name: str = "parquet_writer"
+
+    def write_batches(
+        self,
+        batches: Iterable[pa.Table | pa.RecordBatch],
+        file_path: str,
+        *,
+        schema: pa.Schema,
+        row_group_size: int = 65536,
+        target_buffer_bytes: int = 67108864,
+    ) -> int:
+        """Consume bounded Arrow batches into one file, including empty streams.
+
+        The caller owns publication/atomic rename, as for ``write_data``. No
+        iterator is returned to a backend and no complete input is collected.
+        Schema changes are errors; callers must freeze a common schema before
+        opening a stream. ``row_group_size`` bounds rows, not decoded bytes.
+        """
+        if any(type(value) is not int or value < 1 for value in (row_group_size, target_buffer_bytes)):
+            msg = "row_group_size and target_buffer_bytes must be positive integers"
+            raise ValueError(msg)
+        options = self.write_kwargs.copy()
+        engine = options.pop("engine", None)
+        index = options.pop("index", None)
+        options.pop("storage_options", None)
+        if engine not in {None, "pyarrow"} or index is True or _PANDAS_ONLY_WRITE_OPTIONS.intersection(options):
+            msg = "Streaming writes require Arrow-compatible options and an explicit physical schema"
+            raise ValueError(msg)
+        if self.fields is not None:
+            schema = pa.schema([schema.field(name) for name in self.fields], metadata=schema.metadata)
+        _, fs_path = split_protocol(file_path)
+        count = 0
+        with pq.ParquetWriter(fs_path, schema, filesystem=self.fs, **options) as writer:
+            buffered, size = [], 0
+            for value in batches:
+                table = pa.Table.from_batches([value]) if isinstance(value, pa.RecordBatch) else value
+                if self.fields is not None:
+                    table = table.select(self.fields)
+                if not table.schema.equals(schema, check_metadata=False):
+                    table = table.cast(schema)
+                if buffered and size + table.nbytes > target_buffer_bytes:
+                    writer.write_table(pa.concat_tables(buffered), row_group_size=row_group_size)
+                    buffered, size = [], 0
+                buffered.append(table)
+                size += table.nbytes
+                count += table.num_rows
+            if buffered:
+                writer.write_table(pa.concat_tables(buffered), row_group_size=row_group_size)
+        return count
 
     def write_data(self, task: DocumentBatch, file_path: str) -> None:
         """Write Arrow batches directly and retain pandas compatibility."""

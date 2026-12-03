@@ -27,7 +27,7 @@
 
 **[查看主流程图、运行范围与完整贡献指南 →](recipes/pretrain/README.md)**
 
-**[每一步的参数定义与默认值 →](recipes/pretrain/PARAMETERS.md)** · [版本化 Marin profile →](recipes/pretrain/configs/marin-profiles.json) · [Eval 联合目录（待物化）→](recipes/pretrain/configs/decontamination-union-catalog.json)
+**[每一步的参数定义与默认值 →](recipes/pretrain/PARAMETERS.md)** · [版本化 Marin profile →](recipes/pretrain/configs/sources/marin-profiles.json) · [Eval 联合目录（待物化）→](recipes/pretrain/configs/decontamination-union-catalog.json)
 
 **[自动复用、依赖状态与下载 L0 零复制接入 →](recipes/pretrain/AUTOMATION.md)** · [默认模型与 Qwen tokenizer →](recipes/pretrain/parameters/03-quality-domains.md)
 

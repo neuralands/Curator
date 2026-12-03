@@ -1,0 +1,519 @@
+# SPDX-License-Identifier: Apache-2.0
+"""File-referenced native dedup; disk occurrence maps never become driver lists."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+import pyarrow as pa
+import pyarrow.parquet as pq
+
+from curator_pretrain.core.contracts import ContractError, canonical_json, file_sha256
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterable, Iterator
+
+    from curator_pretrain.core.artifacts import ArtifactStore, Snapshot
+    from curator_pretrain.core.contracts import ArtifactRef
+    from curator_pretrain.stages.s02_curation.dedup import MinHashParams
+
+EXACT_SCHEMA = pa.schema(
+    [
+        ("trace_record_id", pa.string()),
+        ("exact_duplicate", pa.bool_()),
+        ("exact_group", pa.string()),
+        ("exact_representative_record_id", pa.string()),
+        ("trace_clean_keep", pa.bool_()),
+        ("trace_selection_reason", pa.string()),
+    ]
+)
+
+
+class DetectionIndex:
+    """A single producer's disposable scratch index; workers consume Parquet.
+
+    There is no shared WAL or live database on worker nodes. The stable numeric
+    ID is assigned by the frozen priority ordering, not insertion/completion
+    order. Text is absent from exact inputs and exact shuffle payloads.
+    """
+
+    def __init__(self, folder: Path, *, cache_kib: int, quota_bytes: int):
+        folder.mkdir(parents=True, exist_ok=False)
+        self.folder, self.quota_bytes = folder, quota_bytes
+        self.path = folder / "occurrences.sqlite"
+        self.db = sqlite3.connect(self.path)
+        for statement in (
+            "PRAGMA journal_mode=OFF",
+            "PRAGMA synchronous=OFF",
+            "PRAGMA temp_store=FILE",
+            "PRAGMA mmap_size=0",
+        ):
+            self.db.execute(statement)
+        self.db.execute(f"PRAGMA cache_size=-{int(cache_kib)}")
+        self.db.execute(
+            "CREATE TABLE raw (identity TEXT PRIMARY KEY, hash TEXT, source TEXT, part INTEGER, position TEXT, file INTEGER, row INTEGER, body TEXT, verify_chars INTEGER) WITHOUT ROWID"
+        )
+        self.db.execute("CREATE TABLE attributes (identity TEXT PRIMARY KEY, payload TEXT) WITHOUT ROWID")
+
+    def quota(self) -> None:
+        self.db.commit()
+        if self.path.stat().st_size > self.quota_bytes:
+            msg = "Detection scratch quota exhausted; no detection result is published"
+            raise ContractError(msg)
+
+    def prepare(
+        self, store: ArtifactStore, parent: ArtifactRef, *, normalized: bool, text_cap: int | None = None
+    ) -> None:
+        columns = {"trace_record_id", "trace_content_hash", "trace_source_id", "trace_source_locator"}
+        self.paths = sorted((store.root / parent.relative_path / "data").glob("*.parquet"))
+        for file, path in enumerate(self.paths):
+            with pq.ParquetFile(path) as parquet:
+                selected = columns | ({"text", "trace_keep_fuzzy_duplicates"} if text_cap else set())
+                selected |= {name for name in parquet.schema_arrow.names if name.startswith("trace_normalize_")}
+                ordinal = 0
+                for batch in parquet.iter_batches(
+                    columns=sorted(selected & set(parquet.schema_arrow.names)),
+                    batch_size=store.read_batch_rows,
+                    use_threads=False,
+                ):
+                    values = []
+                    for row in batch.to_pylist():
+                        locator = json.loads(row["trace_source_locator"])
+                        part = row.get("trace_normalize_partition", 0) if normalized else locator["file_order"]
+                        if normalized:
+                            position = (
+                                f"{row['trace_normalize_row_index']:020d}"
+                                if "trace_normalize_row_index" in row
+                                else row["trace_content_hash"]
+                            )
+                        else:
+                            position = f"{locator.get('row_group', 0):020d}:{locator['row_index']:020d}"
+                        payload = None
+                        if text_cap:
+                            payload = canonical_json(
+                                {
+                                    **row,
+                                    "text": row["text"][:text_cap],
+                                    "original_text_chars": len(row["text"]),
+                                }
+                            ).decode()
+                        values.append(
+                            (
+                                row["trace_record_id"],
+                                row["trace_content_hash"],
+                                row["trace_source_id"],
+                                part,
+                                position,
+                                file,
+                                ordinal,
+                                payload,
+                                min(len(row["text"]), text_cap) if text_cap else 0,
+                            )
+                        )
+                        ordinal += 1
+                    try:
+                        self.db.executemany("INSERT INTO raw VALUES (?,?,?,?,?,?,?,?,?)", values)
+                    except sqlite3.IntegrityError as exc:
+                        msg = "Duplicate occurrence identity in frozen dedup input"
+                        raise ContractError(msg) from exc
+                    self.quota()
+        self.db.execute(
+            "CREATE TABLE documents AS SELECT row_number() OVER (ORDER BY source,part,position,identity)-1 AS numeric_id,* FROM raw"
+        )
+        self.db.execute("CREATE UNIQUE INDEX document_numeric_id ON documents(numeric_id)")
+        self.db.execute("CREATE UNIQUE INDEX document_identity ON documents(identity)")
+        self.db.execute("CREATE INDEX document_hash ON documents(hash,numeric_id)")
+        self.db.execute("DROP TABLE raw")
+        self.count = self.db.execute("SELECT COUNT(*) FROM documents").fetchone()[0]
+        self.quota()
+
+    def input_tasks(self, *, text_chars: int | None, target_bytes: int, shard_rows: int) -> list:
+        from nemo_curator.stages.deduplication.id_generator import CURATOR_DEDUP_ID_STR
+        from nemo_curator.stages.text.io.writer.parquet import ParquetWriter
+        from nemo_curator.tasks import DocumentBatch, FileGroupTask
+
+        destination = self.folder / ("text-input" if text_chars else "id-input")
+        writer = ParquetWriter(path=str(destination), write_kwargs={"compression": "zstd"})
+        tasks, rows, size = [], [], 0
+
+        def flush() -> None:
+            nonlocal rows, size
+            if not rows:
+                return
+            path = destination / f"part-{len(tasks):09d}.parquet"
+            writer.write_data(
+                DocumentBatch(dataset_name="ranked_occurrences", data=pa.Table.from_pylist(rows)), str(path)
+            )
+            tasks.append(FileGroupTask(dataset_name="ranked_occurrences", data=[str(path)]))
+            rows, size = [], 0
+
+        for number, content, body in self.db.execute("SELECT numeric_id,hash,body FROM documents ORDER BY numeric_id"):
+            row = {CURATOR_DEDUP_ID_STR: number, "trace_content_hash": content}
+            if text_chars:
+                row["text"] = json.loads(body)["text"][:text_chars]
+            measured = len(canonical_json(row))
+            if rows and (size + measured > target_bytes or len(rows) >= shard_rows):
+                flush()
+            rows.append(row)
+            size += measured
+        flush()
+        return tasks
+
+    def add_attributes(self, rows: Iterable[dict]) -> None:
+        self.db.executemany(
+            "INSERT INTO attributes VALUES (?,?)",
+            ((row["trace_record_id"], canonical_json(row).decode()) for row in rows),
+        )
+
+    def export(self, snapshot: Snapshot, schema: pa.Schema) -> Path:
+        from nemo_curator.stages.text.io.writer.parquet import ParquetWriter
+
+        if self.db.execute("SELECT COUNT(*) FROM attributes").fetchone()[0] != self.count:
+            msg = "Detection attributes must cover precisely the complete occurrence map"
+            raise ContractError(msg)
+        destination = self.folder / "copartitioned"
+        writer = ParquetWriter(path=str(destination), write_kwargs={"compression": "zstd"})
+        manifest = {}
+        for file, body in enumerate(self.paths):
+            path = destination / f"part-{file:09d}.parquet"
+
+            def batches(file: int = file) -> Iterator[pa.Table]:
+                cursor = self.db.execute(
+                    "SELECT a.payload FROM documents d JOIN attributes a ON a.identity=d.identity WHERE d.file=? ORDER BY d.row",
+                    (file,),
+                )
+                while rows := cursor.fetchmany(snapshot.store.read_batch_rows):
+                    yield pa.Table.from_pylist([json.loads(row[0]) for row in rows], schema=schema)
+
+            count = writer.write_batches(batches(), str(path), schema=schema)
+            if count != pq.ParquetFile(body).metadata.num_rows:
+                msg = "Copartitioned detection attributes omitted an occurrence"
+                raise ContractError(msg)
+            sha = file_sha256(path)
+            snapshot.import_parquet("attributes", path, sha)
+            manifest[str(body.resolve())] = {"path": str(path), "sha256": sha, "rows": count}
+        path = self.folder / "attribute-manifest.json"
+        path.write_bytes(canonical_json(manifest) + b"\n")
+        return path
+
+    def close(self) -> None:
+        self.db.close()
+
+
+def task_rows(tasks: list) -> Iterator[dict]:
+    for task in tasks:
+        for path in task.data:
+            with pq.ParquetFile(path) as parquet:
+                for batch in parquet.iter_batches(batch_size=1024, use_threads=False):
+                    yield from batch.to_pylist()
+
+
+def native_exact(index: DetectionIndex, *, target_bytes: int, shard_rows: int) -> None:
+    from nemo_curator.stages.deduplication.exact.workflow import ExactDeduplicationWorkflow
+    from nemo_curator.stages.deduplication.id_generator import CURATOR_DEDUP_ID_STR
+
+    tasks = index.input_tasks(text_chars=None, target_bytes=target_bytes, shard_rows=shard_rows)
+    index.db.execute("CREATE TABLE excluded (numeric_id INTEGER PRIMARY KEY) WITHOUT ROWID")
+    if tasks:
+        result = ExactDeduplicationWorkflow(
+            output_path=str(index.folder / "native-exact"),
+            assign_id=False,
+            id_field=CURATOR_DEDUP_ID_STR,
+            precomputed_hash_field="trace_content_hash",
+            order_fields=[CURATOR_DEDUP_ID_STR],
+        ).run(initial_tasks=tasks)
+        try:
+            index.db.executemany(
+                "INSERT INTO excluded VALUES (?)",
+                ((row[CURATOR_DEDUP_ID_STR],) for row in task_rows(result.pipeline_tasks["identification"])),
+            )
+        except sqlite3.IntegrityError as exc:
+            msg = "NeMo exact emitted duplicate removal IDs"
+            raise ContractError(msg) from exc
+    if index.db.execute(
+        "SELECT 1 FROM excluded e LEFT JOIN documents d USING(numeric_id) WHERE d.numeric_id IS NULL LIMIT 1"
+    ).fetchone():
+        msg = "NeMo exact emitted an ID outside its frozen occurrence map"
+        raise ContractError(msg)
+    index.db.execute(
+        "CREATE TABLE winners AS SELECT hash,min(numeric_id) AS representative FROM documents LEFT JOIN excluded USING(numeric_id) WHERE excluded.numeric_id IS NULL GROUP BY hash"
+    )
+    index.db.execute("CREATE UNIQUE INDEX winners_hash ON winners(hash)")
+    if index.db.execute(
+        "SELECT hash FROM documents d LEFT JOIN excluded e USING(numeric_id) GROUP BY hash HAVING SUM(e.numeric_id IS NULL) != 1 LIMIT 1"
+    ).fetchone():
+        msg = "Native exact must retain exactly one representative for every content ID"
+        raise ContractError(msg)
+    index.quota()
+
+
+def exact_attributes(index: DetectionIndex) -> Iterator[dict]:
+    for identity, content, excluded, representative in index.db.execute(
+        "SELECT d.identity,d.hash,e.numeric_id,r.identity FROM documents d JOIN winners w ON d.hash=w.hash JOIN documents r ON w.representative=r.numeric_id LEFT JOIN excluded e ON d.numeric_id=e.numeric_id ORDER BY d.numeric_id"
+    ):
+        yield {
+            "trace_record_id": identity,
+            "exact_group": content,
+            "exact_duplicate": excluded is not None,
+            "exact_representative_record_id": representative,
+            "trace_clean_keep": excluded is None,
+            "trace_selection_reason": "exact_duplicate" if excluded is not None else "exact_representative",
+        }
+
+
+FUZZY_SCHEMA = pa.schema(
+    [
+        *EXACT_SCHEMA,
+        ("dup_cluster_id", pa.string()),
+        ("candidate_cluster_size", pa.int64()),
+        ("text_truncated", pa.bool_()),
+        ("compared_prefix_chars", pa.int64()),
+        ("cc_converged", pa.bool_()),
+        ("cc_backend", pa.string()),
+        ("fuzzy_duplicate", pa.bool_()),
+        ("dup_representative_record_id", pa.string()),
+        ("dup_representative_source", pa.string()),
+        ("dup_containment", pa.float64()),
+        ("dup_jaccard", pa.float64()),
+        ("dup_novel_words", pa.int64()),
+        ("dup_comparisons_until_removal", pa.int64()),
+        ("verification_prefix_chars", pa.int64()),
+        ("coverage_limited", pa.bool_()),
+        ("reference_commit", pa.string()),
+        ("fuzzy_retained_by_profile", pa.bool_()),
+    ]
+)
+
+
+def native_fuzzy(index: DetectionIndex, policy: dict, *, target_bytes: int, shard_rows: int) -> None:
+    """Native signatures/LSH/CC, disk completeness checks, then whole-cluster verification."""
+    from nemo_curator.backends.ray_actor_pool import RayActorPoolExecutor
+    from nemo_curator.pipeline import Pipeline
+    from nemo_curator.stages.deduplication.fuzzy.buckets_to_edges import BucketsToEdgesStage
+    from nemo_curator.stages.deduplication.fuzzy.connected_components import ConnectedComponentsStage
+    from nemo_curator.stages.text.io.reader.parquet import ParquetReaderStage
+
+    from curator_pretrain.stages.s02_curation.dedup import MinHashParams
+    from curator_pretrain.stages.s02_curation.marin_nemo import MarinLSHStage, MarinMinHashStage
+
+    params = MinHashParams(**policy["minhash"])
+    tasks = index.input_tasks(text_chars=params.text_cap_chars, target_bytes=target_bytes, shard_rows=shard_rows)
+    index.db.execute("CREATE TABLE signatures (numeric_id INTEGER PRIMARY KEY) WITHOUT ROWID")
+    index.db.execute("CREATE TABLE vertices (numeric_id INTEGER PRIMARY KEY) WITHOUT ROWID")
+    index.db.execute("CREATE TABLE components (numeric_id INTEGER PRIMARY KEY, label TEXT NOT NULL) WITHOUT ROWID")
+    folder = index.folder / "native-fuzzy"
+    executor = RayActorPoolExecutor()
+    signatures = (
+        Pipeline(
+            name="marin_minhash_files",
+            stages=[ParquetReaderStage(allow_empty=True), MarinMinHashStage(str(folder), params)],
+        ).run(executor=executor, initial_tasks=tasks)
+        if tasks
+        else []
+    )
+    _signature_proof(index, signatures or [], params)
+    lsh = MarinLSHStage(
+        num_bands=params.num_bands,
+        minhashes_per_band=params.num_perms // params.num_bands,
+        output_path=str(folder),
+        bands_per_iteration=min(5, params.num_bands),
+    )
+    buckets = (
+        Pipeline(name="marin_lsh_files", stages=[lsh]).run(executor=executor, initial_tasks=signatures)
+        if tasks
+        else []
+    )
+    if tasks and {Path(path).parent.resolve() for task in buckets or [] for path in task.data} != {
+        Path(path).resolve() for path in lsh.output_paths
+    }:
+        msg = "Native LSH omitted a planned band partition"
+        raise ContractError(msg)
+    edges = (
+        Pipeline(name="marin_edges_files", stages=[BucketsToEdgesStage(output_path=str(folder))]).run(
+            executor=executor, initial_tasks=buckets
+        )
+        if buckets
+        else []
+    )
+    if len(edges or []) != len(buckets or []):
+        msg = "Every LSH partition requires a completed edge output"
+        raise ContractError(msg)
+    nonempty = [task for task in edges or [] if any(pq.ParquetFile(path).metadata.num_rows for path in task.data)]
+    _vertex_proof(index, nonempty)
+    components = (
+        Pipeline(name="marin_cc_files", stages=[ConnectedComponentsStage(output_path=str(folder))]).run(
+            executor=executor, initial_tasks=nonempty
+        )
+        if nonempty
+        else []
+    )
+    _component_proof(index, components or [])
+    index.db.execute(
+        "CREATE TABLE grouped AS SELECT d.numeric_id,coalesce('cc:'||c.label,'single:'||d.numeric_id) AS cluster_key FROM documents d LEFT JOIN components c USING(numeric_id)"
+    )
+    index.db.execute("CREATE INDEX grouped_key ON grouped(cluster_key,numeric_id)")
+    index.quota()
+
+
+def verify_file_clusters(index: DetectionIndex, policy: dict, keep_fuzzy: Callable[[dict], bool]) -> None:
+    from curator_pretrain._vendor.marin_cluster import ClusterDedupParams
+    from curator_pretrain.stages.s02_curation.dedup import MinHashParams, verify_candidates
+
+    params, limits = ClusterDedupParams(**policy["verification"]), policy["limits"]
+    minhash = MinHashParams(**policy["minhash"])
+    groups = index.db.execute(
+        "SELECT g.cluster_key,min(d.identity),count(*),sum(d.verify_chars) FROM grouped g JOIN documents d USING(numeric_id) GROUP BY g.cluster_key ORDER BY min(d.identity)"
+    )
+    for key, cluster_id, count, chars in groups:
+        if count >= limits["max_cluster_size"] or chars > limits["maximum_cluster_chars"]:
+            msg = "Cluster exceeds the unchanged Marin verification budget; no silent singleton or local splitting"
+            raise ContractError(msg)
+        rows = [
+            json.loads(row[0])
+            for row in index.db.execute(
+                "SELECT d.body FROM grouped g JOIN documents d USING(numeric_id) WHERE g.cluster_key=? ORDER BY d.numeric_id",
+                (key,),
+            )
+        ]
+        candidates = [
+            {
+                "trace_record_id": row["trace_record_id"],
+                "dup_cluster_id": cluster_id,
+                "candidate_cluster_size": count,
+                "text_truncated": row["original_text_chars"] > minhash.text_cap_chars,
+                "compared_prefix_chars": min(row["original_text_chars"], minhash.text_cap_chars),
+                "cc_converged": True,
+                "cc_backend": "nemo_cugraph",
+            }
+            for row in rows
+        ]
+        exact = {
+            identity: (content, removed is not None, representative)
+            for identity, content, removed, representative in index.db.execute(
+                "SELECT d.identity,d.hash,e.numeric_id,r.identity FROM grouped g JOIN documents d USING(numeric_id) JOIN winners w ON d.hash=w.hash JOIN documents r ON w.representative=r.numeric_id LEFT JOIN excluded e ON d.numeric_id=e.numeric_id WHERE g.cluster_key=?",
+                (key,),
+            )
+        }
+        by_id = {row["trace_record_id"]: row for row in rows}
+        attributes = verify_candidates(rows, candidates, params, **limits)
+        for value in attributes:
+            identity = value["trace_record_id"]
+            content, removed, representative = exact[identity]
+            exempt = keep_fuzzy(by_id[identity])
+            reason = (
+                "exact_duplicate"
+                if removed
+                else "fuzzy_duplicate"
+                if value["fuzzy_duplicate"] and not exempt
+                else "fuzzy_retained_by_profile"
+                if value["fuzzy_duplicate"]
+                else "not_marked_duplicate"
+            )
+            value.update(
+                {
+                    "exact_group": content,
+                    "exact_duplicate": removed,
+                    "exact_representative_record_id": representative,
+                    "trace_clean_keep": reason not in {"exact_duplicate", "fuzzy_duplicate"},
+                    "trace_selection_reason": reason,
+                    "fuzzy_retained_by_profile": exempt,
+                    "coverage_limited": value["coverage_limited"]
+                    or by_id[identity]["original_text_chars"] > limits["maximum_document_chars"],
+                }
+            )
+        index.add_attributes(attributes)
+        index.quota()
+
+
+def _signature_proof(index: DetectionIndex, signatures: list, params: MinHashParams) -> None:
+    import pyarrow.compute as pc
+    from nemo_curator.stages.deduplication.fuzzy.utils import CURATOR_DEFAULT_MINHASH_FIELD
+    from nemo_curator.stages.deduplication.id_generator import CURATOR_DEDUP_ID_STR
+
+    for task in signatures or []:
+        for path in task.data:
+            for batch in pq.ParquetFile(path).iter_batches(
+                batch_size=1024, columns=[CURATOR_DEDUP_ID_STR, CURATOR_DEFAULT_MINHASH_FIELD]
+            ):
+                signature = batch[CURATOR_DEFAULT_MINHASH_FIELD]
+                if (
+                    not pa.types.is_list(signature.type)
+                    or signature.type.value_type != pa.uint64()
+                    or signature.null_count
+                    or signature.flatten().null_count
+                    or pc.any(pc.not_equal(pc.list_value_length(signature), params.num_perms)).as_py()
+                ):
+                    msg = "Native signatures must be complete uint64 vectors"
+                    raise ContractError(msg)
+                try:
+                    index.db.executemany(
+                        "INSERT INTO signatures VALUES (?)",
+                        ((value,) for value in batch[CURATOR_DEDUP_ID_STR].to_pylist()),
+                    )
+                except sqlite3.IntegrityError as exc:
+                    msg = "Native signatures contain duplicate document IDs"
+                    raise ContractError(msg) from exc
+    if (
+        index.db.execute("SELECT COUNT(*) FROM signatures").fetchone()[0] != index.count
+        or index.db.execute(
+            "SELECT 1 FROM signatures LEFT JOIN documents USING(numeric_id) WHERE documents.numeric_id IS NULL LIMIT 1"
+        ).fetchone()
+    ):
+        msg = "Native MinHash omitted or invented occurrences"
+        raise ContractError(msg)
+
+
+def _vertex_proof(index: DetectionIndex, nonempty: list) -> None:
+    from nemo_curator.stages.deduplication.id_generator import CURATOR_DEDUP_ID_STR
+
+    for task in nonempty:
+        for path in task.data:
+            for batch in pq.ParquetFile(path).iter_batches(
+                columns=[CURATOR_DEDUP_ID_STR + "_x", CURATOR_DEDUP_ID_STR + "_y"], batch_size=1024
+            ):
+                for column in batch.columns:
+                    if column.null_count:
+                        msg = "Native edges cannot contain null occurrence IDs"
+                        raise ContractError(msg)
+                    index.db.executemany(
+                        "INSERT OR IGNORE INTO vertices VALUES (?)", ((value,) for value in column.to_pylist())
+                    )
+    if index.db.execute(
+        "SELECT 1 FROM vertices LEFT JOIN documents USING(numeric_id) WHERE documents.numeric_id IS NULL LIMIT 1"
+    ).fetchone():
+        msg = "Native edges refer to an unknown occurrence"
+        raise ContractError(msg)
+
+
+def _component_proof(index: DetectionIndex, components: list) -> None:
+    from nemo_curator.stages.deduplication.fuzzy.utils import CURATOR_FUZZY_DUPLICATE_GROUP_FIELD
+    from nemo_curator.stages.deduplication.id_generator import CURATOR_DEDUP_ID_STR
+
+    def labels() -> Iterator[tuple[int, str]]:
+        for row in task_rows(components or []):
+            identity, label = row[CURATOR_DEDUP_ID_STR], row[CURATOR_FUZZY_DUPLICATE_GROUP_FIELD]
+            if type(identity) is not int or type(label) is not int:
+                msg = "Native CC requires definite integer occurrence IDs and component labels"
+                raise ContractError(msg)
+            yield identity, str(label)
+
+    try:
+        index.db.executemany(
+            "INSERT INTO components VALUES (?,?)",
+            labels(),
+        )
+    except sqlite3.IntegrityError as exc:
+        msg = "Native CC repeated an occurrence label"
+        raise ContractError(msg) from exc
+    if (
+        index.db.execute("SELECT COUNT(*) FROM components").fetchone()[0]
+        != index.db.execute("SELECT COUNT(*) FROM vertices").fetchone()[0]
+        or index.db.execute(
+            "SELECT 1 FROM components LEFT JOIN vertices USING(numeric_id) WHERE vertices.numeric_id IS NULL LIMIT 1"
+        ).fetchone()
+    ):
+        msg = "Native CC omitted edge vertices; failed work cannot be treated as singleton"
+        raise ContractError(msg)

@@ -4,16 +4,16 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "curator-pretrain"
-version = "0.14.0"
+version = "0.15.0"
 description = "NeMo-native pretraining recipes, provenance adapters and CPU golden references"
 requires-python = ">=3.12,<3.14"
-dependencies = ["numpy>=2", "pyarrow>=23,<24", "xxhash>=3.5", "pydantic>=2.8,<3", "packaging>=24"]
+dependencies = ["numpy>=2", "pyarrow>=23,<24", "xxhash>=3.5", "msgspec==0.20.0", "pydantic>=2.8,<3", "packaging>=24"]
 
 [project.optional-dependencies]
 raw_readers = ["zstandard>=0.24,<1"]
 
 [project.scripts]
-curator-pretrain = "curator_pretrain.cli:main"
+curator-pretrain = "curator_pretrain.orchestration.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["."]

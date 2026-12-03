@@ -69,7 +69,7 @@ jobs:
             curator-runtime:candidate - <<'PY' 2>&1 | tee "$RUNNER_TEMP/worker-report.log"
           import json, os, tempfile
           from pathlib import Path
-          from curator_pretrain.runtime import prepare_ray_state, ray_state_controls
+          from curator_pretrain.infra.runtime import prepare_ray_state, ray_state_controls
           prepare_ray_state(ray_state_controls({"backend": "xenna"}))
           import pyarrow as pa
           import pyarrow.parquet as pq
@@ -114,6 +114,81 @@ jobs:
                   raise AssertionError("Worker exception did not reach the driver")
               print(json.dumps({"status": "passed", "native_pipeline": results, "worker_exception": "passed"}))
           PY
+      - name: Check migrated main pipeline and partitioned source contract
+        if: matrix.profile == 'cpu'
+        timeout-minutes: 15
+        shell: bash
+        run: |
+          set -o pipefail
+          docker run --rm -i --cpus 2 --memory 6g --shm-size 1g --entrypoint python \
+            curator-runtime:candidate - <<'PY' 2>&1 | tee "$RUNNER_TEMP/partitioned-report.log"
+          import importlib, json, tempfile
+          from pathlib import Path
+          import pyarrow as pa
+          import pyarrow.parquet as pq
+          from curator_pretrain.orchestration.config import load_config
+          from curator_pretrain.orchestration.pipeline import MainPipeline
+          from curator_pretrain.core.artifacts import ArtifactStore
+          from curator_pretrain.core.contracts import ArtifactRef
+          from curator_pretrain.shared.paths import RECIPE_DIR
+          for old, new in (
+              ("config", "orchestration.config"), ("pipeline", "orchestration.pipeline"),
+              ("artifacts", "core.artifacts"), ("sublabels", "stages.s01_normalize.sublabels"),
+          ):
+              assert importlib.import_module("curator_pretrain." + old) is importlib.import_module("curator_pretrain." + new)
+          with tempfile.TemporaryDirectory(prefix="joint-check-") as scratch:
+              root = Path(scratch)
+              source = root / "source.parquet"
+              pq.write_table(pa.Table.from_pylist([
+                  {"content": "print(1)", "sha1_git": "a", "language": "Python"},
+                  {"content": "print(1)", "sha1_git": "b", "language": "Python"},
+                  {"content": " ", "sha1_git": "c", "language": "Python"},
+              ]), source, row_group_size=1)
+              # Unreferenced padding is legal Parquet. It tests the physical-byte
+              # P formula without changing Marin's 256 MiB semantic parameter.
+              with source.open("r+b") as stream:
+                  stream.seek(-8, 2)
+                  footer = stream.read(8)
+                  size = int.from_bytes(footer[:4], "little")
+                  stream.seek(-8-size, 2)
+                  metadata = stream.read(size)
+                  start = stream.tell() - size
+                  stream.seek(start + 536870912)
+                  stream.write(metadata + footer)
+              config = {
+                  "schema_version": "1.0", "tracking_root": str(root / "tracking"),
+                  "stage_parameters": {"normalize": str(RECIPE_DIR / "configs/stages/01-normalize-partitioned.json")},
+                  "execution": {"backend": "xenna", "executor_config": {"execution_mode": "batch"}, "task_window": 2},
+                  "sources": [{"source_id": "nemotron_code_v1/content", "revision": "synthetic-verification-only",
+                               "files": [str(source)], "data_types": ["code"], "language": "en"}],
+              }
+              path = root / "config.json"
+              path.write_text(json.dumps(config))
+              effective = load_config(path)
+              result = MainPipeline(effective).run("normalize")
+              store = ArtifactStore(root / "tracking", create=False)
+              ref = ArtifactRef(**result["artifacts"][0])
+              manifest = store.verify(ref)
+              assert manifest["metadata"]["normalization_layout"]["partitions"] == 2
+              files = sorted((store.root / ref.relative_path / "data").glob("*.parquet"))
+              assert len(files) == 2
+              assert sorted(pq.ParquetFile(path).metadata.num_rows for path in files) == [0, 2]
+              rows = list(store.iter_rows(ref))
+              assert {row["source_id"] for row in rows} == {"a", "b"}
+              assert all(row["level"] == "L1" and row["language"] == "en" for row in rows)
+              assert all("code_language:python" in row["sublabels"] for row in rows)
+              assert all("sublabel_evidence" in row for row in rows)
+              labels = list((store.root / ref.relative_path / "labels/data").glob("*.parquet"))
+              assert len(labels) == 2
+              clean = MainPipeline(effective).run("clean")
+              cleaned = ArtifactRef(**clean["artifacts"][0])
+              assert len(list(store.iter_rows(cleaned))) == 2
+              assert all("code_language:python" in row["sublabels"] for row in store.iter_rows(cleaned))
+              print(json.dumps({"status": "passed", "scope": "synthetic_L0_L1_no_GPU_exact",
+                                "logical_partitions": 2, "explicit_empty_partition": True,
+                                "source_local_exact": "disabled_by_Marin_source_profile",
+                                "sublabel_and_per_file_sidecars": "passed", "clean_and_reuse": "passed"}))
+          PY
       - name: Export immutable candidate archive
         shell: bash
         run: |
@@ -133,6 +208,7 @@ jobs:
             ${{ runner.temp }}/runtime-system-packages.txt
             ${{ runner.temp }}/image-inspect.json
             ${{ runner.temp }}/worker-report.log
+            ${{ runner.temp }}/partitioned-report.log
           retention-days: 14
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: success()

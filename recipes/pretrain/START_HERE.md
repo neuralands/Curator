@@ -2,7 +2,7 @@
 
 这是贡献者的操作入口。默认配方提供 **Marin normalize＋源内 exact＋空白压缩＋非空选择**；额外的长度、重复率、字符/数字比例规则必须显式选择。处理代码复用 NeMo Stage 和原生 DocumentFilter。完成规则清洗只得到 L1，不代表已去污、已成为高质量数据或已准入训练。
 
-准备修改配置或代码时，先查 [贡献入口与现有文件](README.md#contribution-locations)；目录职责、目标结构与当前平铺实现的对应关系见 [仓库设计说明](REPOSITORY_DESIGN.md)。数据、组件和 Infra 贡献各有路线，登记组件不等于主线已经执行。
+准备修改配置或代码时，先查 [贡献入口与现有文件](README.md#contribution-locations)；已落地的目录职责与维护位置见 [仓库设计说明](REPOSITORY_DESIGN.md)。数据、组件和 Infra 贡献各有路线，登记组件不等于主线已经执行。
 
 | 你要贡献什么 | 从哪里开始 |
 | --- | --- |
@@ -43,7 +43,7 @@ python -m curator_pretrain run --config /absolute/path/my-run.json --until clean
 
 默认模型及 tokenizer 已固定在阶段③④文件；`python -m curator_pretrain model-defaults --config /absolute/path/my-run.json` 可只读查看实际选择。允许贡献者覆盖，不能直接使用浮动 main；更换 Qwen token 资产时同时修改长度计数和正式分词配置。模型文件的实际 SHA、政策、Eval 和数据路径仍须核实，不能把默认模型配置当作运行验收。
 
-上述clean命令适用于已接线的文本Reader；HTML/WARC复用NeMo提取器，压缩和容器记录保留可重放的原件定位。当前仍是有界运行；未知格式先停在ingest，不改写或改后缀。
+上述clean命令适用于已接线的文本Reader；HTML/WARC复用NeMo提取器，压缩和容器记录保留可重放的原件定位。默认仍是 bounded；大输入工程路线选择 [partitioned 阶段①文件](configs/stages/01-normalize-partitioned.json)，先读 [SCALING](SCALING.md) 的单文件预算、单来源排序和实际 GPU/规模边界。未知格式停在 ingest，不改写或改后缀。
 
 `preflight` 在 `ingest` 只检查原文件位置和物理字节预算，不解压、不解析记录；`normalize` 起检查 Parquet metadata/正文列，或有界扫描未压缩 JSONL 的物理行。它还检查冻结输入、参考范围、规则参数和可发现的运行依赖，不启动 Ray、不下载模型、不授予训练资格。`selected_rule_policy` 显示实际选择；`effective_rule_filters` 展开内置规则参数，自定义组件依其自身定义校验。`--static-only` 跳过运行环境要求，成功也不表示可以在本机执行主线。输出有 `errors` 时退出码为 2，禁止继续；`static_checks_passed` 只说明所列前置检查通过，不代表 GPU、NFS 或逐条内容已经验收。
 
@@ -88,4 +88,4 @@ python -m curator_pretrain run --config /absolute/path/my-run.json --until clean
 
 数据贡献交付来源依据、完整配置、代码版本、输入/输出 ArtifactRef、逐层标签、全部排除/错误/决定及分层审查结果。新 Cleaner、规则阈值或适用范围的变化走[清洗方法 A/B 路线](README.md#路线-b从同一个-l1-贡献新的清洗方法与候选数据)；新增实现代码再看[组件接口](README.md#component-contributors)。算法/契约检查、Linux NeMo 集成、误删/漏检审计、配对 Proxy/CPT 和换 seed 是不同证据，不能互相替代。
 
-[最终 Marin 对齐复查](MARIN_ALIGNMENT.md) 列出 L0–L2 的逐项证据。当前可审查的是有界入口、规则配置及追踪/提交契约。**实际 Linux/Ray/GPU 集成、正式 eval、L3 的模型/聚类/tokenizer 执行器与 CLIMB 训练评测尚未完成**。DF 抽样已改为 Marin 的分片/行前缀规则，但跨布局样本对照和生产大簇流程仍待完整验证；详见[参数对齐复查](PARAMETERS.md#对齐复查结论与明确差异)。因此当前不能承诺“任意格式、任意规模、任意内容的 L0 均已端到端验收”。
+[最终 Marin 对齐复查](MARIN_ALIGNMENT.md) 列出 L0–L2 的逐项证据。当前可审查的是默认有界入口、partitioned 接线、规则配置及追踪/提交契约；本轮实际执行证据见该页版本记录。**实际 Linux/Ray/GPU 集成、正式 eval、L3 的模型/聚类/tokenizer 执行器与 CLIMB 训练评测尚未完成**。DF 抽样已改为 Marin 的分片/行前缀规则，但跨布局样本对照和生产大簇流程仍待完整验证；详见[参数对齐复查](PARAMETERS.md#对齐复查结论与明确差异)。因此当前不能承诺“任意格式、任意规模、任意内容的 L0 均已端到端验收”。

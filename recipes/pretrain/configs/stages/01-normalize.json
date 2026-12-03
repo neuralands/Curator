@@ -1,7 +1,7 @@
 {
   "schema_version": "1.0",
   "stage": 1,
-  "version": "3",
+  "version": "4",
   "parameters": {
     "automation": {
       "cache_mode": "verified",
@@ -40,7 +40,13 @@
     "execution": {
       "ray_state_api_limit": 40000,
       "parquet_batch_rows": 1024,
-      "arrow_use_threads": false
+      "arrow_use_threads": false,
+      "data_mode": "bounded",
+      "batch_decoded_bytes": 67108864,
+      "sort_buffer_bytes": 67108864,
+      "sort_merge_fan_in": 16,
+      "spill_quota_bytes": 68719476736,
+      "task_window": 64
     },
     "limits": {
       "max_records": 5000,

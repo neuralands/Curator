@@ -1,0 +1,152 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Bounded Parquet runs and multi-pass merge for a native sort worker.
+
+NeMo owns reading, writing and scheduling. This supplies the missing ordered
+iterator; it does not create workers, publish artifacts or choose a dedup rule.
+"""
+
+from __future__ import annotations
+
+import heapq
+from itertools import islice
+from typing import TYPE_CHECKING
+
+import pyarrow as pa
+import pyarrow.parquet as pq
+
+from curator_pretrain.core.contracts import ContractError
+from curator_pretrain.infra.arrow_spool import align_table
+from curator_pretrain.infra.partitioned import MIN_MERGE_FAN_IN
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterable, Iterator
+    from pathlib import Path
+
+
+def table_batches(rows: Iterable[dict], schema: pa.Schema, batch_rows: int) -> Iterator[pa.Table]:
+    iterator = iter(rows)
+    while batch := list(islice(iterator, batch_rows)):
+        yield pa.Table.from_pylist(batch, schema=schema)
+
+
+def _rows(path: Path, batch_rows: int) -> Iterator[dict]:
+    from nemo_curator.stages.text.io.reader.parquet import ParquetReaderStage
+
+    for batch in ParquetReaderStage.iter_file_batches(str(path), batch_size=batch_rows):
+        yield from batch.to_pylist()
+
+
+def _merge(paths: list[Path], keys: tuple[str, ...], batch_rows: int) -> Iterator[dict]:
+    streams = [iter(_rows(path, batch_rows)) for path in paths]
+    heap = []
+    try:
+        for number, stream in enumerate(streams):
+            if (row := next(stream, None)) is not None:
+                heapq.heappush(heap, (tuple(row[name] for name in keys), number, row))
+        while heap:
+            _, number, row = heapq.heappop(heap)
+            yield row
+            if (row := next(streams[number], None)) is not None:
+                heapq.heappush(heap, (tuple(row[name] for name in keys), number, row))
+    finally:
+        for stream in streams:
+            stream.close()
+
+
+def sorted_rows(  # noqa: C901, PLR0913, PLR0915
+    inputs: list[Path],
+    folder: Path,
+    *,
+    schema: pa.Schema,
+    keys: tuple[str, ...],
+    transform: Callable[[pa.Table], pa.Table],
+    batch_rows: int,
+    buffer_bytes: int,
+    merge_fan_in: int,
+    spill_quota_bytes: int,
+) -> Iterator[dict]:
+    """One scatter scan, bounded sorted runs, then bounded multi-pass fan-in.
+
+    Runs contain all target partitions sorted together, avoiding mapper by
+    reducer files. This first adapter uses one native sort worker per source;
+    it does not claim distributed-sort throughput or a measured RSS bound.
+    """
+    from nemo_curator.stages.text.io.reader.parquet import ParquetReaderStage
+    from nemo_curator.stages.text.io.writer.parquet import ParquetWriter
+    from nemo_curator.tasks import DocumentBatch
+
+    if merge_fan_in < MIN_MERGE_FAN_IN or min(batch_rows, buffer_bytes, spill_quota_bytes) < 1:
+        msg = "Invalid external sort budgets"
+        raise ContractError(msg)
+    folder.mkdir(parents=True, exist_ok=False)
+    writer = ParquetWriter(path=str(folder), write_kwargs={"compression": "zstd"})
+    runs, buffered = [], []
+    size = used = serial = 0
+
+    def budget(path: Path) -> None:
+        nonlocal used
+        used += path.stat().st_size
+        if used > spill_quota_bytes:
+            msg = "External sort scratch quota exhausted; no completed layout is published"
+            raise ContractError(msg)
+
+    def flush() -> None:
+        nonlocal buffered, size, serial
+        if not buffered:
+            return
+        path = folder / f"run-{serial:09d}.parquet"
+        serial += 1
+        table = pa.concat_tables(buffered).sort_by([(key, "ascending") for key in keys])
+        writer.write_data(DocumentBatch(dataset_name="sort_run", data=table), str(path))
+        budget(path)
+        runs.append(path)
+        buffered, size = [], 0
+
+    for path in inputs:
+        for batch in ParquetReaderStage.iter_file_batches(str(path), batch_size=batch_rows):
+            table = transform(pa.Table.from_batches([batch]))
+            table = align_table(table, schema)
+            if table.nbytes > buffer_bytes:
+                msg = "Decoded sort batch exceeds buffer_bytes; reduce batch_rows or increase resources"
+                raise ContractError(msg)
+            if buffered and size + table.nbytes > buffer_bytes:
+                flush()
+            buffered.append(table)
+            size += table.nbytes
+    flush()
+    # The row batch is further bounded by the maximum run row width. It is
+    # deliberately independent of read task size and physical input file size.
+    widths = [
+        max(
+            (
+                pq.ParquetFile(path).metadata.row_group(i).total_byte_size
+                for i in range(pq.ParquetFile(path).num_row_groups)
+            ),
+            default=0,
+        )
+        for path in runs
+    ]
+    merge_rows = min(batch_rows, max(1, buffer_bytes // max(1, max(widths, default=1))))
+    try:
+        while len(runs) > merge_fan_in:
+            next_runs = []
+            for start in range(0, len(runs), merge_fan_in):
+                group = runs[start : start + merge_fan_in]
+                path = folder / f"run-{serial:09d}.parquet"
+                serial += 1
+                writer.write_batches(
+                    table_batches(_merge(group, keys, merge_rows), schema, merge_rows),
+                    str(path),
+                    schema=schema,
+                    target_buffer_bytes=buffer_bytes,
+                )
+                budget(path)
+                for old in group:
+                    used -= old.stat().st_size
+                    old.unlink()
+                next_runs.append(path)
+            runs = next_runs
+        yield from _merge(runs, keys, merge_rows)
+    finally:
+        for path in runs:
+            path.unlink(missing_ok=True)

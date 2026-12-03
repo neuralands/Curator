@@ -1,19 +1,19 @@
 # 阶段①：L0 → L1
 
-建议值由 [01-normalize.json](../configs/stages/01-normalize.json) 实际加载；来源差异写在 `sources[].reader`、字段映射与版本化 normalize profile 中。更改先建新配置/版本，不覆盖原件或恢复中的 run。WARC/HTML 的依赖来自 NeMo `text_cpu`；zstd 流使用 recipe 的 `raw_readers` 可选依赖，安装方式见[环境说明](../README.md)。
+建议值由 [01-normalize.json](../configs/stages/01-normalize.json) 实际加载；大输入的工程候选为 [01-normalize-partitioned.json](../configs/stages/01-normalize-partitioned.json)，在 `stage_parameters.normalize` 指向所选文件；来源差异写在 `sources[].reader`、字段映射与版本化 normalize profile 中。更改先建新配置/版本，不覆盖原件或恢复中的 run。WARC/HTML 的依赖来自 NeMo `text_cpu`；zstd 流使用 recipe 的 `raw_readers` 可选依赖，安装方式见[环境说明](../README.md)。
 
 同文件的 `automation` 是工程协调器配置；各键的定义、秒/次数/并发单位、建议值和失败行为见 [AUTOMATION.md](../AUTOMATION.md#所有权与参数)。它不修改下表的 Marin 处理语义。
 
-来源子标签的独立建议文件为 [sublabel-profiles.json](../configs/sublabel-profiles.json)，选择、字段、词表、别名、路径及代码块规则的每个参数见 [SUBLABELS.md](../SUBLABELS.md)。它在本阶段从原始 payload 提取；仅是项目标签扩展，不改变 Marin 正文、去重、去污政策。未确定标签保留 unknown，不丢弃数据。
+来源子标签的独立建议文件为 [sublabel-profiles.json](../configs/labels/sublabel-profiles.json)，选择、字段、词表、别名、路径及代码块规则的每个参数见 [SUBLABELS.md](../SUBLABELS.md)。它在本阶段从原始 payload 提取；仅是项目标签扩展，不改变 Marin 正文、去重、去污政策。未确定标签保留 unknown，不丢弃数据。
 
 | 参数 | 定义、建议值与调整规则 |
 | --- | --- |
 | `normalize.text_conversion` | 固定 `utf8_replace_else_str`：bytes 用 UTF-8 replacement 解码，其他非空值用 str；缺失/纯空白正文排除。 |
 | `normalize.max_whitespace_run_chars` | 最长连续 Unicode 空白段，默认128字符，保留原段前128字符，随后重算内容 XXH3-128。这是 Marin 值；上游的无损说明针对 Llama，不能推断对 Qwen 无损。 |
-| `normalize.target_partition_bytes` | 按来源原文件总字节数规划逻辑分片的除数，默认268435456字节；分片数 `max(1, floor(total_bytes/target))`。当前多片执行尚待接线，需多片会停止；不能调大此值绕过规模验收。 |
+| `normalize.target_partition_bytes` | 按来源原文件总字节数规划逻辑分片的除数，默认268435456字节；分片数 `max(1, floor(total_bytes/target))`。`bounded` 路线只允许一片；`partitioned` 路线已接入固定 msgpack/XXH3 路由和外部排序，写出全部逻辑片（含空片），真实 GPU 和规模另验。不能调大此值规避分区或 DF 语义。 |
 | `normalize.dedup_mode` | 来源内 exact，默认`exact`；`none`仅用于登记的来源例外，跨源 exact 仍执行。 |
 | `normalize.bare / drop_fields` | 默认false/空列表。bare只保留规范正文、ID与原ID；drop_fields列出从规范视图移除的辅助字段。L0与追踪 payload 继续保留原记录。 |
-| `reader.version` | Reader/定位政策版本，当前字符串`2`，阶段①文件版本为`3`；增加 Parquet 的展开预算和安全批大小。显式`1`用于读取已有政策，当前发布仍执行容量与追踪检查；不原地改旧文件。 |
+| `reader.version` | Reader/定位政策版本，当前字符串`2`，阶段①文件版本为`4`；增加 Parquet 的展开预算和安全批大小。显式`1`用于读取已有政策，当前发布仍执行容量与追踪检查；不原地改旧文件。 |
 | `reader.json_mode` | 默认`lines`，包括`.json/.json.gz`在内都按逐行 JSON 读取，与 Marin 的默认 Reader 一致；物理空白行跳过但保留真实行号。整文件对象/数组必须显式设为`document`，这是项目格式扩展，受单文件解码预算约束。坏 JSON、非法 UTF-8 不发布部分 L1。 |
 | `reader.html_extractor` | 原生 NeMo 提取算法：默认`resiliparse`，可选`justext`、`trafilatura`。选择改变即改变正文，需新版本及提取样本验收，不能称为同一 Marin 正文。 |
 | `reader.html_extractor_kwargs` | 传给所选原生构造器的具名参数。默认`required_stopword_density=0.32`（保留段落的停用词占比下限）、`main_content=true`（主内容启发式）、`alt_texts=false`（不保留图片替代文字）。密度非分词长度；NeMo 对不以空格分词的语种有独立处理。切换算法时不继承另一算法的 kwargs。 |
@@ -21,10 +21,16 @@
 | `reader.max_decoded_bytes` | 默认268435456（256MiB）的输入流解码/展开预算。TAR头部、跳过与选中成员、嵌套解码和HTTP payload按原规则计费；Parquet先检查footer未压缩列字节，读取时再累计展开后的追踪载荷，阻止字典编码掩盖展开体量。工程预算不表示RSS保证，也不是Marin质量阈值；大源须显式规划和验收。 |
 | `reader.max_archive_members` | 每个ZIP/TAR最多枚举的成员数，默认4096，目录也占序号；超过则失败。 |
 | `reader.archive_members` | 默认`["*"]`，按大小写敏感 glob 选择成员。显式未选中成员记录 reject；链接、异常路径和选中的未知/嵌套容器记录 error，阻止部分 L1 发布。不解包到文件系统，成员序号区分同名成员。 |
-| `execution.parquet_batch_rows` | Arrow请求批大小，默认1024行。原始Parquet实际批数还取`min(请求行数, max(1, max_decoded_bytes // max_record_bytes))`，默认至多32行，限制字典列展开时的单批体量；不是逻辑分片数。 |
+| `execution.parquet_batch_rows` | Arrow请求批大小，默认1024行。原始Parquet实际批数还取`min(请求行数, max(1, max_decoded_bytes // max_record_bytes))`；partitioned 再以 `batch_decoded_bytes` 约束来源 frame，默认至多32行，限制字典列展开时的单批体量；不是逻辑分片数。 |
 | `execution.arrow_use_threads` | 默认false，是否启用每个Parquet Reader内部的解码线程；外层并发较多时避免过度抢核。 |
 | `execution.ray_state_api_limit` | State API允许的最大请求行数，默认40000、整数且至少40000，与固定Xenna 0.2.0的请求量一致。新建head前设置两个Ray上限；显式较低环境值拒绝。现有集群需由owner在启动前设置，主线只读检查，不重启服务。 |
-| `limits.max_records / max_input_bytes` | 当前有界协调器的记录数/原文件字节预算，默认5000条/67108864字节（64MiB）；记录上限最多100000。超限停止，不能丢尾部或以增加worker解除。 |
+| `execution.data_mode` | `bounded` 或 `partitioned`，默认 `bounded`。前者保留有界参考交接；后者选择原 row-group 任务、frame、磁盘索引及文件关联。使用完整的 [partitioned 建议文件](../configs/stages/01-normalize-partitioned.json)，不是只放宽旧路线总量上限。 |
+| `execution.batch_decoded_bytes` | 正整数，默认67108864字节（64MiB），约束 frame 的 Arrow 数据或 raw envelope 序列化量。超大单记录、超批失败，不截断。它不是进程 RSS 或 Parquet page 解码的硬上限。 |
+| `execution.sort_buffer_bytes` | 正整数，默认67108864字节；外部排序 run 的累计 Arrow 缓冲及流式写出目标缓冲。合并、排序、转换仍会有额外副本；不足时降低行批或调整已预约内存。 |
+| `execution.sort_merge_fan_in` | 整数2–128，默认16；单次 merge 同时打开的 run 数。增大会减少 merge 轮次，同时增加文件句柄和解码缓冲。 |
+| `execution.spill_quota_bytes` | 正整数，默认68719476736字节（64GiB）；单任务 IPC spool、外部排序临时文件或单个磁盘计数索引的预算。各自检查，非整个运行/所有原生 shuffle 的总磁盘配额；仍须监测文件系统容量。超限失败，不发布部分结果。 |
+| `execution.task_window` | 整数1–4096，默认64；每次向 NeMo 提交的逻辑任务窗口。完整恢复计划先封存；窗口不改变任务身份、输出顺序和全部必需通道。不是 worker 总数。 |
+| `limits.max_records / max_input_bytes` | 正整数总量准入预算（条/字节）。bounded 默认5000条/67108864字节、记录最多100000。partitioned 建议文件为 `null`（不设项目总量配额，内部计数仍受有符号64位范围限制），也可显式设正数。单原文件 Reader 预算仍独立执行；null 不表示内存/磁盘无限，也不是规模验收结论。 |
 
 `text_field/id_field` 是源字段映射，`language/data_types/role` 是来源标签，定义见[贡献指南 A2](../README.md#a2-填写配置并在这里决定标签)。HTML/WARC提取后的正文写入 text_field；原件始终保持L0，提取结果才进入normalize。普通Parquet保留物理row group/行号，普通JSONL保留物理行号/字节偏移；压缩/容器记录使用明确的 decoded_leaf offset、成员序号、内容校验与Reader政策哈希，不能把解码偏移当作压缩文件字节偏移。
 

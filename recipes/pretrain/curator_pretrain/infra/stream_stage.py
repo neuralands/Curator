@@ -1,0 +1,113 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Finite native stages over bounded frames without returning backend generators."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING
+
+import pyarrow as pa
+from nemo_curator.backends.base import BaseStageAdapter
+from nemo_curator.stages.base import ProcessingStage
+from nemo_curator.stages.resources import Resources
+from nemo_curator.stages.text.io.reader.parquet import ParquetReaderStage
+from nemo_curator.tasks import DocumentBatch, FileGroupTask
+
+from curator_pretrain.core.contracts import ContractError
+from curator_pretrain.infra.native_io import FragmentStream
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable
+
+    from nemo_curator.backends.base import NodeInfo, WorkerMetadata
+
+    from curator_pretrain.infra.fragments import FragmentContext
+
+
+def transform_frames(
+    task: FileGroupTask, frames: Iterable[DocumentBatch], stages: list[ProcessingStage], stream: FragmentStream
+) -> FileGroupTask:
+    try:
+        for frame in frames:
+            frame._metadata = {**frame._metadata, "_project_fragment_stream": stream}
+            value = frame
+            for stage in stages:
+                results = BaseStageAdapter(stage).process_batch([value])
+                if len(results) != 1:
+                    msg = "A streaming component must retain its complete frame; split/merge needs its own contract"
+                    raise ContractError(msg)
+                value = results[0]
+                if value._metadata.get("_project_fragment_stream") is not stream:
+                    msg = "A component dropped the streaming task/channel contract"
+                    raise ContractError(msg)
+        return stream.finish(task)
+    finally:
+        stream.close()
+
+
+class FrameStageLifecycle:
+    """Expose sequential CPU components through one native worker lifecycle."""
+
+    def __post_init__(self) -> None:
+        if any(stage.resources.requires_gpu for stage in self.stages):
+            msg = "GPU frame components require an explicitly reserved native stage, not this CPU I/O adapter"
+            raise ContractError(msg)
+        self.resources = Resources(cpus=max((stage.resources.cpus for stage in self.stages), default=1.0))
+
+    def setup_on_node(self, node_info: NodeInfo | None = None, worker_metadata: WorkerMetadata | None = None) -> None:
+        for stage in self.stages:
+            stage.setup_on_node(node_info, worker_metadata)
+
+    def setup(self, worker_metadata: WorkerMetadata | None = None) -> None:
+        for stage in self.stages:
+            stage.setup(worker_metadata)
+
+    def teardown(self) -> None:
+        for stage in reversed(self.stages):
+            stage.teardown()
+
+
+@dataclass
+class StreamingParquetTransform(FrameStageLifecycle, ProcessingStage[FileGroupTask, FileGroupTask]):
+    context: FragmentContext
+    stages: list[ProcessingStage]
+    settings: dict
+    batch_rows: int
+    channels: tuple[str, ...] = ("data",)
+    name: str = "streaming_parquet_transform"
+
+    def inputs(self) -> tuple[list[str], list[str]]:
+        return ["data"], []
+
+    def outputs(self) -> tuple[list[str], list[str]]:
+        return ["data"], []
+
+    def process(self, task: FileGroupTask) -> FileGroupTask:
+        def frames() -> Iterable[DocumentBatch]:
+            for path in task.data:
+                offset = 0
+                for batch in ParquetReaderStage.iter_file_batches(path, batch_size=self.batch_rows):
+                    if not batch.num_rows:
+                        continue
+                    if batch.nbytes > self.settings["batch_decoded_bytes"]:
+                        msg = "Decoded Parquet frame exceeds its byte budget; reduce parquet_batch_rows"
+                        raise ContractError(msg)
+                    yield DocumentBatch(
+                        dataset_name=task.dataset_name,
+                        data=pa.Table.from_batches([batch]),
+                        _metadata={
+                            **task._metadata,
+                            "project_read_source_path": path,
+                            "project_read_row_offset": offset,
+                        },
+                    )
+                    offset += batch.num_rows
+
+        context = (
+            self.context
+            if self.context.input_artifact_id
+            else replace(self.context, input_artifact_id=task._metadata["project_input_artifact_id"])
+        )
+        return transform_frames(
+            task, frames(), self.stages, FragmentStream(context, task._metadata, self.channels, self.settings)
+        )
