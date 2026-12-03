@@ -15,7 +15,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from curator_pretrain.core.contracts import ContractError
-from curator_pretrain.infra.arrow_spool import align_table
+from curator_pretrain.infra.arrow_spool import align_table, bounded_tables
 from curator_pretrain.infra.partitioned import MIN_MERGE_FAN_IN
 
 if TYPE_CHECKING:
@@ -106,13 +106,11 @@ def sorted_rows(  # noqa: C901, PLR0913, PLR0915
         for batch in ParquetReaderStage.iter_file_batches(str(path), batch_size=batch_rows):
             table = transform(pa.Table.from_batches([batch]))
             table = align_table(table, schema)
-            if table.nbytes > buffer_bytes:
-                msg = "Decoded sort batch exceeds buffer_bytes; reduce batch_rows or increase resources"
-                raise ContractError(msg)
-            if buffered and size + table.nbytes > buffer_bytes:
-                flush()
-            buffered.append(table)
-            size += table.nbytes
+            for piece in bounded_tables(table, buffer_bytes):
+                if buffered and size + piece.nbytes > buffer_bytes:
+                    flush()
+                buffered.append(piece)
+                size += piece.nbytes
     flush()
     # The row batch is further bounded by the maximum run row width. It is
     # deliberately independent of read task size and physical input file size.

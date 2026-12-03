@@ -30,6 +30,19 @@ def align_table(table: pa.Table, schema: pa.Schema) -> pa.Table:
     )
 
 
+def bounded_tables(table: pa.Table, maximum_bytes: int) -> Iterator[pa.Table]:
+    """Preserve order while bounding logical Arrow frame bytes, never rows' text."""
+    if not table.num_rows or table.nbytes <= maximum_bytes:
+        yield table
+    elif table.num_rows > 1:
+        middle = table.num_rows // 2
+        yield from bounded_tables(table.slice(0, middle), maximum_bytes)
+        yield from bounded_tables(table.slice(middle), maximum_bytes)
+    else:
+        msg = "A single expanded record exceeds its frame budget; no truncation or partial publication"
+        raise ContractError(msg)
+
+
 class ArrowSpool:
     """Bounded frames in one scratch file; schemas, not records, stay in memory.
 
@@ -52,14 +65,10 @@ class ArrowSpool:
     def append(self, table: pa.Table) -> None:
         if not table.num_rows:
             return
-        if table.nbytes > self.frame_bytes and table.num_rows > 1:
-            middle = table.num_rows // 2
-            self.append(table.slice(0, middle))
-            self.append(table.slice(middle))
-            return
         if table.nbytes > self.frame_bytes:
-            msg = "A single expanded record exceeds the task frame budget; no truncation or partial publication"
-            raise ContractError(msg)
+            for piece in bounded_tables(table, self.frame_bytes):
+                self.append(piece)
+            return
         schema = table.schema.remove_metadata()
         key = schema.serialize().to_pybytes()
         self.schemas.setdefault(key, schema)

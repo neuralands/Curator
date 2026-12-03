@@ -254,12 +254,39 @@ jobs:
               cleaned = ArtifactRef(**clean["artifacts"][0])
               assert len(list(store.iter_rows(cleaned))) == 2
               assert all("code_language:python" in row["sublabels"] for row in store.iter_rows(cleaned))
+              # A source-reader failure after a full frame keeps diagnostic
+              # Parquet evidence, without publishing or checkpointing a prefix.
+              import gzip
+              bad = root / "budget-failure.jsonl.gz"
+              first = json.dumps({"text": "print(1)", "id": "a", "programming_language": "Python"}).encode()
+              with gzip.open(bad, "wb") as stream:
+                  stream.write(first + b"\n" + b"x" * 2048 + b"\n")
+              failure_config = {**config, "tracking_root": str(root / "failure-tracking"),
+                  "execution": {**config["execution"], "parquet_batch_rows": 1},
+                  "sources": [{"source_id": "diagnostic_reader_failure", "revision": "synthetic-only",
+                      "processing_profile": "marin_no_local_exact", "data_types": ["code"], "language": "en",
+                      "files": [str(bad)], "reader": {"max_record_bytes": 1024}}]}
+              failure_path = root / "failure-config.json"
+              failure_path.write_text(json.dumps(failure_config))
+              try:
+                  MainPipeline(load_config(failure_path)).run("normalize")
+              except Exception:
+                  pass
+              else:
+                  raise AssertionError("Over-budget source published a partial L1")
+              failure_root = root / "failure-tracking"
+              manifests = [json.loads(path.read_text()) for path in failure_root.rglob("manifest.json")]
+              assert not any(value.get("metadata", {}).get("level") == "L1" for value in manifests)
+              evidence = list(failure_root.rglob("incomplete/*/data.parquet"))
+              assert evidence and any(pq.ParquetFile(path).metadata.num_rows == 1 for path in evidence)
+              assert all(not (path.parent / "receipt.json").exists() for path in evidence)
               print(json.dumps({"status": "passed", "scope": "synthetic_L0_L1_no_GPU_exact",
                                 "logical_partitions": 2, "explicit_empty_partition": True,
                                 "source_local_exact": "disabled_by_Marin_source_profile",
                                 "sublabel_and_per_file_sidecars": "passed", "clean_and_reuse": "passed",
                                 "uncapped_text_file_inputs": "passed", "empty_attribute_proof_and_join": "passed",
-                                "reordered_attribute_ids_rejected": True, "partial_bundle_recovery": "passed"}))
+                                "reordered_attribute_ids_rejected": True, "partial_bundle_recovery": "passed",
+                                "failed_prefix_evidence_without_L1": "passed"}))
           PY
       - name: Export immutable candidate archive
         shell: bash

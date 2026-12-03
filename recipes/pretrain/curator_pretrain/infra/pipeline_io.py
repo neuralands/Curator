@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from curator_pretrain.core.contracts import ArtifactRef, ContractError, digest
+from curator_pretrain.infra.artifact_io import effective_read_rows
 from curator_pretrain.infra.fragments import FragmentContext, adopt_fragments
 from curator_pretrain.infra.partitioned import partitioned_settings
 
@@ -86,7 +87,9 @@ class NativePipelineIO:
                 context=self._context(snapshot, parent.artifact_id if parent else ""),
                 stages=stages,
                 settings=settings,
-                batch_rows=self.config.get("execution", {}).get("parquet_batch_rows", 1024),
+                batch_rows=effective_read_rows(
+                    self.config, self.config.get("execution", {}).get("parquet_batch_rows", 1024)
+                ),
                 channels=channels,
             )
         ]

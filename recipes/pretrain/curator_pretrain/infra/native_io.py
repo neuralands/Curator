@@ -13,8 +13,8 @@ from nemo_curator.stages.base import ProcessingStage
 from nemo_curator.stages.text.io.writer.parquet import ParquetWriter
 from nemo_curator.tasks import DocumentBatch, FileGroupTask
 
-from curator_pretrain.core.artifacts import RECORD_COLUMN_TYPES, table_from_rows, validate_tracing_columns
-from curator_pretrain.core.contracts import PROTECTED_COLUMNS, ContractError
+from curator_pretrain.core.artifacts import RECORD_COLUMN_TYPES, _json_new, table_from_rows, validate_tracing_columns
+from curator_pretrain.core.contracts import PROTECTED_COLUMNS, ContractError, new_id
 from curator_pretrain.core.labels import KEEP_FIELD, SUBLABEL_FIELDS
 from curator_pretrain.infra.arrow_spool import ArrowSpool
 from curator_pretrain.infra.fragments import FragmentContext, new_fragment_folder, seal_fragment
@@ -29,6 +29,7 @@ class FragmentStream:
         self.scratch = new_fragment_folder(context)
         self.scratch.mkdir()
         self.sinks, self.folders = {}, {}
+        self.preserve_scratch = False
 
     def append(self, context: FragmentContext, partition: str, table: pa.Table) -> Path:
         if (
@@ -89,10 +90,46 @@ class FragmentStream:
             _stage_perf=task._stage_perf,
         )
 
+    def abort(self, error: BaseException) -> None:
+        """Retain observed error/row evidence without issuing completion receipts."""
+        self.preserve_scratch = True
+        folder = self.context.attempt_root / "incomplete" / new_id("task")
+        folder.mkdir(parents=True)
+        report = {
+            "status": "failed_producer_observed_prefix_only",
+            "issues_completion_receipts": False,
+            "application_id": self.context.application_id,
+            "attempt_id": self.context.attempt_id,
+            "task_id": self.metadata["project_partition_id"],
+            "input_artifact_id": self.context.input_artifact_id,
+            "error_type": type(error).__name__,
+            "error_message": str(error),
+            "channels": {},
+        }
+        complete = True
+        for channel, sink in self.sinks.items():
+            sink.close()
+            try:
+                schema = sink.schema(table_from_rows([]).schema)
+                count = ParquetWriter(path=str(folder), write_kwargs={"compression": "zstd"}).write_batches(
+                    sink.tables(schema),
+                    str(folder / f"{channel}.parquet"),
+                    schema=schema,
+                    target_buffer_bytes=self.settings["sort_buffer_bytes"],
+                )
+                report["channels"][channel] = {"observed_rows": count, "coverage": "observed_prefix_only"}
+            except Exception as exc:  # noqa: BLE001
+                complete = False
+                report["channels"][channel] = {"retention_error_type": type(exc).__name__}
+        report["retained_internal_spool"] = None if complete else str(self.scratch)
+        _json_new(folder / "incomplete.json", report)
+        self.preserve_scratch = not complete
+
     def close(self) -> None:
         for sink in self.sinks.values():
             sink.close()
-        shutil.rmtree(self.scratch)
+        if not self.preserve_scratch:
+            shutil.rmtree(self.scratch)
 
 
 def write_native_fragment(

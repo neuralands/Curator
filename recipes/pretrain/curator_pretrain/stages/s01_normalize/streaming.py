@@ -34,6 +34,9 @@ def raw_batches(records: Iterator, rows: int, decoded_bytes: int) -> Iterator[li
             batch, size = [], 0
         batch.append(value)
         size += measured
+        if len(batch) >= rows or size >= decoded_bytes:
+            yield batch
+            batch, size = [], 0
     if batch:
         yield batch
 

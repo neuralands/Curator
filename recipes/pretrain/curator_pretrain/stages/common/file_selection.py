@@ -64,7 +64,11 @@ class CopartitionedAttributeJoin(ProcessingStage[DocumentBatch, DocumentBatch]):
             raise ContractError(msg)
         table = _physical_table(batch)
         attrs = pa.Table.from_pylist(list(islice(self._rows, table.num_rows)), schema=self._schema)
-        if not attrs["trace_record_id"].equals(table["trace_record_id"]):
+        if (
+            not attrs["trace_record_id"]
+            .cast(pa.large_string())
+            .equals(table["trace_record_id"].cast(pa.large_string()))
+        ):
             msg = "Attribute occurrence IDs/order do not match their exact input records"
             raise ContractError(msg)
         self._offset += table.num_rows

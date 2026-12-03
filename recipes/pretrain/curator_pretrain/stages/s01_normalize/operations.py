@@ -206,7 +206,10 @@ class NormalizeOperations:
                                 partitions={
                                     task._metadata["project_logical_partition"]: task._metadata for task in pending
                                 },
-                                batch_rows=min(self.config["execution"].get("parquet_batch_rows", 1024), 32),
+                                batch_rows=min(
+                                    self.config["execution"].get("parquet_batch_rows", 1024),
+                                    max(1, settings["batch_decoded_bytes"] // source["reader"]["max_record_bytes"]),
+                                ),
                                 buffer_bytes=settings["sort_buffer_bytes"],
                                 merge_fan_in=settings["sort_merge_fan_in"],
                                 spill_quota_bytes=settings["spill_quota_bytes"],

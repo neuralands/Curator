@@ -31,7 +31,7 @@ Parquet footer 的 `total_uncompressed_size` 是列编码未压缩字节数，�
 | Fuzzy | 复用原生 NeMo MinHash/LSH 生命周期、shuffle 与 connected components，实际特征内核为 pinned dupekit；按完整簇调用 Marin containment。 | 超出已支持簇上限仍失败，不当 singleton；原生 shuffle/显存配置仍由 NeMo 管理，GPU/大簇需实测。 |
 | 属性关联 | 属性按每个输入正文文件写 Parquet，manifest 绑定正文路径、SHA 和行数；worker 仅打开本片属性，按 trace ID/行位逐批关联。空正文片也需完成证据。 | **Marin 为稀疏 `{id, dup_doc=true}`；本版为 dense occurrence 属性过渡**，多保存负例和原因。它与标签文件分开。尚未宣称实现 upstream 稀疏物理格式。 |
 | DF/去污 | 固定清洗前 normalized shard/row 前缀，空文档占位置。partitioned 使用磁盘计数器、逐源 drop 文件；只读 Bloom 复用。eval 特征由 NeMo reader/writer 流式写出。 | Bloom、单文档特征和当前来源 drop set 仍驻留内存；需要真实长文档/多源和正式 Eval 证据。不能用已清洗/去重正文重抽 DF。 |
-| 追踪/恢复 | 同一提交器、磁盘身份索引、完整 channel、SHA、逐文件标签及 lineage。先固定全部任务，再分窗口提交；缺 channel、重复/错 task、篡改顺序均拒绝。lineage 逐批写成 channel 级 Parquet，避免每个小批都创建文件。 | 文件清单/任务计划仍在 coordinator；不能声称无限文件数。完整 SHA 前后复查保留，会产生可测量的重复 I/O。 |
+| 追踪/恢复 | 同一提交器、磁盘身份索引、完整 channel、SHA、逐文件标签及 lineage。先固定全部任务，再分窗口提交；缺 channel、重复/错 task、篡改顺序均拒绝。lineage 逐批写成 channel 级 Parquet，避免每个小批都创建文件。 | 文件清单/任务计划仍在 coordinator；不能声称无限文件数。完整 SHA 前后复查保留，会产生可测量的重复 I/O。worker 中途失败将已观察前缀另存 attempt 的 `incomplete/` Parquet 与失败说明，不签发完成 receipt；全量数据仍回到 L0 重放，不能将前缀当完整 L1 或缓存命中。保留失败若遇磁盘/类型错误，内部 IPC spool 继续保存并明确标记，仍不发布。 |
 
 NeMo 已有读取、执行、过滤、写出和去重分组框架，没有另造一套。项目只补固定语义差异、外部有序 iterator、有限 frame 桥接及产物契约。frame 容器转发内层 CPU `setup_on_node/setup/teardown`，CPU 请求取顺序组件最大值；GPU 组件必须独立预约原生 Stage。worker 数/runtime_env 等部署设置应配置在外层 Stage，不能假设内层设置自动合并。
 

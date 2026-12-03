@@ -14,6 +14,7 @@ from nemo_curator.stages.text.io.reader.parquet import ParquetReaderStage
 from nemo_curator.tasks import DocumentBatch, FileGroupTask
 
 from curator_pretrain.core.contracts import ContractError
+from curator_pretrain.infra.arrow_spool import bounded_tables
 from curator_pretrain.infra.native_io import FragmentStream
 
 if TYPE_CHECKING:
@@ -35,12 +36,20 @@ def transform_frames(
                 results = BaseStageAdapter(stage).process_batch([value])
                 if len(results) != 1:
                     msg = "A streaming component must retain its complete frame; split/merge needs its own contract"
-                    raise ContractError(msg)
+                    raise ContractError(msg)  # noqa: TRY301
                 value = results[0]
                 if value._metadata.get("_project_fragment_stream") is not stream:
                     msg = "A component dropped the streaming task/channel contract"
-                    raise ContractError(msg)
+                    raise ContractError(msg)  # noqa: TRY301
         return stream.finish(task)
+    except BaseException as exc:
+        try:
+            stream.abort(exc)
+        except Exception:  # noqa: BLE001
+            # Disk/retention failure must not replace the original task error.
+            # The spool remains as internal evidence, without a receipt.
+            stream.preserve_scratch = True
+        raise
     finally:
         stream.close()
 
@@ -89,19 +98,17 @@ class StreamingParquetTransform(FrameStageLifecycle, ProcessingStage[FileGroupTa
                 for batch in ParquetReaderStage.iter_file_batches(path, batch_size=self.batch_rows):
                     if not batch.num_rows:
                         continue
-                    if batch.nbytes > self.settings["batch_decoded_bytes"]:
-                        msg = "Decoded Parquet frame exceeds its byte budget; reduce parquet_batch_rows"
-                        raise ContractError(msg)
-                    yield DocumentBatch(
-                        dataset_name=task.dataset_name,
-                        data=pa.Table.from_batches([batch]),
-                        _metadata={
-                            **task._metadata,
-                            "project_read_source_path": path,
-                            "project_read_row_offset": offset,
-                        },
-                    )
-                    offset += batch.num_rows
+                    for piece in bounded_tables(pa.Table.from_batches([batch]), self.settings["batch_decoded_bytes"]):
+                        yield DocumentBatch(
+                            dataset_name=task.dataset_name,
+                            data=piece,
+                            _metadata={
+                                **task._metadata,
+                                "project_read_source_path": path,
+                                "project_read_row_offset": offset,
+                            },
+                        )
+                        offset += piece.num_rows
 
         context = (
             self.context
