@@ -293,7 +293,7 @@ jobs:
               with gzip.open(bad, "wb") as stream:
                   stream.write(first + b"\n" + b"x" * 2048 + b"\n")
               failure_config = {**config, "tracking_root": str(root / "failure-tracking"),
-                  "execution": {**config["execution"], "parquet_batch_rows": 1},
+                  "execution": {**config["execution"], "parquet_batch_rows": 1, "preflight_sample_records_per_file": 1},
                   "sources": [{"source_id": "diagnostic_reader_failure", "revision": "synthetic-only",
                       "processing_profile": "marin_no_local_exact", "data_types": ["code"], "language": "en",
                       "files": [str(bad)], "reader": {"max_record_bytes": 1024}}]}

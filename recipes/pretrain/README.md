@@ -20,7 +20,7 @@
 
 **当前 L0–L2 入口**：正文、排除和 decision 保留来源标签，lineage 绑定父 manifest。改来源标签、正文或处理政策都发布新版本。相同请求、分片恢复及来源追加使用[自动化与恢复指南](AUTOMATION.md)，不绕过层级验收。
 
-**大规模处理：[分片、CPU/内存/I/O 参数与当前扩展边界](SCALING.md)**。0.7.1 修正 raw Parquet 索引列被旧 Pandas 路径丢弃的问题，重新 normalize 的版本规则也在其中。
+**大规模处理：[分片、CPU/内存/I/O 参数与当前扩展边界](SCALING.md)**。区分小数据的 bounded 入口与 opt-in partitioned 候选；处理量、读批、原始文件和最终逻辑分区分别配置，实际规模须单独验收。
 
 **运行环境：[Marin 优先的统一 CPU/GPU 锁与镜像指南](ENVIRONMENT.md)**。联合解析 NeMo、recipe 和 pinned dupekit；记录真实镜像/锁/代码身份。构建与运行验收、已发布 digest 分别说明，未发布的候选不作为可选默认环境。
 
@@ -32,7 +32,7 @@
 
 图示为逻辑处理依赖：源内 Exact 可先按同一内容键分组，最终物理 P 片与排序随后落实；当前全局 Exact/MinHash 顺序调用，图中的并行分支不构成并发性能声明。
 
-五项联合改造以同一提交验收：来源 sublabel、[联合环境](ENVIRONMENT.md)、[实际目录与贡献接口](REPOSITORY_DESIGN.md)、[Marin infra 与规模边界](SCALING.md)、上方细化流程图。默认 bounded 保留；大输入的 partitioned 工程候选和参数入口见 [阶段①](parameters/01-normalize.md)。构建、CPU、GPU、规模和正式数据准入分别记录，不用旧版报告代替新版执行。
+五项联合改造以同一提交验收：来源 sublabel、[联合环境](ENVIRONMENT.md)、[实际目录与贡献接口](REPOSITORY_DESIGN.md)、[Marin infra 与规模边界](SCALING.md)、下方细化流程图。[联合验收记录](MARIN_ALIGNMENT.md#015-五项联合验收范围候选)分别列出各项证据和缺口。默认 bounded 保留；大输入的 partitioned 工程候选和参数入口见 [阶段①](parameters/01-normalize.md)。构建、CPU、GPU、规模和正式数据准入分别记录，不用旧版报告代替新版执行。
 
 ## 开始前：管线、运行条件与执行边界
 

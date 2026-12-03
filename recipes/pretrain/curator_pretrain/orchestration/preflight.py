@@ -8,6 +8,7 @@ import importlib.util
 import os
 import sys
 import tomllib
+from itertools import islice
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +16,7 @@ import pyarrow.parquet as pq
 
 from curator_pretrain.core.artifacts import ArtifactStore
 from curator_pretrain.core.contracts import ContractError, require_eval
+from curator_pretrain.infra.partitioned import partitioned_settings
 from curator_pretrain.orchestration.config import _bounds
 from curator_pretrain.orchestration.inputs import resolve_l0_inputs, resolve_l1_inputs
 from curator_pretrain.registry.extensions import component_catalog
@@ -156,19 +158,16 @@ def _input_specs(
 
 def _jsonl_metadata(source: dict[str, Any], path: Path, maximum: int) -> tuple[dict[str, Any], list[str]]:
     count, warnings = 0, []
-    rows_exact = True
     has_text = has_id = has_object = False
-    for _, payload, error in read_jsonl_records(
-        path, {"file_order": 0, "name": path.name}, reader=source.get("reader")
+    for _, payload, error in islice(
+        read_jsonl_records(path, {"file_order": 0, "name": path.name}, reader=source.get("reader")), maximum
     ):
         count += 1
         if isinstance(payload, dict) and error is None:
             has_object = True
             has_text |= source.get("text_field", "text") in payload
             has_id |= source.get("id_field", "id") in payload
-        if count > maximum:
-            rows_exact = False
-            break
+    rows_exact = count < maximum
     if rows_exact and has_object and not has_text and needs_raw_text(source):
         msg = f"Missing text_field={source.get('text_field', 'text')!r} in {path}"
         raise ContractError(msg)
@@ -199,8 +198,10 @@ def _parquet_metadata(source: dict[str, Any], path: Path) -> tuple[dict[str, Any
 def _extraction_metadata(source: dict[str, Any], path: Path, maximum: int) -> tuple[dict[str, Any], list[str]]:
     from curator_pretrain.stages.s01_normalize.source_readers import reader_policy
 
-    count, exact, html_checked = 0, True, False
-    for locator, payload, issue in read_records(path, {"file_order": 0, "name": path.name}, source, extract=False):
+    count, html_checked = 0, False
+    for locator, payload, issue in islice(
+        read_records(path, {"file_order": 0, "name": path.name}, source, extract=False), maximum
+    ):
         if (
             not html_checked
             and not issue
@@ -222,19 +223,16 @@ def _extraction_metadata(source: dict[str, Any], path: Path, maximum: int) -> tu
             )
             html_checked = True
         count += 1
-        if count > maximum:
-            exact = False
-            break
     return {
         "rows": count,
-        "rows_exact": exact,
+        "rows_exact": count < maximum,
         "schema_check": "record_level_during_extraction",
         "html_extractor_checked": html_checked,
     }, []
 
 
 def _inspect_source(  # noqa: C901
-    source: dict[str, Any], until: str, maximum_records: int, maximum_bytes: int
+    source: dict[str, Any], until: str, maximum_records: int, maximum_bytes: int, sample_records: int = 128
 ) -> tuple[dict[str, Any], list[str]]:
     files, warnings, rows = [], [], 0
     rows_exact = True
@@ -257,17 +255,22 @@ def _inspect_source(  # noqa: C901
         if item["bytes"] > maximum_bytes:
             msg = f"Input {path} exceeds max_input_bytes={maximum_bytes}; do not parse it before planning its size"
             raise ContractError(msg)
-        if rows_exact:
-            if raw_layout(path) == ("parquet", None):
-                metadata, notes = _parquet_metadata(source, path)
-            elif raw_layout(path) == ("jsonl", None):
-                metadata, notes = _jsonl_metadata(source, path, maximum_records - rows)
-            else:
-                metadata, notes = _extraction_metadata(source, path, maximum_records - rows)
-            item.update(metadata)
-            warnings.extend(notes)
-            rows += item["rows"]
-            rows_exact = item.get("rows_exact", True)
+        if raw_layout(path) == ("parquet", None):
+            metadata, notes = _parquet_metadata(source, path)
+        elif not rows_exact:
+            continue
+        elif raw_layout(path) == ("jsonl", None):
+            metadata, notes = _jsonl_metadata(source, path, max(0, min(sample_records, maximum_records - rows)))
+        else:
+            metadata, notes = _extraction_metadata(source, path, max(0, min(sample_records, maximum_records - rows)))
+        item.update(metadata)
+        warnings.extend(notes)
+        rows += item["rows"]
+        rows_exact &= item.get("rows_exact", True)
+    if not rows_exact:
+        warnings.append(
+            "Payload inspection stopped at its bounded prefix; rows are a lower bound, remaining files/records require complete validation during execution"
+        )
     return {
         "source_id": source["source_id"],
         "rows": None if until == "ingest" else rows,
@@ -397,7 +400,13 @@ def preflight(
                     sum(Path(name).stat().st_size for name in source["files"]),
                     profile["policy"]["normalize"]["target_partition_bytes"],
                 )
-            item, notes = _inspect_source(source, until, maximum, maximum_bytes)
+            item, notes = _inspect_source(
+                source,
+                until,
+                maximum,
+                maximum_bytes,
+                partitioned_settings(config["execution"])["preflight_sample_records_per_file"],
+            )
             inspected.append(item)
             warnings.extend(notes)
             errors.extend(_normalization_limits(item, profile, until, maximum, partitioned=partitioned))

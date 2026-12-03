@@ -6,12 +6,14 @@
 
 | 目标 | 用途 | 发布状态 |
 | --- | --- | --- |
-| CPU / `cpu` | L0、CPU Reader/来源构造、规则处理、追踪、适用的去污内核与参考计算 | 已构建，213 个安装包依赖检查、原生 JSONL/Parquet 管线、Xenna worker/异常回传通过；真实来源和发布另验 |
-| GPU / `cuda13` | 上述能力及 NeMo 原生源内 exact、跨源 exact/fuzzy、图连通分量 | 已构建，283 个安装包依赖检查通过；真实 GPU 算子、驱动/ABI 与发布仍待验收 |
+| CPU / `cpu` | L0、CPU Reader/来源构造、规则处理、追踪、适用的去污内核与参考计算 | 当前候选安装214包，依赖、原生 JSONL/Parquet 管线和 Xenna worker/异常回传已有证据；最终主线回归进行中，真实来源和发布另验 |
+| GPU / `cuda13` | 上述能力及 NeMo 原生源内 exact、跨源 exact/fuzzy、图连通分量 | 当前候选安装284包，干净构建和依赖检查已有证据；真实 GPU 算子、驱动/ABI 与发布仍待验收 |
 
 已验证的构建源码为 `3ab067e6fb774d471ee57a23ab9a5589fd2260e9`，联合锁 SHA-256 为 `aaf09f306df8e1b5cef80e6b5475e18f103887ebbfb50bf94f90f04773cf9dd5`。[完整 CI](https://github.com/neuralands/Curator/actions/runs/47156279970)含 CPU/GPU 两份紧凑报告与独立镜像归档；该批次归档保留至2026-12-10，报告保留至2026-12-17。两种目标构建的 pinned Marin Python/native wheel 字节 SHA 完全一致。CI 产物是候选交付，不是已经发布的 registry 引用；正式发布后另登记 digest、真实 GPU 验收及适用范围。
 
-当前 **0.15 候选**增加 Marin 分区键所需 `msgspec=0.20.0` 并更新 recipe；联合锁共286项解析条目，SHA-256 为 `238de8f78096ea6a16d05a0dda26a58c3c1867fcb556e58bb4b4085194b58964`。解析条目数不是每个运行组实际安装数。下述历史构建只覆盖其记录的源码；447f164 的新版迁移/partitioned 主线已在 [Linux CI](https://github.com/neuralands/Curator/actions/runs/47186022475)通过 P=2（含空片）、真实 Normalize/Clean、子标签/逐文件标签及跨 run 复用；该批安装 CPU214/GPU284 包，原生 wheel SHA 与历史批次一致。后续锁补齐 recipe 的 fsspec 直接依赖（已选版本不变），新增 nullable 前缀/文件关联和恢复回归，必须在最终提交复验。真实 GPU 与 registry 发布另验，不继承为已通过。
+当前 **0.15 候选**增加 Marin 分区键所需 `msgspec=0.20.0` 并更新 recipe；联合锁共286项解析条目，SHA-256 为 `238de8f78096ea6a16d05a0dda26a58c3c1867fcb556e58bb4b4085194b58964`。解析条目数不是每个运行组实际安装数。fsspec 直接依赖声明已补齐，已选包版本不变。最终主线回归固定实际源码、联合锁和运行组，单独检查任务目标、属性关联、完整恢复及失败前缀保留。
+
+历史 [447f164 CI](https://github.com/neuralands/Curator/actions/runs/47186022475)的构建、Normalize/P=2/空片、标签及复用证据继续保留；**其中 Clean 的通过标记无效**：旧断言只检查返回行数，未检查 `target_satisfied`，误用了失败后保留的上游产物。当前回归已增加目标状态断言并修复流式任务 ID；历史标记不能作为 Clean 验收。真实 GPU 与 registry 发布仍独立验收。
 
 ## 哪些版本跟随 Marin，哪些确实不能同装
 

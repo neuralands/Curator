@@ -14,6 +14,7 @@ DEFAULTS = {
     "sort_merge_fan_in": 16,
     "spill_quota_bytes": 68719476736,
     "task_window": 64,
+    "preflight_sample_records_per_file": 128,
 }
 MIN_MERGE_FAN_IN, MAX_MERGE_FAN_IN, MAX_TASK_WINDOW = 2, 128, 4096
 

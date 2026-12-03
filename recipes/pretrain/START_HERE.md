@@ -88,4 +88,4 @@ python -m curator_pretrain run --config /absolute/path/my-run.json --until clean
 
 数据贡献交付来源依据、完整配置、代码版本、输入/输出 ArtifactRef、逐层标签、全部排除/错误/决定及分层审查结果。新 Cleaner、规则阈值或适用范围的变化走[清洗方法 A/B 路线](README.md#路线-b从同一个-l1-贡献新的清洗方法与候选数据)；新增实现代码再看[组件接口](README.md#component-contributors)。算法/契约检查、Linux NeMo 集成、误删/漏检审计、配对 Proxy/CPT 和换 seed 是不同证据，不能互相替代。
 
-[最终 Marin 对齐复查](MARIN_ALIGNMENT.md) 列出 L0–L2 的逐项证据。当前可审查的是默认有界入口、partitioned 接线、规则配置及追踪/提交契约；本轮实际执行证据见该页版本记录。**实际 Linux/Ray/GPU 集成、正式 eval、L3 的模型/聚类/tokenizer 执行器与 CLIMB 训练评测尚未完成**。DF 抽样已改为 Marin 的分片/行前缀规则，但跨布局样本对照和生产大簇流程仍待完整验证；详见[参数对齐复查](PARAMETERS.md#对齐复查结论与明确差异)。因此当前不能承诺“任意格式、任意规模、任意内容的 L0 均已端到端验收”。
+[最终 Marin 对齐复查](MARIN_ALIGNMENT.md) 列出 L0–L2 的逐项证据。当前可审查的是默认有界入口、partitioned 接线、规则配置及追踪/提交契约；Linux/NeMo/Xenna 的 CPU 执行证据按实际源码版本列出，不能跨版本继承。**真实 GPU/生产规模、完整 eval 封存、L3 的模型/聚类/tokenizer 执行器与 CLIMB 训练评测尚未完成**。DF 抽样已改为 Marin 的分片/行前缀规则，但跨布局样本对照和生产大簇流程仍待完整验证；详见[参数对齐复查](PARAMETERS.md#对齐复查结论与明确差异)。因此当前不能承诺“任意格式、任意规模、任意内容的 L0 均已端到端验收”。

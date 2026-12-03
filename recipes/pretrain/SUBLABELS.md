@@ -61,4 +61,4 @@ Nemotron 各 split 的字段含义见 [NVIDIA 官方说明](https://huggingface.
 
 先静态检查配置、别名冲突、字段路径及来源配方绑定；随后在可用运行环境审计同一冻结样本上的原始标签、标准值、unknown/多标签比例和规则误标。NeMo 集成还需检查 bare/drop_fields、排除记录、混合来源及空分片的 Parquet schema、文件旁表与后续保留关系。吞吐验收对比开启前后的 CPU、RSS 与读写量，避免把标签计算另做成全量正文扫描。
 
-已完成静态检查、本地 CPU 行为/Parquet 往返与逐文件旁表校验；447f164 的 [Linux CI](https://github.com/neuralands/Curator/actions/runs/47186022475)还通过真实 NeMo Normalize/Clean、P=2 含空分片、逐文件标签及跨 run 复用。该输入是合成 Code 配方样例，源内 exact 按该来源政策关闭；真实来源、GPU 与规模验收继续单独记录。标签提取本身不调用质量模型，也不据此宣称来源已通过 Proxy/CPT 或训练准入。
+已完成静态检查、本地 CPU 行为/Parquet 往返与逐文件旁表校验；447f164 的 [Linux CI](https://github.com/neuralands/Curator/actions/runs/47186022475)提供真实 NeMo Normalize、P=2 含空分片、逐文件标签及跨 run 复用证据。该批 Clean 的旧断言未检查目标状态，不能作为验收；最终回归须明确断言 `target_satisfied` 后再检查标签保留。该输入是合成 Code 配方样例，源内 exact 按该来源政策关闭；真实来源、GPU 与规模验收继续单独记录。标签提取本身不调用质量模型，也不据此宣称来源已通过 Proxy/CPT 或训练准入。

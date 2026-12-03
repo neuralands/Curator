@@ -14,7 +14,7 @@
 
 ### Sublabel 验收
 
-静态与 CPU 契约覆盖原字段、路径、代码块、unknown、多标签、政策身份和嵌套证据。447f164 的真实 Linux NeMo Normalize/Clean 已验证 Code 来源配方、P=2 的空片、逐文件标签和跨 run 复用；真实来源及规模仍须单独验收，不能把 `language=en` 当成编程语言。
+静态与 CPU 契约覆盖原字段、路径、代码块、unknown、多标签、政策身份和嵌套证据。447f164 的真实 Linux NeMo Normalize 已验证 Code 来源配方、P=2 的空片、逐文件标签和跨 run 复用；该批 Clean 未断言目标状态，通过标记已撤销，最终回归改为显式目标检查。真实来源及规模仍须单独验收，不能把 `language=en` 当成编程语言。
 
 ### 统一环境验收
 
@@ -22,7 +22,7 @@
 
 ### 仓库设计与目录迁移验收
 
-实际迁入 core/infra/orchestration/registry/shared/stages，更新配置、CLI、工厂模块名、链接和语义闭包。旧模块入口转发同一实现，orchestration 包单独重导出旧 OperationRunner；来源/标签旧配置路径是符号链接。447f164 的 Linux 主线与缓存通过，后续修改继续复验。[维护位置与兼容规则](REPOSITORY_DESIGN.md)。
+实际迁入 core/infra/orchestration/registry/shared/stages，更新配置、CLI、工厂模块名、链接和语义闭包。旧模块入口转发同一实现，orchestration 包单独重导出旧 OperationRunner；来源/标签旧配置路径是符号链接。447f164 的 Linux Normalize 与缓存有证据，后续目标状态、筛选及恢复继续复验。[维护位置与兼容规则](REPOSITORY_DESIGN.md)。
 
 ### Marin Infra 对齐验收
 

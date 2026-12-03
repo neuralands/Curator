@@ -55,6 +55,8 @@ Arrow 前缀与 band 键只减少 CPU 中间对象；dupekit、主机到 GPU 传
 
 ## 多核调度与存储
 
+预检不应先串行解压整份 TB 来源。阶段① `execution.preflight_sample_records_per_file` 默认128条，限制迭代原件的前缀探测；触及上限后明确 `rows_exact=false`，剩余文件/记录的检查延迟到正式 Reader。Parquet footer 的已知行数与探测下界分开解释。该参数只控制预检开销，不允许截断正式数据、跳过其验证或提前发布 L1。
+
 [逐文件标签](FILE_LABELS.md)由提交器按 `artifact_io.parquet_batch_rows` 流式投影非 payload 列，不汇集全来源逐条标签到内存。每个目标文件增加一个 Parquet 标签文件，总目录只按文件登记；因此小分片会加倍这部分文件数和元数据操作，须同时测量 NFS 元数据延迟、标签写出/全量校验耗时和文件句柄。标签跟随物理分片发布，不能为减少小文件改回一份全局逐条标签表。任意大单行仍可能超过批内存预算，当前实现不是几十 TB 吞吐验收结论。
 
 设可分配 CPU 为 `C`，可供本阶段使用的内存为 `M`；单 worker 所需 CPU 为 `c`，实测峰值内存含安全余量为 `m`；共享盘允许的有效并发为 `I`，本阶段可独立执行的任务数为 `N`。worker 数 `W` 应满足 `W ≤ min(floor(C/c), floor(M/m), I, N)`。内存量必须用同一单位；不要用机器总内存替代任务的 cgroup 限额。固定 Marin normalize 的资源参考为 **2 CPU / 32g RAM / 10g disk 每 worker**；当前 NeMo 的 Stage 资源声明并不会自动继承这份 Zephyr 配置。
