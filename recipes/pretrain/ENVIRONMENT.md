@@ -6,7 +6,7 @@
 
 | 目标 | 用途 | 发布状态 |
 | --- | --- | --- |
-| CPU / `cpu` | L0、CPU Reader/来源构造、规则处理、追踪、适用的去污内核与参考计算 | 待构建、运行验收和登记 digest |
+| CPU / `cpu` | L0、CPU Reader/来源构造、规则处理、追踪、适用的去污内核与参考计算 | Linux CI 已完成干净构建与依赖检查；真实管线验收及发布另见实际记录 |
 | GPU / `cuda13` | 上述能力及 NeMo 原生源内 exact、跨源 exact/fuzzy、图连通分量 | 待构建、GPU 验收和登记 digest |
 
 ## 哪些版本跟随 Marin，哪些确实不能同装
@@ -50,7 +50,7 @@ crater image build dockerfile --file /absolute/output/cpu.Dockerfile --name <new
 
 `--profile` 是 cpu/cuda13 的运行组；`--revision` 固定实际源码；`--output` 必须是仓库外的新文件；name/tag 是本次新候选身份，不能覆盖正在使用的标签。渲染后的 Dockerfile 无需本地构建上下文，按固定 commit 获取代码。常规 Docker 可用 `docker build --platform linux/amd64 - < /absolute/output/cpu.Dockerfile`。
 
-[Pretrain runtime image](../../.github/workflows/pretrain-runtime.yml) 在相关 PR 上独立构建 CPU 镜像，并保留构建日志、实际安装包、原生 wheel、基础系统包和 image ID；也可手动选择运行组。CI 的本地 image ID 不是 registry 发布 digest，构建成功不替代真实 worker/GPU、来源和层级验收。Crater 原生构建失败且无法读取日志时，保留失败记录，再用这一独立构建入口取得可检查的错误；不要重复申请相同失败任务。
+[Pretrain runtime image](../../.github/workflows/pretrain-runtime.yml) 在相关 PR 上分别构建 CPU/GPU 镜像，也可手动选择运行组。紧凑的 `pretrain-runtime-<profile>-<run>` 报告保留14天，含日志、安装包、原生 wheel、系统清单及 image ID；通过构建后的候选 Docker archive 与 SHA 单独保存为 `pretrain-image-<profile>-<run>`，保留7天，需在过期前移入已授权的持久化镜像仓库。archive SHA、CI image ID 与 registry 发布 digest 是不同身份。CPU job 另运行原生 JSONL/Parquet Reader、Modify/Score/Filter/Writer、Xenna worker 与异常回传；GPU 构建和无设备依赖检查不替代真实 GPU 去重。Crater 原生构建失败且无法读取日志时，保留失败记录，再用独立构建入口取得可检查的错误；不要重复申请相同失败任务。
 
 ## 贡献者在 Crater 怎样使用
 

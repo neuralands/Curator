@@ -133,7 +133,13 @@ jobs:
             ${{ runner.temp }}/runtime-system-packages.txt
             ${{ runner.temp }}/image-inspect.json
             ${{ runner.temp }}/worker-report.log
+          retention-days: 14
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: success()
+        with:
+          name: pretrain-image-${{ env.RUNTIME_PROFILE }}-${{ github.run_id }}
+          path: |
             ${{ runner.temp }}/image.tar.gz
             ${{ runner.temp }}/image.tar.gz.sha256
-          retention-days: 14
+          retention-days: 7
           compression-level: 0
