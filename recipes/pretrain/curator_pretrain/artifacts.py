@@ -67,7 +67,7 @@ RECORD_COLUMN_TYPES["trace_keep_fuzzy_duplicates"] = pa.bool_()
 
 def _validate_payload_format(relative: Path, metadata: dict[str, Any]) -> None:
     channel = relative.parts[0]
-    if channel in CHANNELS and relative.suffix != ".parquet":
+    if channel in CHANNELS | {"labels"} and relative.suffix != ".parquet":
         msg = f"Published {channel} tables must use Parquet; original source bytes belong in L0 raw/"
         raise ContractError(msg)
     if channel == "raw" and metadata.get("level") != "L0":
@@ -606,6 +606,16 @@ class Snapshot:
             raise ContractError(msg)
         return identities
 
+    def _write_file_labels(self, metadata: dict[str, Any]) -> None:
+        from .artifact_io import io_parameters
+        from .file_labels import SCHEMA as FILE_LABEL_SCHEMA
+        from .file_labels import write_file_labels
+
+        metadata["file_label_schema_version"] = FILE_LABEL_SCHEMA
+        write_file_labels(
+            self.work, metadata, self.application.artifact_id, batch_rows=io_parameters(self)["parquet_batch_rows"]
+        )
+
     def commit(self, metadata: dict[str, Any]) -> ArtifactRef:
         if self._closed:
             msg = "Snapshot already committed"
@@ -630,6 +640,7 @@ class Snapshot:
             write_source_file_labels(self.work, metadata)
         self._validate_levels(metadata)
         validate_publication(self, metadata)
+        self._write_file_labels(metadata)
         inventory = []
         for path in sorted(self.work.rglob("*")):
             if not path.is_file():
@@ -885,7 +896,7 @@ class ArtifactStore:
         ):
             msg = "File inventory checksum mismatch"
             raise ContractError(msg)
-        listed, counts = set(), {}
+        listed, counts, verified_files = set(), {}, {}
         with inventory.open(encoding="utf-8") as stream:
             for line in stream:
                 item = json.loads(line)
@@ -900,6 +911,7 @@ class ArtifactStore:
                 ):
                     msg = f"Artifact payload mismatch: {item['path']}"
                     raise ContractError(msg)
+                verified_files[item["path"]] = item
                 if Path(item["path"]).parts[0] != "raw" and payload.suffix == ".parquet":
                     actual_rows = pq.ParquetFile(payload).metadata.num_rows
                     if actual_rows != item.get("rows"):
@@ -925,6 +937,15 @@ class ArtifactStore:
             from .labels import validate_source_file_labels
 
             validate_source_file_labels(folder, manifest["metadata"])
+        from .boundaries import PUBLICATION_SCHEMA_VERSION
+        from .file_labels import validate_file_labels
+
+        validate_file_labels(
+            folder,
+            manifest,
+            verified_files,
+            required=manifest["metadata"].get("publication_schema_version") == PUBLICATION_SCHEMA_VERSION,
+        )
         checked_bytes += sum(item["object"]["bytes"] for item in manifest["metadata"].get("raw_objects", []))
         with self._verification_lock:
             self.verification_metrics["successful_calls"] += 1

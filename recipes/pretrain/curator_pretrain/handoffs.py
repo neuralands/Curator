@@ -27,7 +27,14 @@ WORKFLOWS = frozenset(
     }
 )
 AUTOMATIC_FIELDS = frozenset(
-    {"artifact_kind", "handoff_schema_version", "level_schema_version", "publication_schema_version", "execution_mode"}
+    {
+        "artifact_kind",
+        "handoff_schema_version",
+        "level_schema_version",
+        "publication_schema_version",
+        "file_label_schema_version",
+        "execution_mode",
+    }
 )
 
 

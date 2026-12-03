@@ -16,8 +16,14 @@ if TYPE_CHECKING:
     from .artifacts import ArtifactStore
 
 
-def _matching_rows(
-    store: ArtifactStore, ref: ArtifactRef, channel: str, identity_column: str, identity: str
+def _matching_rows(  # noqa: PLR0913
+    store: ArtifactStore,
+    ref: ArtifactRef,
+    channel: str,
+    identity_column: str,
+    identity: str,
+    *,
+    matched_files: set[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Read matches between the caller's initial and final artifact verification."""
     rows = []
@@ -39,7 +45,10 @@ def _matching_rows(
             else:
                 # Auxiliary channels need not have string IDs; preserve Python equality.
                 mask = pa.array([value == identity for value in identities.to_pylist()], type=pa.bool_())
-            rows.extend(batch.filter(mask).to_pylist())
+            matches = batch.filter(mask)
+            if matches.num_rows and matched_files is not None:
+                matched_files.add(path.relative_to(store.root / ref.relative_path).as_posix())
+            rows.extend(matches.to_pylist())
     return rows
 
 
@@ -57,12 +66,17 @@ def trace_record(store: ArtifactStore, artifact_id: str, record_id: str) -> dict
             }
         visited[key] = False
         manifest = store.verify(ref)
+        matched_files = set()
         records = {
-            channel: _matching_rows(store, ref, channel, "trace_record_id", identity)
+            channel: _matching_rows(store, ref, channel, "trace_record_id", identity, matched_files=matched_files)
             for channel in ("data", "rejected", "errors", "attributes", "decisions")
         }
         parents = {item["artifact_id"]: ArtifactRef(**item) for item in manifest["inputs"]}
-        edges = _matching_rows(store, ref, "lineage", "output_record_id", identity)
+        edges = _matching_rows(store, ref, "lineage", "output_record_id", identity, matched_files=matched_files)
+        from .file_labels import SCHEMA as FILE_LABEL_SCHEMA
+        from .file_labels import label_links, label_path
+
+        file_labels = label_links(store.root / ref.relative_path, manifest, matched_files)
         store.verify(ref)
         if any(edge["input_artifact_id"] not in parents for edge in edges):
             msg = "Lineage refers to an undeclared input artifact"
@@ -102,6 +116,11 @@ def trace_record(store: ArtifactStore, artifact_id: str, record_id: str) -> dict
                 "source_label_table": str(store.root / ref.relative_path / "source_labels.parquet")
                 if metadata.get("source_label_schema_version")
                 else None,
+                "source_file_label": str(
+                    store.root / ref.relative_path / label_path(f"raw/{entry['file_order']:06d}-{entry['name']}")
+                )
+                if metadata.get("file_label_schema_version") == FILE_LABEL_SCHEMA
+                else None,
             }
         parent_results = [walk(parents[edge["input_artifact_id"]], edge["input_record_id"], locator) for edge in edges]
         if not edges and not any(records.values()):
@@ -115,6 +134,7 @@ def trace_record(store: ArtifactStore, artifact_id: str, record_id: str) -> dict
             "operation": manifest["operation"],
             "metadata": manifest["metadata"],
             "records": records,
+            "file_labels": file_labels,
             "relations": edges,
             "raw_origin": raw_origin,
             "found": found,

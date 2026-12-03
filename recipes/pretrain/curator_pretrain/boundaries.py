@@ -21,7 +21,7 @@ if TYPE_CHECKING:
 
     from .artifacts import Snapshot
 
-PUBLICATION_SCHEMA_VERSION = "1.2"
+PUBLICATION_SCHEMA_VERSION = "1.3"
 ORIGIN_FIELDS = frozenset(
     {"trace_source_locator", "trace_source_record_id", "trace_source_revision", "source_payload_json"}
 )

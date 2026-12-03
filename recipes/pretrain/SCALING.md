@@ -61,6 +61,8 @@ Arrow 前缀与 band 键只减少 CPU 中间对象；dupekit、主机到 GPU 传
 
 ## 多核调度与存储
 
+[逐文件标签](FILE_LABELS.md)由提交器按 `artifact_io.parquet_batch_rows` 流式投影非 payload 列，不汇集全来源逐条标签到内存。每个目标文件增加一个 Parquet 标签文件，总目录只按文件登记；因此小分片会加倍这部分文件数和元数据操作，须同时测量 NFS 元数据延迟、标签写出/全量校验耗时和文件句柄。标签跟随物理分片发布，不能为减少小文件改回一份全局逐条标签表。任意大单行仍可能超过批内存预算，当前实现不是几十 TB 吞吐验收结论。
+
 设可分配 CPU 为 `C`，可供本阶段使用的内存为 `M`；单 worker 所需 CPU 为 `c`，实测峰值内存含安全余量为 `m`；共享盘允许的有效并发为 `I`，本阶段可独立执行的任务数为 `N`。worker 数 `W` 应满足 `W ≤ min(floor(C/c), floor(M/m), I, N)`。内存量必须用同一单位；不要用机器总内存替代任务的 cgroup 限额。固定 Marin normalize 的资源参考为 **2 CPU / 32g RAM / 10g disk 每 worker**；当前 NeMo 的 Stage 资源声明并不会自动继承这份 Zephyr 配置。
 
 - Xenna 的 `cpu_allocation_percentage` 是供 pipeline 使用的 CPU 比例，原生默认 **0.95**；`execution_mode` 选择 `streaming/batch`，默认 **streaming**；`autoscale_interval_s` 是 streaming 自动调整资源的间隔，默认 **180 秒**。Stage 用 `num_workers()` 固定总 worker 数，或用 `num_workers_per_node()` 声明每节点数量，二者互斥，默认均为 `None`、由后端分配。当前 NeMo 没有接线 `executor_config.max_workers_per_stage`，项目配置会拒绝这个键，不能把它当并发上限。不要把 Xenna 的键复制进 Ray Data 配置后假设生效。
