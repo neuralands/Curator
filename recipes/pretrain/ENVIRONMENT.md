@@ -11,7 +11,7 @@
 
 已验证的构建源码为 `3ab067e6fb774d471ee57a23ab9a5589fd2260e9`，联合锁 SHA-256 为 `aaf09f306df8e1b5cef80e6b5475e18f103887ebbfb50bf94f90f04773cf9dd5`。[完整 CI](https://github.com/neuralands/Curator/actions/runs/47156279970)含 CPU/GPU 两份紧凑报告与独立镜像归档；该批次归档保留至2026-12-10，报告保留至2026-12-17。两种目标构建的 pinned Marin Python/native wheel 字节 SHA 完全一致。CI 产物是候选交付，不是已经发布的 registry 引用；正式发布后另登记 digest、真实 GPU 验收及适用范围。
 
-当前 **0.15 候选**增加 Marin 分区键所需 `msgspec=0.20.0` 并更新 recipe；联合锁共286项解析条目，SHA-256 为 `4906d71cbd51b07d9a069231535802f6a270a1629a8b3caf4d72daaf119e1084`。解析条目数不是每个运行组实际安装数。下述历史构建只覆盖其记录的源码；新版迁移/partitioned 主线必须重新通过 CI，真实 GPU 与 registry 发布另验，不能继承旧版通过状态。
+当前 **0.15 候选**增加 Marin 分区键所需 `msgspec=0.20.0` 并更新 recipe；联合锁共286项解析条目，SHA-256 为 `238de8f78096ea6a16d05a0dda26a58c3c1867fcb556e58bb4b4085194b58964`。解析条目数不是每个运行组实际安装数。下述历史构建只覆盖其记录的源码；447f164 的新版迁移/partitioned 主线已在 [Linux CI](https://github.com/neuralands/Curator/actions/runs/47186022475)通过 P=2（含空片）、真实 Normalize/Clean、子标签/逐文件标签及跨 run 复用；该批安装 CPU214/GPU284 包，原生 wheel SHA 与历史批次一致。后续锁补齐 recipe 的 fsspec 直接依赖（已选版本不变），新增 nullable 前缀/文件关联和恢复回归，必须在最终提交复验。真实 GPU 与 registry 发布另验，不继承为已通过。
 
 ## 哪些版本跟随 Marin，哪些确实不能同装
 

@@ -663,6 +663,7 @@ name = "curator-pretrain"
 version = "0.15.0"
 source = { editable = "../" }
 dependencies = [
+    { name = "fsspec" },
     { name = "msgspec" },
     { name = "numpy" },
     { name = "packaging" },
@@ -678,6 +679,7 @@ raw-readers = [
 
 [package.metadata]
 requires-dist = [
+    { name = "fsspec", specifier = ">=2025.12.0" },
     { name = "msgspec", specifier = "==0.20.0" },
     { name = "numpy", specifier = ">=2" },
     { name = "packaging", specifier = ">=24" },

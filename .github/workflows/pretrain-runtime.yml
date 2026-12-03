@@ -180,6 +180,76 @@ jobs:
               assert all("sublabel_evidence" in row for row in rows)
               labels = list((store.root / ref.relative_path / "labels/data").glob("*.parquet"))
               assert len(labels) == 2
+              # File transport checks exercise the real native writer/join. They
+              # supply diagnostic attributes, not synthetic GPU dedup results.
+              from nemo_curator.tasks import DocumentBatch
+              from curator_pretrain.core.contracts import ContractError, file_sha256
+              from curator_pretrain.stages.s02_curation.file_detection import DetectionIndex
+              from curator_pretrain.stages.common.file_selection import CopartitionedAttributeJoin
+              app = store.new_application(result["pipeline_run_id"], "diagnostic_file_transport", {}, (ref,))
+              snapshot = store.start_attempt(app)
+              index = DetectionIndex(root / "occurrences", cache_kib=128, quota_bytes=10485760)
+              try:
+                  index.prepare(store, ref, normalized=True, include_text=True, text_cap=None, verification_chars=2)
+                  inputs = index.input_tasks(text_chars=None, include_text=True, target_bytes=4096, shard_rows=1)
+                  emitted = [row for task in inputs for filename in task.data for row in pq.read_table(filename).to_pylist()]
+                  assert len(emitted) == 2 and all(row["text"] == "print(1)" for row in emitted)
+                  index.add_attributes({"trace_record_id": row["trace_record_id"], "diagnostic_probe": True} for row in rows)
+                  mapping = index.export(snapshot, pa.schema([("trace_record_id", pa.string()), ("diagnostic_probe", pa.bool_())]))
+                  proofs = json.loads(mapping.read_text())
+                  assert sorted(proof["rows"] for proof in proofs.values()) == [0, 2]
+                  join = CopartitionedAttributeJoin(str(mapping), file_sha256(mapping))
+                  for body in files:
+                      for offset, table in enumerate(pq.ParquetFile(body).iter_batches(batch_size=1)):
+                          output = join.process(DocumentBatch(dataset_name="diagnostic", data=pa.Table.from_batches([table]),
+                              _metadata={"project_read_source_path": str(body), "project_read_row_offset": offset}))
+                          assert output.data["diagnostic_probe"].to_pylist() == [True]
+                          assert "code_language:python" in output.data["sublabels"][0].as_py()
+                  join.teardown()
+                  body = next(path for path in files if pq.ParquetFile(path).metadata.num_rows)
+                  proof = proofs[str(body.resolve())]
+                  attr = Path(proof["path"])
+                  table = pq.read_table(attr).take(pa.array([1, 0]))
+                  pq.write_table(table, attr)
+                  proof["sha256"] = file_sha256(attr)
+                  mapping.write_text(json.dumps(proofs))
+                  join = CopartitionedAttributeJoin(str(mapping), file_sha256(mapping))
+                  try:
+                      first = next(pq.ParquetFile(body).iter_batches(batch_size=1))
+                      join.process(DocumentBatch(dataset_name="diagnostic", data=pa.Table.from_batches([first]),
+                          _metadata={"project_read_source_path": str(body), "project_read_row_offset": 0}))
+                  except ContractError:
+                      pass
+                  else:
+                      raise AssertionError("Reordered attribute identities were accepted")
+                  finally:
+                      join.teardown()
+              finally:
+                  index.close()
+              # Complete task/channel bundles recover; partial task output does
+              # not count as completion. No production layer is published here.
+              from nemo_curator.tasks import FileGroupTask
+              from curator_pretrain.core.artifacts import table_from_rows
+              from curator_pretrain.infra.fragment_recovery import recover_tasks
+              from curator_pretrain.infra.fragments import FragmentContext, write_fragment
+              recovery_app = store.new_application(result["pipeline_run_id"], "diagnostic_recovery", {}, (ref,))
+              attempt = store.start_attempt(recovery_app)
+              planned = [FileGroupTask(dataset_name="diagnostic", data=[str(body)], _metadata={
+                  "project_partition_id": "recovery-" + str(i), "project_input_artifact_id": ref.artifact_id,
+                  "project_output_order": i}) for i in range(2)]
+              pending, recovered = recover_tasks(attempt, planned, ("data", "errors"))
+              assert len(pending) == 2 and not recovered
+              contexts = {channel: FragmentContext(attempt.work.parent, recovery_app.application_id,
+                  attempt.attempt_id, ref.artifact_id, channel) for channel in ("data", "errors")}
+              write_fragment(contexts["data"], "recovery-0", pa.Table.from_pylist(rows))
+              write_fragment(contexts["errors"], "recovery-0", table_from_rows([]))
+              write_fragment(contexts["data"], "recovery-1", pa.Table.from_pylist(rows))
+              resumed = store.start_attempt(recovery_app)
+              pending, recovered = recover_tasks(resumed, planned, ("data", "errors"))
+              assert len(pending) == 1 and len(recovered) == 1
+              assert pending[0]._metadata["project_partition_id"] == "recovery-1"
+              receipt = json.loads(Path(recovered[0]._metadata["project_fragment_receipt"]).read_text())
+              assert receipt["adopted_from"] and receipt["output_order"] == 0
               clean = MainPipeline(effective).run("clean")
               cleaned = ArtifactRef(**clean["artifacts"][0])
               assert len(list(store.iter_rows(cleaned))) == 2
@@ -187,7 +257,9 @@ jobs:
               print(json.dumps({"status": "passed", "scope": "synthetic_L0_L1_no_GPU_exact",
                                 "logical_partitions": 2, "explicit_empty_partition": True,
                                 "source_local_exact": "disabled_by_Marin_source_profile",
-                                "sublabel_and_per_file_sidecars": "passed", "clean_and_reuse": "passed"}))
+                                "sublabel_and_per_file_sidecars": "passed", "clean_and_reuse": "passed",
+                                "uncapped_text_file_inputs": "passed", "empty_attribute_proof_and_join": "passed",
+                                "reordered_attribute_ids_rejected": True, "partial_bundle_recovery": "passed"}))
           PY
       - name: Export immutable candidate archive
         shell: bash

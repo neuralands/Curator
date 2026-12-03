@@ -12,6 +12,26 @@
 
 新 partitioned 路线的文件任务、frame、外部排序、磁盘 occurrence/DF 索引和逐片属性关联见 [SCALING](SCALING.md)。Marin 的稀疏属性与本版 dense occurrence 过渡明确区分；全局 Exact/MinHash 是逻辑独立分支，当前顺序调用不宣称已获得并行加速。默认 bounded 保留，GPU/规模与正式 Pool/Eval 各自等待真实证据。历史 CPU/标签/环境报告不能替代这次目录迁移和 infra 修改后的集成回归。
 
+### Sublabel 验收
+
+静态与 CPU 契约覆盖原字段、路径、代码块、unknown、多标签、政策身份和嵌套证据。447f164 的真实 Linux NeMo Normalize/Clean 已验证 Code 来源配方、P=2 的空片、逐文件标签和跨 run 复用；真实来源及规模仍须单独验收，不能把 `language=en` 当成编程语言。
+
+### 统一环境验收
+
+447f164 的 CPU214/GPU284 实际安装包均通过干净构建及依赖检查；两种运行组的固定 Marin Python/native wheel SHA 完全相同。CPU 实际执行原生 Reader/Stage/Writer、Xenna worker 与异常回传。当前又补齐 fsspec 直接依赖声明，联合锁的有效包版本不变，最终提交仍复跑。真实 GPU、宿主驱动及 registry 发布尚未通过；CI archive/image ID 不是发布 digest。[环境身份](ENVIRONMENT.md)。
+
+### 仓库设计与目录迁移验收
+
+实际迁入 core/infra/orchestration/registry/shared/stages，更新配置、CLI、工厂模块名、链接和语义闭包。旧模块入口转发同一实现，orchestration 包单独重导出旧 OperationRunner；来源/标签旧配置路径是符号链接。447f164 的 Linux 主线与缓存通过，后续修改继续复验。[维护位置与兼容规则](REPOSITORY_DESIGN.md)。
+
+### Marin Infra 对齐验收
+
+本地 CPU 对照包括固定上游题答/轨迹函数、5000 个分区路由、MinHash 默认值、16个 fuzzy 例外、Unicode 空白与磁盘 DF/证据；明确区别 pure-function/契约与原生执行。447f164 的真实 NeMo 主线已写出固定 P=2 和空片并保持标签、cohort 与顺序。新增文件输入、空属性完成证据、错序 join 和完整通道恢复在最终提交 CI 复验。Native GPU、生产大簇、分布式排序、共享盘故障与 TB 规模仍待证据；dense occurrence 属性是当前过渡，未伪称 Marin 稀疏物理格式。[逐项执行边界](SCALING.md)。
+
+### Pipeline 图验收
+
+矢量 SVG 已渲染复查：两次 Exact、两种顺序、source/shard/ID、检测属性与删除、独立方法分支、L2 无评分/聚类/token、L3 两种表示、CLIMB 四步均显式标明。图展示逻辑依赖，当前全局检测顺序执行；源内按键 exact 可在最终物理布局前完成。图不授予运行、规模或训练资格。[主图](assets/main-pipeline.svg)。
+
 ## 0.13 所有层级的逐文件标签（2026-12-03）
 
 新产物的每个原件和 Parquet 分片都有独立标签，由统一提交器生成；总目录与 L0 总表继续保留。发布检查升级为1.3，层级语义仍为2.0。Marin 的来源转换、normalize、来源例外、去重/去污算法与参数均未改动；这部分是项目标签/追踪契约，不能作为新增 Marin 算法验收结论。[字段、贡献接口和历史版本规则](FILE_LABELS.md)。

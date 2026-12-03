@@ -288,7 +288,15 @@ class CurationOperations:
             return profiles[source]
 
         try:
-            index.prepare(self.store, parent, normalized=True, text_cap=policy["limits"]["maximum_document_chars"])
+            cap, verification = policy["minhash"]["text_cap_chars"], policy["limits"]["maximum_document_chars"]
+            index.prepare(
+                self.store,
+                parent,
+                normalized=True,
+                include_text=True,
+                text_cap=max(cap, verification) if cap is not None else None,
+                verification_chars=verification,
+            )
             arguments = {
                 "target_bytes": settings["batch_decoded_bytes"],
                 "shard_rows": self.config["artifact_io"]["partition_shard_rows"],

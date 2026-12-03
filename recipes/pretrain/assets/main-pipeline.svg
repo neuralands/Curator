@@ -119,8 +119,8 @@
 <text x="1472" y="2328" font-size="34" font-weight="700" fill="#087a67" style="fill:#087a67" text-anchor="start">L2 · Dedup + Decontam</text>
 <text x="1472" y="2374" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">通过完整验收：无评分 / 无聚类 / 未分词</text>
 <path d="M1835 2210V2280" fill="none" stroke="#087a67" stroke-width="4" marker-end="url(#green)"/>
-<text x="112" y="2350" font-size="27" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">Exact / MinHash 是逻辑检测分支；当前按主线顺序提交，图不宣称并行性能已验收。</text>
-<text x="112" y="2394" font-size="27" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">每片都有完成证据，空数据片也写属性文件；Curator 当前为逐 occurrence dense 属性，规模状态见 SCALING。</text>
+<text x="112" y="2420" font-size="27" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">Exact / MinHash 是逻辑检测分支；当前按主线顺序提交，图不宣称并行性能已验收。</text>
+<text x="112" y="2460" font-size="27" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">每片都有完成证据，空数据片也写属性文件；Curator 当前为逐 occurrence dense 属性，规模状态见 SCALING。</text>
 <path d="M152 2476V2530" fill="none" stroke="#087a67" stroke-width="4" marker-end="url(#green)"/>
 <rect x="64" y="2530" width="2200" height="440" rx="18" fill="white" stroke="#cbdce8" stroke-width="2"/>
 <rect x="104" y="2560" width="96" height="72" rx="14" fill="#e6f1f2" stroke="none" stroke-width="2"/>

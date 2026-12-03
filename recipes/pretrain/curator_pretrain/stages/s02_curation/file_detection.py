@@ -64,14 +64,21 @@ class DetectionIndex:
             msg = "Detection scratch quota exhausted; no detection result is published"
             raise ContractError(msg)
 
-    def prepare(
-        self, store: ArtifactStore, parent: ArtifactRef, *, normalized: bool, text_cap: int | None = None
+    def prepare(  # noqa: PLR0913
+        self,
+        store: ArtifactStore,
+        parent: ArtifactRef,
+        *,
+        normalized: bool,
+        include_text: bool = False,
+        text_cap: int | None = None,
+        verification_chars: int | None = None,
     ) -> None:
         columns = {"trace_record_id", "trace_content_hash", "trace_source_id", "trace_source_locator"}
         self.paths = sorted((store.root / parent.relative_path / "data").glob("*.parquet"))
         for file, path in enumerate(self.paths):
             with pq.ParquetFile(path) as parquet:
-                selected = columns | ({"text", "trace_keep_fuzzy_duplicates"} if text_cap else set())
+                selected = columns | ({"text", "trace_keep_fuzzy_duplicates"} if include_text else set())
                 selected |= {name for name in parquet.schema_arrow.names if name.startswith("trace_normalize_")}
                 ordinal = 0
                 for batch in parquet.iter_batches(
@@ -92,11 +99,11 @@ class DetectionIndex:
                         else:
                             position = f"{locator.get('row_group', 0):020d}:{locator['row_index']:020d}"
                         payload = None
-                        if text_cap:
+                        if include_text:
                             payload = canonical_json(
                                 {
                                     **row,
-                                    "text": row["text"][:text_cap],
+                                    "text": row["text"] if text_cap is None else row["text"][:text_cap],
                                     "original_text_chars": len(row["text"]),
                                 }
                             ).decode()
@@ -110,7 +117,11 @@ class DetectionIndex:
                                 file,
                                 ordinal,
                                 payload,
-                                min(len(row["text"]), text_cap) if text_cap else 0,
+                                min(len(row["text"]), verification_chars)
+                                if include_text and verification_chars is not None
+                                else len(row["text"])
+                                if include_text
+                                else 0,
                             )
                         )
                         ordinal += 1
@@ -130,12 +141,14 @@ class DetectionIndex:
         self.count = self.db.execute("SELECT COUNT(*) FROM documents").fetchone()[0]
         self.quota()
 
-    def input_tasks(self, *, text_chars: int | None, target_bytes: int, shard_rows: int) -> list:
+    def input_tasks(
+        self, *, text_chars: int | None, target_bytes: int, shard_rows: int, include_text: bool = False
+    ) -> list:
         from nemo_curator.stages.deduplication.id_generator import CURATOR_DEDUP_ID_STR
         from nemo_curator.stages.text.io.writer.parquet import ParquetWriter
         from nemo_curator.tasks import DocumentBatch, FileGroupTask
 
-        destination = self.folder / ("text-input" if text_chars else "id-input")
+        destination = self.folder / ("text-input" if include_text else "id-input")
         writer = ParquetWriter(path=str(destination), write_kwargs={"compression": "zstd"})
         tasks, rows, size = [], [], 0
 
@@ -152,9 +165,16 @@ class DetectionIndex:
 
         for number, content, body in self.db.execute("SELECT numeric_id,hash,body FROM documents ORDER BY numeric_id"):
             row = {CURATOR_DEDUP_ID_STR: number, "trace_content_hash": content}
-            if text_chars:
-                row["text"] = json.loads(body)["text"][:text_chars]
+            if include_text:
+                if body is None:
+                    msg = "MinHash input requires text retained in the occurrence map"
+                    raise ContractError(msg)
+                text = json.loads(body)["text"]
+                row["text"] = text if text_chars is None else text[:text_chars]
             measured = len(canonical_json(row))
+            if measured > target_bytes:
+                msg = "One signature input exceeds its task byte budget; increase resources explicitly, never truncate"
+                raise ContractError(msg)
             if rows and (size + measured > target_bytes or len(rows) >= shard_rows):
                 flush()
             rows.append(row)
@@ -247,6 +267,11 @@ def native_exact(index: DetectionIndex, *, target_bytes: int, shard_rows: int) -
     ).fetchone():
         msg = "Native exact must retain exactly one representative for every content ID"
         raise ContractError(msg)
+    if index.db.execute(
+        "SELECT 1 FROM (SELECT hash,min(numeric_id) AS expected FROM documents GROUP BY hash) e JOIN winners w USING(hash) WHERE e.expected!=w.representative LIMIT 1"
+    ).fetchone():
+        msg = "Native exact representative differs from the frozen first-occurrence priority"
+        raise ContractError(msg)
     index.quota()
 
 
@@ -300,7 +325,9 @@ def native_fuzzy(index: DetectionIndex, policy: dict, *, target_bytes: int, shar
     from curator_pretrain.stages.s02_curation.marin_nemo import MarinLSHStage, MarinMinHashStage
 
     params = MinHashParams(**policy["minhash"])
-    tasks = index.input_tasks(text_chars=params.text_cap_chars, target_bytes=target_bytes, shard_rows=shard_rows)
+    tasks = index.input_tasks(
+        text_chars=params.text_cap_chars, target_bytes=target_bytes, shard_rows=shard_rows, include_text=True
+    )
     index.db.execute("CREATE TABLE signatures (numeric_id INTEGER PRIMARY KEY) WITHOUT ROWID")
     index.db.execute("CREATE TABLE vertices (numeric_id INTEGER PRIMARY KEY) WITHOUT ROWID")
     index.db.execute("CREATE TABLE components (numeric_id INTEGER PRIMARY KEY, label TEXT NOT NULL) WITHOUT ROWID")
@@ -383,8 +410,11 @@ def verify_file_clusters(index: DetectionIndex, policy: dict, keep_fuzzy: Callab
                 "trace_record_id": row["trace_record_id"],
                 "dup_cluster_id": cluster_id,
                 "candidate_cluster_size": count,
-                "text_truncated": row["original_text_chars"] > minhash.text_cap_chars,
-                "compared_prefix_chars": min(row["original_text_chars"], minhash.text_cap_chars),
+                "text_truncated": minhash.text_cap_chars is not None
+                and row["original_text_chars"] > minhash.text_cap_chars,
+                "compared_prefix_chars": row["original_text_chars"]
+                if minhash.text_cap_chars is None
+                else min(row["original_text_chars"], minhash.text_cap_chars),
                 "cc_converged": True,
                 "cc_backend": "nemo_cugraph",
             }

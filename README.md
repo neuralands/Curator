@@ -43,7 +43,7 @@
 
 **L3 保留正文与 Qwen tokenized 两份 Parquet 产物**；训练分词在评分和聚类完成后进行，tokenized 版固定引用原正文版本。
 
-> **当前边界：** 正式入口使用 NeMo Stage 编排，Linux 集成与后续 Workflow 仍待验证/接入；正式 eval 未到位的步骤保持等待。
+> **当前边界：** 正式入口使用 NeMo Stage 编排；CPU、GPU、规模与层级准入的逐项证据见 [联合验收记录](recipes/pretrain/MARIN_ALIGNMENT.md#015-五项联合验收范围候选)。未取得实际 GPU、完整 Pool/Eval 或模型证据的步骤继续等待。
 
 **NeMo Curator helps ML engineers and data teams build repeatable, GPU-accelerated pipelines that load, filter, deduplicate, and transform large text, image, video, and audio datasets for AI training.** Run the same pipeline on a laptop or across a multi-node Ray cluster.
 
