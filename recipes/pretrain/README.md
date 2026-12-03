@@ -247,7 +247,7 @@ python -m curator_pretrain run --config /absolute/path/main.json \
 
 `--until normalize` 表示处理到归一化 L1 后停止；也可在新运行直接使用它，管线仍先独立保存 L0。
 
-退出码为 0 只表示命令完成到其声明的边界；是否等待、是否具备训练条件仍读取输出状态。参数或配置错误通常返回 2，应先修正原因再重跑。
+退出码为 0 只表示命令完成到其声明的边界；是否等待、是否具备训练条件仍读取输出状态。参数或配置错误通常返回 2，应先修正原因再重跑。程序调用 `MainPipeline.run` 必须检查 `target_satisfied`：失败或阻塞时 `artifacts` 仍可能列出可恢复的上游产物，不能仅凭非空列表或行数判断目标成功；CLI 对失败/阻塞目标分别返回 2/3。
 
 命令输出中的 `pipeline_run_id` 是本次逻辑运行身份；`artifacts` 列表引用各来源的归一化 L1；`status` 应为 `stopped_after_normalize`。保存这些实际身份，后续不要靠目录修改时间猜输入版本。
 

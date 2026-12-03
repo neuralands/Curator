@@ -6,14 +6,16 @@
 
 | 目标 | 用途 | 发布状态 |
 | --- | --- | --- |
-| CPU / `cpu` | L0、CPU Reader/来源构造、规则处理、追踪、适用的去污内核与参考计算 | 当前候选安装214包，依赖、原生 JSONL/Parquet 管线和 Xenna worker/异常回传已有证据；最终主线回归进行中，真实来源和发布另验 |
+| CPU / `cpu` | L0、CPU Reader/来源构造、规则处理、追踪、适用的去污内核与参考计算 | 当前候选安装214包，依赖、原生 JSONL/Parquet、Xenna worker/异常回传和下述主线回归通过；真实来源和发布另验 |
 | GPU / `cuda13` | 上述能力及 NeMo 原生源内 exact、跨源 exact/fuzzy、图连通分量 | 当前候选安装284包，干净构建和依赖检查已有证据；真实 GPU 算子、驱动/ABI 与发布仍待验收 |
 
 已验证的构建源码为 `3ab067e6fb774d471ee57a23ab9a5589fd2260e9`，联合锁 SHA-256 为 `aaf09f306df8e1b5cef80e6b5475e18f103887ebbfb50bf94f90f04773cf9dd5`。[完整 CI](https://github.com/neuralands/Curator/actions/runs/47156279970)含 CPU/GPU 两份紧凑报告与独立镜像归档；该批次归档保留至2026-12-10，报告保留至2026-12-17。两种目标构建的 pinned Marin Python/native wheel 字节 SHA 完全一致。CI 产物是候选交付，不是已经发布的 registry 引用；正式发布后另登记 digest、真实 GPU 验收及适用范围。
 
-当前 **0.15 候选**增加 Marin 分区键所需 `msgspec=0.20.0` 并更新 recipe；联合锁共286项解析条目，SHA-256 为 `238de8f78096ea6a16d05a0dda26a58c3c1867fcb556e58bb4b4085194b58964`。解析条目数不是每个运行组实际安装数。fsspec 直接依赖声明已补齐，已选包版本不变。最终主线回归固定实际源码、联合锁和运行组，单独检查任务目标、属性关联、完整恢复及失败前缀保留。
+当前 **0.15 候选**增加 Marin 分区键所需 `msgspec=0.20.0` 并更新 recipe；联合锁共286项解析条目，SHA-256 为 `238de8f78096ea6a16d05a0dda26a58c3c1867fcb556e58bb4b4085194b58964`。解析条目数不是每个运行组实际安装数。fsspec 直接依赖声明已补齐，已选包版本不变。源码 `6ce0b4364f36d63af6570e01d3cdc9d8bf254a47` 的 [完整 CI](https://github.com/neuralands/Curator/actions/runs/47200705386)通过两组干净构建/依赖检查，以及真实 NeMo CPU 主线：P=2/空片、Normalize/Clean 目标状态、子标签/逐文件标签、跨 run 复用、文件属性关联及错序拒绝、完整通道恢复、外部 merge/spill 配额和读取中途失败的前缀保留。该批 CPU214/GPU284 包，原生 wheel SHA 相同；合成样例不授予正式 L2。
 
-历史 [447f164 CI](https://github.com/neuralands/Curator/actions/runs/47186022475)的构建、Normalize/P=2/空片、标签及复用证据继续保留；**其中 Clean 的通过标记无效**：旧断言只检查返回行数，未检查 `target_satisfied`，误用了失败后保留的上游产物。当前回归已增加目标状态断言并修复流式任务 ID；历史标记不能作为 Clean 验收。真实 GPU 与 registry 发布仍独立验收。
+CI 对 `cpu/cuda13` 两组执行相同公共 CPU 路线，输出 `common_semantics_sha256`；汇总时核对正文、内容 ID、来源业务 ID、语言、类型和子标签的摘要一致，并检查 Clean 后仍一致。它验证两组必要 Pandas 差异下的公共路径，**不执行 GPU 算子**。最终记录应引用实际报告的源码和运行组，不能因名称是 cuda13 就标成 GPU 已验收。
+
+历史 [447f164 CI](https://github.com/neuralands/Curator/actions/runs/47186022475)的构建、Normalize/P=2/空片、标签及复用证据继续保留；**其中 Clean 的通过标记无效**：旧断言只检查返回行数，未检查 `target_satisfied`，误用了失败后保留的上游产物。6ce0b43 已修复流式任务 ID 并通过目标状态检查；历史标记不能作为 Clean 验收。真实 GPU 未获资源、私有发布凭据接口返回 HTTP 500，二者均未验收，不登记虚构 digest。
 
 ## 哪些版本跟随 Marin，哪些确实不能同装
 
@@ -56,7 +58,7 @@ crater image build dockerfile --file /absolute/output/cpu.Dockerfile --name <new
 
 `--profile` 是 cpu/cuda13 的运行组；`--revision` 固定实际源码；`--output` 必须是仓库外的新文件；name/tag 是本次新候选身份，不能覆盖正在使用的标签。渲染后的 Dockerfile 无需本地构建上下文，按固定 commit 获取代码。常规 Docker 可用 `docker build --platform linux/amd64 - < /absolute/output/cpu.Dockerfile`。
 
-[Pretrain runtime image](../../.github/workflows/pretrain-runtime.yml) 在相关 PR 上分别构建 CPU/GPU 镜像，也可手动选择运行组。紧凑的 `pretrain-runtime-<profile>-<run>` 报告保留14天，含日志、安装包、原生 wheel、系统清单及 image ID；通过构建后的候选 Docker archive 与 SHA 单独保存为 `pretrain-image-<profile>-<run>`，保留7天，需在过期前移入已授权的持久化镜像仓库。archive SHA、CI image ID 与 registry 发布 digest 是不同身份。CPU job 另运行原生 JSONL/Parquet Reader、Modify/Score/Filter/Writer、Xenna worker 与异常回传；GPU 构建和无设备依赖检查不替代真实 GPU 去重。Crater 原生构建失败且无法读取日志时，保留失败记录，再用独立构建入口取得可检查的错误；不要重复申请相同失败任务。
+[Pretrain runtime image](../../.github/workflows/pretrain-runtime.yml) 在相关 PR 上分别构建 CPU/GPU 镜像，也可手动选择运行组。紧凑的 `pretrain-runtime-<profile>-<run>` 报告保留14天，含日志、安装包、原生 wheel、系统清单及 image ID；通过构建后的候选 Docker archive 与 SHA 单独保存为 `pretrain-image-<profile>-<run>`，保留7天，需在过期前移入已授权的持久化镜像仓库。archive SHA、CI image ID 与 registry 发布 digest 是不同身份。两种运行组都运行公共 JSONL/Parquet Reader、Modify/Score/Filter/Writer、Xenna worker 与异常回传及合成主线；cuda13 组内的 CPU 用例和无设备依赖检查不替代真实 GPU 去重。Crater 原生构建失败且无法读取日志时，保留失败记录，再用独立构建入口取得可检查的错误；不要重复申请相同失败任务。
 
 ## 贡献者在 Crater 怎样使用
 

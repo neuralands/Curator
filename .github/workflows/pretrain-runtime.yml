@@ -59,8 +59,7 @@ jobs:
           docker run --rm --entrypoint cat curator-runtime:candidate \
             /opt/curator-runtime/runtime-system-packages.txt > "$RUNNER_TEMP/runtime-system-packages.txt"
           docker image inspect curator-runtime:candidate > "$RUNNER_TEMP/image-inspect.json"
-      - name: Execute native CPU readers, stages and workers
-        if: matrix.profile == 'cpu'
+      - name: Execute common CPU readers, stages and workers in this runtime
         timeout-minutes: 10
         shell: bash
         run: |
@@ -115,7 +114,6 @@ jobs:
               print(json.dumps({"status": "passed", "native_pipeline": results, "worker_exception": "passed"}))
           PY
       - name: Check migrated main pipeline and partitioned source contract
-        if: matrix.profile == 'cpu'
         timeout-minutes: 15
         shell: bash
         run: |
@@ -129,7 +127,7 @@ jobs:
           from curator_pretrain.orchestration.config import load_config
           from curator_pretrain.orchestration.pipeline import MainPipeline
           from curator_pretrain.core.artifacts import ArtifactStore
-          from curator_pretrain.core.contracts import ArtifactRef
+          from curator_pretrain.core.contracts import ArtifactRef, digest
           from curator_pretrain.shared.paths import RECIPE_DIR
           for old, new in (
               ("config", "orchestration.config"), ("pipeline", "orchestration.pipeline"),
@@ -179,6 +177,9 @@ jobs:
               assert all(row["level"] == "L1" and row["language"] == "en" for row in rows)
               assert all("code_language:python" in row["sublabels"] for row in rows)
               assert all("sublabel_evidence" in row for row in rows)
+              common_semantics = sorted(
+                  ({key: row[key] for key in ("text", "id", "source_id", "language", "data_types", "sublabels")}
+                   for row in rows), key=lambda row: row["source_id"])
               labels = list((store.root / ref.relative_path / "labels/data").glob("*.parquet"))
               assert len(labels) == 2
               # A bounded reader must use the native parent's fan-out IDs;
@@ -268,8 +269,11 @@ jobs:
               clean = MainPipeline(effective).run("clean")
               assert clean["target_satisfied"], clean["nodes"]
               cleaned = ArtifactRef(**clean["artifacts"][0])
-              assert len(list(store.iter_rows(cleaned))) == 2
-              assert all("code_language:python" in row["sublabels"] for row in store.iter_rows(cleaned))
+              clean_rows = list(store.iter_rows(cleaned))
+              assert len(clean_rows) == 2
+              assert sorted(
+                  ({key: row[key] for key in ("text", "id", "source_id", "language", "data_types", "sublabels")}
+                   for row in clean_rows), key=lambda row: row["source_id"]) == common_semantics
               from curator_pretrain.infra.external_sort import sorted_rows
               sort_input = root / "sort-input.parquet"
               schema = pa.schema([("key", pa.int64()), ("payload", pa.string())])
@@ -309,6 +313,7 @@ jobs:
               assert evidence and any(pq.ParquetFile(path).metadata.num_rows == 1 for path in evidence)
               assert all(not (path.parent / "receipt.json").exists() for path in evidence)
               print(json.dumps({"status": "passed", "scope": "synthetic_L0_L1_no_GPU_exact",
+                                "common_semantics_sha256": digest(common_semantics),
                                 "logical_partitions": 2, "explicit_empty_partition": True,
                                 "source_local_exact": "disabled_by_Marin_source_profile",
                                 "sublabel_and_per_file_sidecars": "passed", "clean_and_reuse": "passed",

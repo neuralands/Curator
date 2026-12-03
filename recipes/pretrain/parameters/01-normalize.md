@@ -30,7 +30,7 @@
 | `execution.sort_merge_fan_in` | 整数2–128，默认16；单次 merge 同时打开的 run 数。增大会减少 merge 轮次，同时增加文件句柄和解码缓冲。 |
 | `execution.spill_quota_bytes` | 正整数，默认68719476736字节（64GiB）；单任务 IPC spool、外部排序临时文件或单个磁盘计数索引的预算。各自检查，非整个运行/所有原生 shuffle 的总磁盘配额；仍须监测文件系统容量。超限失败，不发布部分结果。 |
 | `execution.task_window` | 整数1–4096，默认64；每次向 NeMo 提交的逻辑任务窗口。完整恢复计划先封存；窗口不改变任务身份、输出顺序和全部必需通道。不是 worker 总数。 |
-| `execution.preflight_sample_records_per_file` | 正整数，默认128条；JSONL、压缩/容器等迭代原件在 preflight 中每文件最多探测的记录数。属于项目工程预算，非 Marin 删除阈值。触及上限后记录数只作为下界，后续文件可延迟正文检查；普通 Parquet 仍读取 footer。调大增加预检 I/O，不能以预检代替正式 Reader 对全部记录的预算、格式和来源契约校验。 |
+| `execution.preflight_sample_records_per_file` | 正整数，默认128条；JSONL、压缩/容器等迭代原件在 preflight 中每文件最多探测的记录数。属于项目工程预算，非 Marin 删除阈值。触及上限后记录数只作为下界，后续文件可延迟正文检查；普通 Parquet 仍读取 footer。条数不是严格字节/耗时上限，空行、成员头和解码页仍受原件 Reader 预算控制。调大增加预检 I/O，不能以预检代替正式 Reader 对全部记录的预算、格式和来源契约校验。 |
 | `limits.max_records / max_input_bytes` | 正整数总量准入预算（条/字节）。bounded 默认5000条/67108864字节、记录最多100000。partitioned 建议文件为 `null`（不设项目总量配额，内部计数仍受有符号64位范围限制），也可显式设正数。单原文件 Reader 预算仍独立执行；null 不表示内存/磁盘无限，也不是规模验收结论。 |
 
 `text_field/id_field` 是源字段映射，`language/data_types/role` 是来源标签，定义见[贡献指南 A2](../README.md#a2-填写配置并在这里决定标签)。HTML/WARC提取后的正文写入 text_field；原件始终保持L0，提取结果才进入normalize。普通Parquet保留物理row group/行号，普通JSONL保留物理行号/字节偏移；压缩/容器记录使用明确的 decoded_leaf offset、成员序号、内容校验与Reader政策哈希，不能把解码偏移当作压缩文件字节偏移。
