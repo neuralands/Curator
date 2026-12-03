@@ -22,6 +22,30 @@
 | `eligible_for_training` | 正式训练准入布尔状态，当前只能为 `false`；技术等级高不代表已进入训练。 |
 | `artifact_id` / `ArtifactRef` | 产物身份；后者包含身份、相对存储位置和 manifest SHA-256。输入必须是真实可验证引用，不能只在 metadata 写名字。 |
 
+## 每个文件怎样链接自己的标签
+
+**任何层级、任何来源的数据集，都为每个原件或正式分片生成一份独立的 Parquet 标签文件。** 总表只作目录，不能用一张全数据集标签表替代这些独立文件。提交器 `Snapshot.commit` 统一生成并验收，贡献者通过主线保存记录标签和 lineage，不另写一套标签发布逻辑。
+
+例如 `data/part-000000.parquet` 对应 `labels/data/part-000000.parquet`；另一分片 `part-000001.parquet` 有自己的标签文件。L0 原件 `raw/000000-source.jsonl.gz` 对应 `labels/raw/000000-source.jsonl.parquet`，原始格式和字节保持不变。标签路径镜像目标目录，将最后一个扩展名替换为 `.parquet`。
+
+| 层级或表示 | 独立标签的内容与连接规则 |
+| --- | --- |
+| **L0 原件** | 每个原文件一行，记录来源、revision、快照、名称、文件顺序、原字节 SHA-256、`data_types/language` 和 `level=L0`；不要求解析原文件内部的记录。 |
+| **L1 归一化数据** | 每个分片保存本文件的逐条 `trace_record_id`、来源、locator、内容 hash、类型/语种和实际记录层级，顺序及行数与目标表一致。 |
+| **L2 去重去污结果** | 继续逐文件保存 L1 的追踪与来源标签；去重/去污依赖保存在固定产物引用中。L2 不增加质量分数、桶或域，也不保存训练 token。 |
+| **L3 正文** | 本文件的基础标签，加实际产生的各路评分、`quality_bucket/cluster_id/domain_id` 等非 payload 列；模型和政策身份仍由本次固定 manifest 与真实报告绑定。 |
+| **L3 tokenized** | 每个 tokenized 分片单独生成标签，绑定它自己的 SHA；保留同一文档 ID、来源、评分/域和 `token_count`，沿父引用回到独立 L3 正文。不能把正文文件的标签直接当成 tokenized 文件的标签。 |
+| **L4 专项数据** | 本文件的 L3 标签及实际已有的专项标签；专项协议、结果及父版本由 manifest 固定。出现这些标签不等于已经通过专项验收。 |
+| **属性和证据表** | `attributes/rejected/errors/decisions/lineage/reports` 的每个分片也独立生成标签；仅有 payload 的报告使用单行文件标签。无分级属性/报告仍无 level，L2 产物中被排除的 L1 记录也仍为 L1。 |
+
+连接有三个层次：**文件用目标路径＋SHA-256 绑定，文件内的记录用稳定 ID 关联，上下游版本用 ArtifactRef＋lineage 连接。** 行序只用于校验同一文件内的完整投影，不能用相同行号连接不同分片或版本。标签不重复存储 `text/input_ids/embedding/source_payload_json/payload_json`；这些内容从绑定的目标文件读取。
+
+每份标签的 Parquet schema metadata 键 `curator_pretrain.file_labels` 独立保存所属 `artifact_id/artifact_kind/artifact_level`、表示、目标路径/SHA/字节数/行数及存储定位。即使脱离总目录，也能判断它绑定哪个文件；记录行的 `level` 与所属产物的 `artifact_level` 分别表达记录和产物的状态。
+
+`file_label_index.parquet` 每个目标文件一行，列出目标和独立标签的路径、SHA、行数及模式；L0 另保留 `source_labels.parquet` 总表。引用式 L0 的标签写入新产物内，记录实际 `raw_object` 定位，不写回或改动外部原件目录。所有新标签与目标进入同一 manifest/文件清单；`inspect` 校验覆盖、SHA、逐条身份/顺序/值，缺失、额外、调换或篡改都拒绝。`trace` 返回 `file_labels` 和 L0 的 `raw_origin.source_file_label` 路径。
+
+改正文、标签或物理分片布局均发布新版本；历史产物不原地补写。这项存储规则不替代任一层级的算法或方法验收。字段完整定义、长文件名处理和写批参数见[逐文件标签契约](FILE_LABELS.md)。
+
 ## L0：完全原始数据
 
 **输入**：尚未按本项目 normalize 的原件。外部号称“clean/high quality”的数据也从这里开始。

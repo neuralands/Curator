@@ -33,6 +33,10 @@
 
 **[L0–L4：每层标签怎么填、何时验收、缺什么就停在哪里 →](recipes/pretrain/LAYERS.md)**
 
+每个原件或正式分片都独立链接一份 Parquet 标签，文件以 SHA 绑定、记录以稳定 ID 关联、版本以 lineage 追溯；[各层怎样链接及保留哪些标签 →](recipes/pretrain/LAYERS.md#每个文件怎样链接自己的标签)。
+
+**[统一环境与镜像：Marin 优先的 CPU/GPU 联合锁、构建、Crater 使用与验收状态 →](recipes/pretrain/ENVIRONMENT.md)**。两种运行目标共享源码和发布规则，必要的 Pandas 差异明确隔离；不使用通用 `all`/vLLM 环境替代 L0–L2 的受控依赖解。
+
 数据层级：**L0 原始 → L1 归一化 → L2 按原数据集与 eval 去重去污（无评分、无聚类）→ L3 评分＋聚类 → L4 专项高质量数据**。层级与四个流程阶段分别记录。
 
 **存储边界：L0 保留上游原始格式和字节（JSONL、WARC、Parquet、压缩包等），附来源、版本和 SHA-256；L1 起的正文及派生数据表统一使用 Parquet。** 封存原件与归一化是两个独立步骤，格式支持范围见[首次贡献指南](recipes/pretrain/START_HERE.md)。

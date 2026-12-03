@@ -20,6 +20,8 @@
 
 **大规模处理：[分片、CPU/内存/I/O 参数与当前扩展边界](SCALING.md)**。0.7.1 修正 raw Parquet 索引列被旧 Pandas 路径丢弃的问题，重新 normalize 的版本规则也在其中。
 
+**运行环境：[Marin 优先的统一 CPU/GPU 锁与镜像指南](ENVIRONMENT.md)**。联合解析 NeMo、recipe 和 pinned dupekit；记录真实镜像/锁/代码身份。构建与运行验收、已发布 digest 分别说明，未发布的候选不作为可选默认环境。
+
 **L0–L2 标准以 [Marin 最终对齐复查](MARIN_ALIGNMENT.md) 为准**：列明固定源码、默认参数、已修正差异、必需/尽力验收及仍未取得的运行证据。不要把“参数已对齐”读成“生产主线已验收”。
 
 **本轮实际执行范围为 L0 → L2。** 先查[来源选择指南](SOURCE_RECIPES.md)与[292 项来源对照表](MARIN_SOURCE_INVENTORY.md)，再选择完整来源配方。Math 的题答、Code 的仓库、Agentic 的消息必须先构造正文，再检查非空、计算内容 ID 和执行源内 exact；标签不等于已经执行了来源配方。后面的 L3/L4、质量与 Data Mix 是独立接口和待验收路线。
@@ -75,21 +77,13 @@ Megatron-LM 训练读取边界可能需要 `.bin/.idx`；正式数据版本仍�
 
 默认 normalize 包含源内 exact，使用原生 GPU 去重，因此需准备当前 checkout 声明的 GPU 去重 extra（本版为 `deduplication_cuda13`）与匹配 CUDA/RAPIDS；不是只装 `text_cpu` 即可。Preflight 从根 `pyproject.toml` 读取实际 CUDA 版本和依赖约束，不将旧 CUDA 12 的测试结果视为本版 GPU 验收。Fuzzy 还需按固定 Marin checkout 构建 dupekit。依赖继续属于可选功能族，不加入 recipe 的无条件依赖；不会为了在本机执行而替换成另一套 CPU 正式算法。
 
-先按根仓库说明在已有 Linux 环境安装当前 fork 的 NeMo，再从同一 Git checkout 安装项目入口。仅安装本目录不会自动准备完整 NeMo/CUDA 环境：
+新运行按[统一环境指南](ENVIRONMENT.md)选择已验收镜像，或显式准备新隔离环境。不要先同步根 `all` 环境再无约束安装 recipe；它会带入与 Marin 数据栈不相容的推理依赖。NeMo 与 recipe 仍从同一 editable checkout 执行，以便追踪实际实现。环境创建与同步遵守仓库 `AGENTS.md`；临时脚本、数据、缓存和输出均在仓库外。
 
-```bash
-cd /absolute/path/Curator
-python -m pip install -e recipes/pretrain
-python -m curator_pretrain --help
-```
-
-`/absolute/path/Curator` 表示你实际的仓库绝对路径。安装使用 editable checkout，以便运行记录能够采集代码版本和正式组件源码。环境创建与同步遵守仓库 `AGENTS.md`；开发检查的临时脚本、数据、缓存和输出放在仓库外，完成后清理。
-
-WARC/HTML 使用该 fork 的 `text_cpu` 可选依赖及所选提取器；读取 `.zst/.zstd` 时再在同一已有环境安装 `python -m pip install -e 'recipes/pretrain[raw_readers]'`。ZIP/TAR、gzip/bz2/xz 使用标准库/fsspec。缺少所选格式的依赖会在预检查或读取时阻止发布，不回退到另一种正文算法。
+联合环境显式声明 WARC/HTML 所需原生提取依赖及所选提取器，recipe 的 `raw_readers` 提供 zstandard。ZIP/TAR、gzip/bz2/xz 使用标准库/fsspec。缺少所选格式依赖时仍停止，不回退为其他正文算法。通用 NeMo `text_cpu/text_cuda13` 安装入口保留，但不是本项目受控镜像的依赖基线。
 
 Crater 外网下载失败时，先在当前命令使用清华、华为或腾讯的 PyPI 镜像；保持相同包版本、wheel 哈希和 TLS 校验，不为解决下载而降低 RAPIDS 版本或替换算法。镜像尚未同步某版本时换镜像；数据/模型仍固定官方 revision 和内容校验，镜像地址只是传输路径。缓存、环境安装与下载日志均在仓库外，避免更改共享实例的全局镜像配置。
 
-项目的 PyArrow 约束为 `>=23,<24`，与当前 Curator/RAPIDS 上限对齐；已有根锁文件环境可用 `pip install --no-deps -e recipes/pretrain` 保留依赖。使用 `uv sync` 时先同步根环境，再安装 recipe；重新同步后可能需要重装这个独立附加包。
+项目 PyArrow 约束仍为 `>=23,<24`；联合锁与 Marin 一致固定23.0.1。兼容性由同一锁和实际依赖检查确认，不能靠 `--no-deps` 混装解决。`environment-report --check-dependencies` 输出实际版本和构建身份；它不代替 NeMo/GPU 与数据层级验收。
 
 下面所有 `/absolute/path/...` 和 `<...>` 都需要替换为真实路径或运行返回的身份。模板的 `tracking_root` 指向个人空间占位路径；Crater 使用已核实的 `/mnt/shared/user/<用户名>/...`。未经用户明确授权，`/mnt/shared/team/Data` 及其全部别名/后代路径只读，不向其中试写、建目录、同步或修改权限。团队 eval 的约定位置是 `/mnt/shared/team/Data/Curator/eval_bench`；路径约定不构成写授权，具体任务获准的操作也不能扩大到 L0–L4 或其他目录。recipe 的不可变快照以 ArtifactRef 指向个人 `tracking/sources` 或 `tracking/artifacts`；目录名不会自动授予等级。数据、模型、checkpoint 和运行结果均位于源码仓库外。
 

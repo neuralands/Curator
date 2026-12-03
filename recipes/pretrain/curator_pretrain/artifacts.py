@@ -135,6 +135,8 @@ def capture_code(repository: Path, recipe_dir: Path) -> tuple[dict[str, Any], by
     versions = {}
     for name in (
         "numpy",
+        "numba",
+        "setuptools",
         "pyarrow",
         "pydantic",
         "xxhash",
@@ -204,6 +206,9 @@ def capture_code(repository: Path, recipe_dir: Path) -> tuple[dict[str, Any], by
         "python": platform.python_version(),
         "platform": platform.platform(),
     }
+    from .environment import environment_identity
+
+    code["runtime_environment"] = environment_identity(recipe_dir)
     return code, patch, sources
 
 

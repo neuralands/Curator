@@ -116,4 +116,5 @@ def semantic_code(repository: Path, source: Path, audit: dict[str, Any]) -> dict
         "native_modules_sha256": audit["native_modules_sha256"],
         "python": audit["python"],
         "platform": audit["platform"],
+        "runtime_environment": audit.get("runtime_environment"),
     }

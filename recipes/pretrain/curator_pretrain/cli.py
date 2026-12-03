@@ -118,6 +118,10 @@ def _parser() -> argparse.ArgumentParser:
         "model-defaults", help="Inspect effective model references without downloads or execution"
     )
     models.add_argument("--config", type=Path, required=True)
+    environment = commands.add_parser(
+        "environment-report", help="Show runtime/lock/image evidence and optional dependency checks"
+    )
+    environment.add_argument("--check-dependencies", action="store_true")
     inspect = commands.add_parser("inspect", help="Verify a committed artifact and show its manifest")
     inspect.add_argument("--root", type=Path, required=True)
     inspect.add_argument("--artifact-id", required=True)
@@ -238,6 +242,7 @@ def _command(args: argparse.Namespace) -> dict:
             args.resume_run_id,
         ).run("ingest")
     readers = {
+        "environment-report": lambda: _environment_report(args),
         "model-defaults": lambda: model_choices(load_config(args.config, check_files=False, require_sources=False)),
         "status": lambda: ExecutionJournal.status(args.root, args.run_id),
         "cache-explain": lambda: explain_node(args.root, args.run_id, args.node_id),
@@ -265,6 +270,12 @@ def _command(args: argparse.Namespace) -> dict:
     return readers[args.command]() if args.command in readers else _pipeline_command(args)
 
 
+def _environment_report(args: argparse.Namespace) -> dict:
+    from .environment import environment_report
+
+    return environment_report(RECIPE_DIR, check_dependencies=args.check_dependencies)
+
+
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     try:
@@ -273,6 +284,8 @@ def main(argv: list[str] | None = None) -> int:
         if result.get("target_satisfied") is False:
             return 2 if result["status"] == "failed_target_unmet" else 3
         if args.command == "preflight" and result["errors"]:
+            return 2
+        if args.command == "environment-report" and result["errors"]:
             return 2
     except ExecutionBlockedError as exc:
         print(f"{type(exc).__name__}: {exc}", file=sys.stderr)
