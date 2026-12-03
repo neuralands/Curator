@@ -4,6 +4,8 @@
 
 同文件的 `automation` 是工程协调器配置；各键的定义、秒/次数/并发单位、建议值和失败行为见 [AUTOMATION.md](../AUTOMATION.md#所有权与参数)。它不修改下表的 Marin 处理语义。
 
+来源子标签的独立建议文件为 [sublabel-profiles.json](../configs/sublabel-profiles.json)，选择、字段、词表、别名、路径及代码块规则的每个参数见 [SUBLABELS.md](../SUBLABELS.md)。它在本阶段从原始 payload 提取；仅是项目标签扩展，不改变 Marin 正文、去重、去污政策。未确定标签保留 unknown，不丢弃数据。
+
 | 参数 | 定义、建议值与调整规则 |
 | --- | --- |
 | `normalize.text_conversion` | 固定 `utf8_replace_else_str`：bytes 用 UTF-8 replacement 解码，其他非空值用 str；缺失/纯空白正文排除。 |

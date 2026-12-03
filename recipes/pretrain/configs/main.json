@@ -25,6 +25,7 @@
       ],
       "upstream_level": null,
       "processing_profile": null,
+      "sublabel_profile": null,
       "reader": null
     }
   ],
@@ -36,5 +37,6 @@
   "processing_profiles": null,
   "eval_catalog": null,
   "stage_parameters": null,
-  "source_recipes": null
+  "source_recipes": null,
+  "sublabel_profiles": null
 }

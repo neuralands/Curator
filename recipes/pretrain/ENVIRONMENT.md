@@ -50,6 +50,8 @@ crater image build dockerfile --file /absolute/output/cpu.Dockerfile --name <new
 
 `--profile` 是 cpu/cuda13 的运行组；`--revision` 固定实际源码；`--output` 必须是仓库外的新文件；name/tag 是本次新候选身份，不能覆盖正在使用的标签。渲染后的 Dockerfile 无需本地构建上下文，按固定 commit 获取代码。常规 Docker 可用 `docker build --platform linux/amd64 - < /absolute/output/cpu.Dockerfile`。
 
+[Pretrain runtime image](../../.github/workflows/pretrain-runtime.yml) 在相关 PR 上独立构建 CPU 镜像，并保留构建日志、实际安装包、原生 wheel、基础系统包和 image ID；也可手动选择运行组。CI 的本地 image ID 不是 registry 发布 digest，构建成功不替代真实 worker/GPU、来源和层级验收。Crater 原生构建失败且无法读取日志时，保留失败记录，再用这一独立构建入口取得可检查的错误；不要重复申请相同失败任务。
+
 ## 贡献者在 Crater 怎样使用
 
 1. 从已验收发布记录选择正确的 CPU/GPU 镜像并固定 digest。不能用 `latest` 代替发布身份；未有 GPU 验收的候选不作为默认主线环境。

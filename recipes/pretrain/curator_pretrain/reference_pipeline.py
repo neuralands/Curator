@@ -151,6 +151,7 @@ class ReferencePipeline(TrackedRun):
         parameters["processing_profile"] = profile
         parameters["reader"] = source["reader"]
         parameters["source_recipe"] = source["resolved_source_recipe"]
+        parameters["sublabel_policy"] = source["resolved_sublabel_profile"]
         return self._execute("normalize:" + source["source_id"], parameters, (raw,), apply)
 
     def _clean(self, source: dict[str, Any], normalized: ArtifactRef) -> ArtifactRef:

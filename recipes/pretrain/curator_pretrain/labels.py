@@ -6,6 +6,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from .contracts import PROTECTED_COLUMNS, ArtifactRef
+from .sublabels import LABEL_FIELDS as SUBLABEL_FIELDS
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -16,6 +17,7 @@ POLICY_LABEL_FIELDS = frozenset(
 BASE_LABEL_FIELDS = (
     PROTECTED_COLUMNS
     | POLICY_LABEL_FIELDS
+    | SUBLABEL_FIELDS
     | frozenset(
         {
             "id",

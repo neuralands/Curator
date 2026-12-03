@@ -34,6 +34,7 @@ from .source_readers import (
     reject_eval_reference,
 )
 from .source_recipes import input_relative_name
+from .sublabels import Sublabeler, load_sublabel_profiles, resolve_sublabel_profile
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -134,6 +135,9 @@ def normalize_records(  # noqa: PLR0913
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     policy = policy or {"bare": False, "drop_fields": [], "max_whitespace_run_chars": 128}
     reader_hash = digest(reader_policy(source.get("reader")))
+    sublabels = Sublabeler(
+        source.get("resolved_sublabel_profile") or resolve_sublabel_profile(source, load_sublabel_profiles())
+    )
     rows, errors = [], []
     for locator, record_payload, record_issue in records:
         payload, error = record_payload, record_issue
@@ -166,6 +170,14 @@ def normalize_records(  # noqa: PLR0913
             "trace_keep_fuzzy_duplicates": profile["policy"]["dedup"]["keep_fuzzy_duplicates"] if profile else False,
         }
         text = payload.get(source.get("text_field", "text")) if isinstance(payload, dict) else None
+        text = (
+            text.decode("utf-8", errors="replace")
+            if isinstance(text, bytes)
+            else str(text)
+            if text is not None
+            else None
+        )
+        base.update(sublabels(original, text))
         if error or not isinstance(payload, dict):
             errors.append(
                 {
@@ -178,7 +190,6 @@ def normalize_records(  # noqa: PLR0913
         if text is None:
             errors.append({**base, "reason_code": "empty_text", "normalization_outcome": "reject"})
             continue
-        text = text.decode("utf-8", errors="replace") if isinstance(text, bytes) else str(text)
         if not text.strip():
             errors.append({**base, "reason_code": "empty_text", "normalization_outcome": "reject"})
             continue

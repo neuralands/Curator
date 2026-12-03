@@ -32,7 +32,9 @@ def environment_identity(recipe: Path) -> dict:
             msg = "Unsupported runtime build manifest"
             raise ContractError(msg)
     declaration = os.environ.get("CURATOR_IMAGE_REFERENCE")
-    if declaration and not re.fullmatch(r"[a-zA-Z0-9_./:-]+(?:@sha256:[0-9a-f]{64})?", declaration):
+    if declaration and (
+        "://" in declaration or not re.fullmatch(r"[a-zA-Z0-9_./:-]+(?:@sha256:[0-9a-f]{64})?", declaration)
+    ):
         msg = "CURATOR_IMAGE_REFERENCE must be an image reference without credentials or a URL scheme"
         raise ContractError(msg)
     lock_sha = file_sha256(lock) if lock.is_file() else None
@@ -41,7 +43,7 @@ def environment_identity(recipe: Path) -> dict:
         "lockfile_sha256": lock_sha,
         "build_manifest_sha256": file_sha256(BUILD_MANIFEST) if build is not None else None,
         "build": build,
-        "lock_matches_build": build.get("lockfile_sha256") == lock_sha if build else None,
+        "lock_matches_build": bool(lock_sha and build.get("lockfile_sha256") == lock_sha) if build else None,
         "declared_image_reference": declaration,
         "image_reference_origin": "caller_declaration" if declaration else "unknown",
         "image_digest_verified": False,

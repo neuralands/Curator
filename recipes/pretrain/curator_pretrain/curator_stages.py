@@ -20,7 +20,7 @@ from nemo_curator.tasks import DocumentBatch, FileGroupTask
 from .artifacts import RECORD_COLUMN_TYPES, table_from_rows, validate_tracing_columns
 from .contracts import PROTECTED_COLUMNS, ArtifactRef, ContractError
 from .fragments import FragmentContext, new_fragment_folder, seal_fragment
-from .labels import BASE_LABEL_FIELDS, decision_record
+from .labels import BASE_LABEL_FIELDS, SUBLABEL_FIELDS, decision_record
 from .raw_formats import raw_layout
 from .source_adapter import limit_whitespace, normalize_records, read_raw_records
 from .source_readers import ParquetRecordBudget, ReaderOptions, check_parquet_budget, reject_eval_reference
@@ -58,7 +58,12 @@ def write_native_fragment(
     types.update({name: pa.float64() for name in table.column_names if name.startswith("trace_rule_score_")})
     types.update({name: pa.bool_() for name in table.column_names if name.startswith("trace_rule_pass_")})
     for name in set(table.column_names) & set(types):
-        if table.num_rows == 0 or pa.types.is_null(table[name].type) or name.startswith("trace_rule_"):
+        if (
+            table.num_rows == 0
+            or pa.types.is_null(table[name].type)
+            or name.startswith("trace_rule_")
+            or name in SUBLABEL_FIELDS
+        ):
             table = table.set_column(table.schema.get_field_index(name), name, pc.cast(table[name], types[name]))
     if context.channel == "data":
         validate_tracing_columns(table)

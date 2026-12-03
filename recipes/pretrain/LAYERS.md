@@ -84,6 +84,8 @@ L0 保留上游原始格式和字节：JSONL、WARC、Parquet、压缩包等均�
 | `level` / `level_schema_version` / `data_types` / `language` | 本条等级、语义版本、实际内容类型与语种；含义见共用字段。 |
 | `trace_processing_profile` / `trace_processing_profile_sha256` | 所用具名处理政策及其有效语义指纹；记录来源例外的依据。 |
 | `trace_keep_fuzzy_duplicates` | profile 的 fuzzy 保留选择；`true` 不豁免检测、exact 和 eval 去污。 |
+| `sublabels` / `sublabel_evidence` | 原始元数据的标准化子标签及来源证据；缺失时按所选 profile 用路径/代码块规则补标，无法识别保留 unknown。允许多标签，不作为 L3 的质量评分或语义域。 |
+| `sublabel_schema_version` / `trace_sublabel_profile` / `trace_sublabel_policy_sha256` | 子标签协议、实际选择的 profile 和完整政策指纹；有效参数与规则见 [SUBLABELS](SUBLABELS.md)。随记录进入逐文件旁表，L2 及后续保留，不改写历史产物。 |
 
 **提交检查**：业务 ID 全局唯一、追踪字段非空、来源快照真实存在于输入祖先；locator 与原始文件及行范围一致；当前正文非空且内容 hash 正确；等级与 manifest 一致。删除和错误必须保存完整记录、原因与 lineage。真正空输入及实验清洗的空结果也显式物化，保留原始依赖；非空原始来源在 normalize 中全部缺正文/空白时，按 Marin 失败，不发布 L1。
 

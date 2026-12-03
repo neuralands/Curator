@@ -7,6 +7,7 @@
 | 阶段 | 实际加载的建议参数 | 定义与使用规则 |
 | --- | --- | --- |
 | ① Normalize | [01-normalize.json](configs/stages/01-normalize.json) | [逐项定义](parameters/01-normalize.md) |
+| ① 来源子标签 | [sublabel-profiles.json](configs/sublabel-profiles.json) | [字段映射、别名、CPU 规则、来源选择与证据定义](SUBLABELS.md)；项目标签扩展，与 Marin 处理阈值独立。 |
 | ② Clean/Dedup/Decontam | [02-clean-dedup-decontam.json](configs/stages/02-clean-dedup-decontam.json) | [逐项定义](parameters/02-clean-dedup-decontam.md) |
 | ③ Quality/20域 | [03-quality-domains.json](configs/stages/03-quality-domains.json) | [逐项定义](parameters/03-quality-domains.md) |
 | ④ Tokenize/CLIMB Mix | [04-tokenize-mix.json](configs/stages/04-tokenize-mix.json) | [逐项定义](parameters/04-tokenize-mix.md) |

@@ -41,6 +41,7 @@ from .contracts import (
     validate_id,
     validate_level_metadata,
 )
+from .sublabels import EVIDENCE_FIELDS
 
 CHANNELS = frozenset({"data", "attributes", "reports", "lineage", "decisions", "rejected", "errors"})
 RECORD_COLUMN_TYPES = {
@@ -63,6 +64,15 @@ RECORD_COLUMN_TYPES = {
 }
 RECORD_COLUMN_TYPES["data_types"] = pa.list_(pa.string())
 RECORD_COLUMN_TYPES["trace_keep_fuzzy_duplicates"] = pa.bool_()
+RECORD_COLUMN_TYPES.update(
+    {
+        "sublabels": pa.list_(pa.string()),
+        "sublabel_evidence": pa.list_(pa.struct([(name, pa.string()) for name in EVIDENCE_FIELDS])),
+        "sublabel_schema_version": pa.string(),
+        "trace_sublabel_profile": pa.string(),
+        "trace_sublabel_policy_sha256": pa.string(),
+    }
+)
 
 
 def _validate_payload_format(relative: Path, metadata: dict[str, Any]) -> None:

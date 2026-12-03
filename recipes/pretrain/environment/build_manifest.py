@@ -24,12 +24,21 @@ def main() -> None:
     args = parser.parse_args()
     here = Path(__file__).resolve().parent
     repository = here.parents[2]
+    specification = json.loads((here / "image-spec.json").read_text())
+    if platform.python_version() != specification["python"] or platform.machine() != "x86_64":
+        msg = "Runtime Python or architecture differs from the pinned image specification"
+        raise ValueError(msg)
     native = repository.parent / "curator-pretrain-native/marin"
     source = json.loads((native / "source-identity.json").read_text())
     if any(file_sha256(native / name) != sha for name, sha in source["build_source_files"].items()):
         msg = "Building the native wheel changed pinned sources or Cargo dependency identities"
         raise ValueError(msg)
     _check_native(dupekit)
+    wheels = sorted((args.output.parent / "wheels").glob("*.whl"))
+    expected_wheels = {"marin_dupekit", "marin_dupekit_native"}
+    if len(wheels) != len(expected_wheels) or {p.name.split("-")[0] for p in wheels} != expected_wheels:
+        msg = "The build must retain exactly the pinned Python and native dupekit wheels"
+        raise ValueError(msg)
     commit = subprocess.check_output(["git", "-C", str(repository), "rev-parse", "HEAD"], text=True).strip()  # noqa: S603,S607
     value = {
         "schema_version": "curator-runtime-v1",
@@ -38,9 +47,13 @@ def main() -> None:
         "python": platform.python_version(),
         "architecture": platform.machine(),
         "lockfile_sha256": file_sha256(here / "uv.lock"),
-        "image_spec": json.loads((here / "image-spec.json").read_text()),
+        "image_spec": specification,
+        "build_tools": {
+            tool: subprocess.check_output([tool, "--version"], text=True).strip()  # noqa: S603
+            for tool in ("uv", "rustc", "cargo")
+        },
         "native_source": source,
-        "native_wheels": [wheel_identity(p) for p in sorted((args.output.parent / "wheels").glob("*.whl"))],
+        "native_wheels": [wheel_identity(p) for p in wheels],
         "packages": {p.metadata["Name"]: p.version for p in importlib.metadata.distributions()},
         "image_digest": None,
         "image_digest_note": "A registry assigns the image digest after this build; retain platform publication evidence",

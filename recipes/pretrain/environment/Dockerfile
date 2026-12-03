@@ -56,5 +56,6 @@ LABEL org.opencontainers.image.source="https://github.com/neuralands/Curator" \
       org.opencontainers.image.revision="$CURATOR_REVISION" \
       com.neuralands.curator.profile="$RUNTIME_PROFILE"
 WORKDIR /opt/Curator
-RUN uv pip check && python -m curator_pretrain environment-report --check-dependencies
+RUN dpkg-query -W > /opt/curator-runtime/runtime-system-packages.txt && \
+    uv pip check && python -m curator_pretrain environment-report --check-dependencies
 CMD ["python", "-m", "curator_pretrain", "--help"]

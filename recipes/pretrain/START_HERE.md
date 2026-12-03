@@ -2,6 +2,16 @@
 
 这是贡献者的操作入口。默认配方提供 **Marin normalize＋源内 exact＋空白压缩＋非空选择**；额外的长度、重复率、字符/数字比例规则必须显式选择。处理代码复用 NeMo Stage 和原生 DocumentFilter。完成规则清洗只得到 L1，不代表已去污、已成为高质量数据或已准入训练。
 
+准备修改配置或代码时，先查 [贡献入口与现有文件](README.md#contribution-locations)；目录职责、目标结构与当前平铺实现的对应关系见 [仓库设计说明](REPOSITORY_DESIGN.md)。数据、组件和 Infra 贡献各有路线，登记组件不等于主线已经执行。
+
+| 你要贡献什么 | 从哪里开始 |
+| --- | --- |
+| 新数据、来源映射或清洗结果 | [数据贡献路线](README.md#data-contributors)，先选来源配方；需要新算法时再进入组件路线。 |
+| 新正文构造、Cleaner 或其他处理组件 | [组件贡献路线](README.md#component-contributors)，明确注册、配置、主线调用和验收。 |
+| 分片、I/O、资源、恢复、任务队列或环境 | [Infra 贡献路线](README.md#infra-contributors)与 [SCALING](SCALING.md)。目标位置是独立 `curator_pretrain/infra/`；迁移前按[现有代码归位表](REPOSITORY_DESIGN.md#infra-design)修改，镜像/锁文件仍在 `environment/`。 |
+
+Infra 支撑各阶段的工程执行；业务步骤由 orchestration 编排，字段、产物和层级验收由 core 管理。性能改动也要核对结果一致性、恢复、标签链接和 DF 抽样，不能只交付吞吐数字。
+
 ## 先判断输入是否在当前支持范围
 
 | 项目 | 当前要求 | 不满足时怎么做 |

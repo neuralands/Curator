@@ -219,6 +219,7 @@ def _input_cohort(snapshot: Snapshot, metadata: dict, index: EvidenceIndex) -> N
             "L0 conversion must declare its actual raw parent and complete source cohort",
         )
         profile = snapshot.application.parameters.get("processing_profile")
+        sublabel_policy = snapshot.application.parameters.get("sublabel_policy")
         require(
             isinstance(profile, dict) and metadata.get("processing_profile") == profile,
             "Normalization must bind its effective source profile",
@@ -228,6 +229,10 @@ def _input_cohort(snapshot: Snapshot, metadata: dict, index: EvidenceIndex) -> N
             for channel in ("data", "rejected", "errors", "decisions")
             for row in channel_rows(snapshot, snapshot.work, channel)
         ):
+            if sublabel_policy is not None:
+                from .sublabels import validate_sublabel_record
+
+                validate_sublabel_record(row, sublabel_policy)
             require(
                 row.get("trace_reader_policy_sha256") == digest(snapshot.application.parameters["reader"]),
                 "Normalization reader label does not match its effective source parameters",

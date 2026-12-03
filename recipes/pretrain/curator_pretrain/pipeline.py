@@ -331,6 +331,7 @@ class MainPipeline(TrackedRun):
         parameters["processing_profile"] = profile
         parameters["reader"] = source["reader"]
         parameters["source_recipe"] = source["resolved_source_recipe"]
+        parameters["sublabel_policy"] = source["resolved_sublabel_profile"]
         parameters["source_preparation_component"] = preparation.describe()
         mapped = self._execute("nemo_normalize:" + source["source_id"], parameters, (raw,), apply)
         selected = mapped

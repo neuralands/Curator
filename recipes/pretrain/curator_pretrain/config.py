@@ -24,6 +24,8 @@ from .proxy_dispatch import validate_scheduling
 from .source_readers import reader_policy
 from .source_recipes import DEFAULT_SOURCE_RECIPES, bind_source_recipe, load_source_recipes
 from .stage_parameters import load_stage_parameters, marin_defaults
+from .sublabels import DEFAULT_PROFILES as DEFAULT_SUBLABEL_PROFILES
+from .sublabels import load_sublabel_profiles, resolve_sublabel_profile
 
 RECIPE_DIR = Path(__file__).resolve().parents[1]
 REPOSITORY = RECIPE_DIR.parents[1]
@@ -173,7 +175,15 @@ def _source_paths(source: dict[str, Any], folder: Path, physical_files: set[Path
 
 
 def _source_metadata(source: dict[str, Any]) -> None:
-    for name in ("revision", "language", "id_field", "upstream_level", "processing_profile", "source_recipe"):
+    for name in (
+        "revision",
+        "language",
+        "id_field",
+        "upstream_level",
+        "processing_profile",
+        "source_recipe",
+        "sublabel_profile",
+    ):
         value = source.get(name)
         if value is not None and (not isinstance(value, str) or not value):
             msg = f"Source {name!r} must be a nonempty string or null"
@@ -232,6 +242,13 @@ def _freeze_dependencies(config: dict[str, Any], folder: Path) -> None:
     )
     config["source_recipes"] = str(recipes_path.resolve(strict=True))
     config["resolved_source_recipes"] = load_source_recipes(recipes_path)
+    sublabels_path = (
+        Path(_config_path(config["sublabel_profiles"], folder))
+        if config.get("sublabel_profiles")
+        else DEFAULT_SUBLABEL_PROFILES
+    )
+    config["sublabel_profiles"] = str(sublabels_path.resolve(strict=True))
+    config["resolved_sublabel_profiles"] = load_sublabel_profiles(sublabels_path)
     catalog_path = (
         Path(_config_path(config["eval_catalog"], folder)) if config.get("eval_catalog") else DEFAULT_CATALOG
     )
@@ -245,6 +262,9 @@ def _freeze_dependencies(config: dict[str, Any], folder: Path) -> None:
         config["frozen_policy_files"]["stage_" + stage] = _frozen_json(Path(entry["path"]), entry["sha256"])
     config["frozen_policy_files"]["source_recipes"] = _frozen_json(
         recipes_path, config["resolved_source_recipes"]["file_sha256"]
+    )
+    config["frozen_policy_files"]["sublabel_profiles"] = _frozen_json(
+        sublabels_path, config["resolved_sublabel_profiles"]["file_sha256"]
     )
     config["tracking_root"] = _config_path(config["tracking_root"], folder)
     if config.get("eval_manifest") is not None:
@@ -343,6 +363,7 @@ def load_config(path: Path, *, check_files: bool = True, require_sources: bool =
         "scheduling",
         "artifact_io",
         "source_recipes",
+        "sublabel_profiles",
     }
     if not isinstance(config, dict) or set(config) - allowed or config.get("schema_version") != "1.0":
         msg = "Unknown configuration keys or schema_version"
@@ -372,6 +393,7 @@ def load_config(path: Path, *, check_files: bool = True, require_sources: bool =
             "role",
             "source_recipe",
             "input_root",
+            "sublabel_profile",
         }
         if (
             not isinstance(source, dict)
@@ -393,6 +415,7 @@ def load_config(path: Path, *, check_files: bool = True, require_sources: bool =
                 raise ContractError(msg)
             source["input_root"] = str((path.parent / Path(source["input_root"]).expanduser()).resolve())
         bind_source_recipe(source, config["resolved_source_recipes"])
+        source["resolved_sublabel_profile"] = resolve_sublabel_profile(source, config["resolved_sublabel_profiles"])
         source["reader"] = reader_policy(
             source.get("reader"), defaults=config["resolved_stage_parameters"]["parameters"]["reader"]
         )

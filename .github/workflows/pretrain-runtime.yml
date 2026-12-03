@@ -1,0 +1,70 @@
+name: Pretrain runtime image
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/pretrain-runtime.yml"
+      - "recipes/pretrain/environment/**"
+      - "recipes/pretrain/pyproject.toml"
+      - "recipes/pretrain/curator_pretrain/**"
+      - "pyproject.toml"
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: Runtime group; cuda13 builds still need separate GPU execution acceptance
+        type: choice
+        options: [cpu, cuda13]
+        default: cpu
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pretrain-runtime-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      SOURCE_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
+      RUNTIME_PROFILE: ${{ inputs.profile || 'cpu' }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Render immutable source build
+        run: |
+          python3 recipes/pretrain/environment/render_dockerfile.py \
+            --revision "$SOURCE_REVISION" --profile "$RUNTIME_PROFILE" \
+            --output "$RUNNER_TEMP/runtime.Dockerfile"
+      - name: Build and check installed dependencies
+        shell: bash
+        run: |
+          set -o pipefail
+          docker build --platform linux/amd64 --progress=plain \
+            --iidfile "$RUNNER_TEMP/image-id.txt" --tag curator-runtime:candidate \
+            - < "$RUNNER_TEMP/runtime.Dockerfile" 2>&1 | tee "$RUNNER_TEMP/build.log"
+      - name: Retain observed image and package identities
+        run: |
+          docker run --rm --entrypoint python curator-runtime:candidate \
+            -m curator_pretrain environment-report --check-dependencies > "$RUNNER_TEMP/environment-report.json"
+          docker run --rm --entrypoint cat curator-runtime:candidate \
+            /opt/curator-runtime/build.json > "$RUNNER_TEMP/build-manifest.json"
+          docker run --rm --entrypoint cat curator-runtime:candidate \
+            /opt/curator-runtime/runtime-system-packages.txt > "$RUNNER_TEMP/runtime-system-packages.txt"
+          docker image inspect curator-runtime:candidate > "$RUNNER_TEMP/image-inspect.json"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always()
+        with:
+          name: pretrain-runtime-${{ env.RUNTIME_PROFILE }}-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/runtime.Dockerfile
+            ${{ runner.temp }}/build.log
+            ${{ runner.temp }}/image-id.txt
+            ${{ runner.temp }}/environment-report.json
+            ${{ runner.temp }}/build-manifest.json
+            ${{ runner.temp }}/runtime-system-packages.txt
+            ${{ runner.temp }}/image-inspect.json
+          retention-days: 14
