@@ -71,9 +71,14 @@ def read_raw_records(
             policy = reader_policy((source or {}).get("reader"))
             check_parquet_budget(parquet, policy)
             budget = ParquetRecordBudget(policy)
+            reader_options = options or ReaderOptions()
             for group in range(parquet.num_row_groups):
                 row_index = 0
-                for batch in parquet.iter_batches(batch_size=budget.batch_rows(1024), row_groups=[group]):
+                for batch in parquet.iter_batches(
+                    batch_size=budget.batch_rows(reader_options.safe_rows(policy)),
+                    row_groups=[group],
+                    use_threads=reader_options.use_threads,
+                ):
                     for row in batch.to_pylist():
                         budget.check(row)
                         locator = {

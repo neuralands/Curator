@@ -65,6 +65,13 @@ class ReaderOptions:
     temp_root: Path | None = None
     batch_rows: int = 1024
     use_threads: bool = False
+    batch_decoded_bytes: int = 67108864
+
+    def safe_rows(self, policy: dict) -> int:
+        if any(type(value) is not int or value < 1 for value in (self.batch_rows, self.batch_decoded_bytes)):
+            msg = "Reader batch rows/decoded bytes must be positive integers"
+            raise ContractError(msg)
+        return min(self.batch_rows, max(1, self.batch_decoded_bytes // policy["max_record_bytes"]))
 
 
 def reader_policy(value: dict[str, Any] | None = None, *, defaults: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -267,7 +274,9 @@ def _parquet_records(
 
     if options.temp_root:
         options.temp_root.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryFile(dir=options.temp_root) if options.temp_root else io.BytesIO() as spool:
+    # Parquet requires seeking to its footer. Spill even when the caller did
+    # not choose a cache directory; an admission quota is not a RAM budget.
+    with tempfile.TemporaryFile(dir=options.temp_root) as spool:
         while payload := stream.read(1024 * 1024):
             spool.write(payload)
         spool.seek(0)
@@ -279,7 +288,7 @@ def _parquet_records(
                 index = 0
                 for batch in ParquetReaderStage.iter_file_batches(
                     parquet,
-                    batch_size=budget.batch_rows(options.batch_rows),
+                    batch_size=budget.batch_rows(options.safe_rows(policy)),
                     row_groups=[group],
                     use_threads=options.use_threads,
                 ):

@@ -51,8 +51,11 @@ class TrackedRun(ABC):
             raise ContractError(msg)
         _validate_sections(config)
         self.max_records, self.max_input_bytes = _bounds(config)
+        from curator_pretrain.infra.artifact_io import effective_read_rows
+
         self.store = ArtifactStore(
-            config["tracking_root"], read_batch_rows=config["artifact_io"]["parquet_batch_rows"]
+            config["tracking_root"],
+            read_batch_rows=effective_read_rows(config, config["artifact_io"]["parquet_batch_rows"]),
         )
         if resume_run_id:
             previous = self.store.run_info(resume_run_id)

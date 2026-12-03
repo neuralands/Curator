@@ -35,7 +35,7 @@ Parquet footer 的 `total_uncompressed_size` 是列编码未压缩字节数，�
 
 NeMo 已有读取、执行、过滤、写出和去重分组框架，没有另造一套。项目只补固定语义差异、外部有序 iterator、有限 frame 桥接及产物契约。frame 容器转发内层 CPU `setup_on_node/setup/teardown`，CPU 请求取顺序组件最大值；GPU 组件必须独立预约原生 Stage。worker 数/runtime_env 等部署设置应配置在外层 Stage，不能假设内层设置自动合并。
 
-[阶段①文件](configs/stages/01-normalize-partitioned.json)保存 data_mode、frame/sort 字节、merge fan-in、scratch 预算与任务窗口；逐项定义、范围、默认及影响见[参数页](parameters/01-normalize.md)。这不修改 Marin 256MiB 逻辑分区、128 空白、MinHash/containment 或 DF 阈值。Reader 累计预算仍按原件验收；Parquet row-group 任务不能绕过完整原件 locator 重放与发布校验。
+[阶段①文件](configs/stages/01-normalize-partitioned.json)保存 data_mode、frame/sort 字节、merge fan-in、scratch 预算与任务窗口；逐项定义、范围、默认及影响见[参数页](parameters/01-normalize.md)。这不修改 Marin 256MiB 逻辑分区、128 空白、MinHash/containment 或 DF 阈值。Reader 累计预算仍按原件验收；Parquet row-group 任务不能绕过完整原件 locator 重放与发布校验。partitioned 的正文/证据验收批数再受 frame 字节与已声明 max_record_bytes 推导的行批约束；提高单原件总解码预算不会顺带放大验证批。压缩 Parquet 为读取 footer 始终使用可寻址磁盘暂存，不在无缓存路径时回退到整文件 BytesIO。
 
 `scale-plan` 报告所选 data_mode、原件体积、原 row-group 数、逻辑 P 和工程设置；它不启动作业或授予规模资格。`verification_io` 记录 SHA payload 读取量/耗时，不是设备实际吞吐。任务 scratch 不等于全运行磁盘配额，原生 GPU shuffle 临时文件仍须单独预算。不要关闭 SHA、排除表或逐文件标签换取速度。
 
@@ -99,7 +99,7 @@ README 的贡献 infra 入口指向本页；提交时明确改的是文件规划
 
 `validation-plan --kind infrastructure` 只列工程检查。L0–L2 的工程实测与差异报告在仓库外提交，并引用实际输入/输出与配置指纹；当前 `validation_protocol/validation_result` 的通过签发仍针对有固定 eval 的 L3/L4 模型方法实验，工程报告的自动签发尚未接线。纯 CPU 参数/分片验证无需虚构 Base checkpoint 或 token budget，也不授予数据升级或训练资格。
 
-格式和来源支持是两个独立轴：能解开 JSONL 压缩包不等于已经完成来源转换。批量增加 worker 前，先检查单个来源是否需要多个 Marin 逻辑分片、最长单行/解码体积、并发 writer、spill 与全局验收的峰值内存。当前多分片/分布式 join 尚未接通，不能靠放大记录预算或逐文件独立发布绕过。
+格式和来源支持是两个独立轴：能解开 JSONL 压缩包不等于已经完成来源转换。批量增加 worker 前，先检查单个来源是否需要多个 Marin 逻辑分片、最长单行/解码体积、并发 writer、spill 与全局验收的峰值内存。partitioned 已接通多片和文件关联；分布式排序及目标规模尚未验收，不能靠放大记录预算或逐文件独立发布绕过。
 
 ## 独立 Proxy 队列接口
 

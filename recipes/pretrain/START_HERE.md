@@ -19,7 +19,7 @@ Infra 支撑各阶段的工程执行；业务步骤由 orchestration 编排，�
 | 原始格式 | L0 原样保留 JSONL、WARC、Parquet、压缩包等上游格式与字节，附来源、版本和 SHA-256 | `--until ingest` 不解析记录、不解压、不要求正文列；不能把提取正文或 Parquet binary 包装当作上游原件。 |
 | 归一化格式 | 支持Parquet、JSONL/NDJSON、JSON、HTML/text、WARC/ARC，含gzip/bz2/xz/zstd及ZIP/TAR，归一化为Parquet L1 | 使用所需NeMo可选依赖与[Reader边界](parameters/01-normalize.md)；PDF/OCR、未知格式先封存L0，不能改后缀绕过。 |
 | 输入正文 | 先按[来源配方](SOURCE_RECIPES.md)选择现成正文、题答、消息或仓库构造；原 ID 可缺失，位置追踪必须存在 | 构造在非空、内容 ID 和源内 exact 之前；现成标量正文按 Marin 转换。不要把结构化列表直接 str()，也不要把 Numina 专有有效性字段套到所有 Math 数据。 |
-| 规模 | 默认 `max_records=5000`、`max_input_bytes=67108864`（64 MiB）；记录上限允许调到 100000 | 这是有界协调器，不能承诺任意规模。物理字节预算与Reader解码预算分别检查，Parquet row group/RSS仍需单独规划。单来源总行数和合流结果都受限；只把同一来源拆成更多文件不能解除来源总量限制。生产流式/大簇集成仍待完成；按 Marin 256 MiB 公式需多片的 normalize 目前也会停止。 |
+| 规模 | 默认 bounded：5000 条/64MiB 总量，记录最多100000；大输入工程候选选择 partitioned 阶段①文件 | partitioned 已接线原 row-group 任务、有界 frame、多 P、磁盘索引和逐片属性关联；单文件 Reader、frame、scratch 预算仍执行。单来源排序仍为一个 worker，真实 GPU/大簇及目标规模未验收；先查 SCALING，不能只放宽旧总量或独立去重后拼接。 |
 | 环境 | 正式运行需要 Linux、同一 fork 的 NeMo 和 recipe；默认源内 exact 需要 CUDA/RAPIDS | `preflight --static-only` 可在其他平台查文件/配置，但不替代正式运行。不要改平台检测或换 CPU 引擎冒充主线。 |
 | 数据位置 | 原件、配置、tracking_root、报告和模型均在源码仓库外；默认输出到个人持久盘 | `team/Data` 及其后代/别名默认只读；写入具体团队产物须有当前持续任务中的明确授权，不能用试写探测权限。个人目录不覆盖旧产物。 |
 | Eval | 处理到 `clean` 不需要 eval；到 `dedup` 要固定原参考 Pool；到 `decontam` 必须有完整 sealed 实际 eval | 用户提供的联合目录已接入；完整实际材料尚未封存，L2 和之后的真实运行继续等待。 |

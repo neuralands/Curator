@@ -76,7 +76,17 @@ class LocatorVerifier:
         self.index.connection.execute("INSERT OR IGNORE INTO locators VALUES (?,?,?,?,0)", (*key, digest(locator)))
 
     def verify(self, *, full_raw_cohort: bool = False) -> None:
+        from curator_pretrain.infra.partitioned import partitioned_settings
         from curator_pretrain.stages.s01_normalize.source_adapter import read_raw_records
+        from curator_pretrain.stages.s01_normalize.source_readers import ReaderOptions
+
+        config = self.snapshot.store.run_info(self.snapshot.application.pipeline_run_id)["config"]
+        options = ReaderOptions(
+            temp_root=self.snapshot.work.parent / "locator-replay",
+            batch_rows=io_parameters(self.snapshot)["parquet_batch_rows"],
+            batch_decoded_bytes=partitioned_settings(config.get("execution", {}))["batch_decoded_bytes"],
+            use_threads=config.get("execution", {}).get("arrow_use_threads", False),
+        )
 
         for key, (ref, entry, policy) in self.files.items():
             count = 0
@@ -84,6 +94,7 @@ class LocatorVerifier:
                 self.snapshot.store.root / ref.relative_path,
                 [entry],
                 source={"source_id": "verification", **({"reader": policy} if policy else {})},
+                options=options,
                 extract=False,
             ):
                 self.index.connection.execute(

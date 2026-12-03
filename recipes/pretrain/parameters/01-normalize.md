@@ -21,7 +21,7 @@
 | `reader.max_decoded_bytes` | 默认268435456（256MiB）的输入流解码/展开预算。TAR头部、跳过与选中成员、嵌套解码和HTTP payload按原规则计费；Parquet先检查footer未压缩列字节，读取时再累计展开后的追踪载荷，阻止字典编码掩盖展开体量。工程预算不表示RSS保证，也不是Marin质量阈值；大源须显式规划和验收。 |
 | `reader.max_archive_members` | 每个ZIP/TAR最多枚举的成员数，默认4096，目录也占序号；超过则失败。 |
 | `reader.archive_members` | 默认`["*"]`，按大小写敏感 glob 选择成员。显式未选中成员记录 reject；链接、异常路径和选中的未知/嵌套容器记录 error，阻止部分 L1 发布。不解包到文件系统，成员序号区分同名成员。 |
-| `execution.parquet_batch_rows` | Arrow请求批大小，默认1024行。原始Parquet实际批数还取`min(请求行数, max(1, max_decoded_bytes // max_record_bytes))`；partitioned 再以 `batch_decoded_bytes` 约束来源 frame，默认至多32行，限制字典列展开时的单批体量；不是逻辑分片数。 |
+| `execution.parquet_batch_rows` | Arrow请求批大小，默认1024行。原始Parquet实际批数还取`min(请求行数, max(1, max_decoded_bytes // max_record_bytes))`；partitioned 再以 `batch_decoded_bytes` 约束来源 frame，再受 frame 字节约束，默认 `min(1024,256MiB/8MiB,64MiB/8MiB)=8` 行；不是逻辑分片数。 |
 | `execution.arrow_use_threads` | 默认false，是否启用每个Parquet Reader内部的解码线程；外层并发较多时避免过度抢核。 |
 | `execution.ray_state_api_limit` | State API允许的最大请求行数，默认40000、整数且至少40000，与固定Xenna 0.2.0的请求量一致。新建head前设置两个Ray上限；显式较低环境值拒绝。现有集群需由owner在启动前设置，主线只读检查，不重启服务。 |
 | `execution.data_mode` | `bounded` 或 `partitioned`，默认 `bounded`。前者保留有界参考交接；后者选择原 row-group 任务、frame、磁盘索引及文件关联。使用完整的 [partitioned 建议文件](../configs/stages/01-normalize-partitioned.json)，不是只放宽旧路线总量上限。 |
@@ -35,6 +35,8 @@
 `text_field/id_field` 是源字段映射，`language/data_types/role` 是来源标签，定义见[贡献指南 A2](../README.md#a2-填写配置并在这里决定标签)。HTML/WARC提取后的正文写入 text_field；原件始终保持L0，提取结果才进入normalize。普通Parquet保留物理row group/行号，普通JSONL保留物理行号/字节偏移；压缩/容器记录使用明确的 decoded_leaf offset、成员序号、内容校验与Reader政策哈希，不能把解码偏移当作压缩文件字节偏移。
 
 JusText和Trafilatura的额外参数采用[原生构造器](../../../nemo_curator/stages/text/download/html_extractors)定义；新增参数必须在贡献组件的参数定义中说明单位、范围、默认来源与影响。[来源配方](../SOURCE_RECIPES.md)列明已接线的题答、消息和仓库构造；它们不是对任意结构的自动推断。PDF/OCR及未知格式可封存L0，不能通过改后缀制造L1。
+
+验证重放同样使用受控批数；压缩 Parquet 需要 footer 随机访问，使用磁盘暂存，不以整文件内存承接大原件。partitioned 的正式正文/证据读批取 artifact_io 的行上限与 frame/最大声明记录预算的较小值；默认至多8行，实际 RSS 仍包含解码页和中间副本。
 
 验收：原件SHA不变、正文转换/空白/内容ID与固定Marin一致、全部保留/排除/错误有定位、错误或缺片不发布。正式默认源内exact还需Linux/CUDA集成。[规模限制与验收](../SCALING.md)。
 

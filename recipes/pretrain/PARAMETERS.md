@@ -24,7 +24,7 @@
 
 | 范围 | 核对结果 | 使用边界 |
 | --- | --- | --- |
-| Normalize | 128 字符空白段、UTF-8 replacement/str、XXH3-128、源内 exact 对齐 | source Adapter 仍是 NeMo 的薄适配；源内 exact 的实际 GPU 集成待验证；有界结果按内容 ID 排序为单片，需多片时停止。 |
+| Normalize | 128 字符空白段、UTF-8 replacement/str、XXH3-128、源内 exact 对齐 | source Adapter 仍是 NeMo 薄适配；bounded 仅 P=1，partitioned 按固定路由和 ID 顺序写出全部 P（含空片）。源内 exact 的实际 GPU、分布式排序及目标规模验收仍待证据。 |
 | Fuzzy 候选 | 字符 5-gram、286 分量、26 band、seed 42、原文前缀 500000 字符对齐 | 使用 pinned dupekit CleanText/签名/band 哈希，不能以 NeMo 默认 MinHash 直接替代。 |
 | 最终核验 | word 3-gram、containment 0.75、256 小簇界、32 探针、512 posting、32 候选，文档/簇字符界对齐 | 不同字符/词/token 单位不可混用；生产拆分/分批尚未完整迁入。 |
 | 去污特征与阈值 | n=13、stride=0、双换行段、overlap=0.5、普通 min hits=2、短 exact min words=3，对齐 pinned 内核 | 包括单特征/短记录 fallback；不保证语义改写或大小写变体都召回。 |
@@ -37,7 +37,7 @@
 
 ## 配置选择与来源差异
 
-大规模处理的粒度、资源定义和测量规则见 [SCALING.md](SCALING.md)。`execution.parquet_batch_rows` 是 normalize 请求的最大批行数，正整数，默认1024；实际还受 `max(1, floor(reader.max_decoded_bytes / reader.max_record_bytes))` 限制，默认最多32行。逐行 payload 和累计解码预算继续执行；行数仍不是 RSS 上限。`execution.arrow_use_threads` 控制主线文件 Reader 的 Arrow 解码线程，布尔值，默认false，避免外层文件 worker 与内层解码线程相乘。`execution.ray_state_api_limit` 是 Ray dashboard 与 data source 接受的 State API 最大请求行数，整数且至少40000，默认40000；固定 Xenna 0.2.0 会请求40000行。主线创建自有服务前设置对应 Ray 环境变量并检查 API；现有集群由 owner 在启动前配置，客户端设置不会修复已运行的低上限服务。`scale-plan --footer-workers` 是只读规划的并发 footer 读取数，1–32，默认4。`scale-plan --file-details` 是每来源按路径保留的文件明细数，0–1000，默认32；只截断展示，全量汇总继续覆盖所有文件。footer 待处理队列最多为并发数的两倍。这些是工程参数，不替换 Marin 语义参数。
+大规模处理的粒度、资源定义和测量规则见 [SCALING.md](SCALING.md)。`execution.parquet_batch_rows` 是 normalize 请求的最大批行数，正整数，默认1024；实际还受 `max(1, floor(reader.max_decoded_bytes / reader.max_record_bytes))` 限制，再受 frame 的字节预算约束，默认最多8行。partitioned 的提交验证也采用相同的记录/字节推导；提高单文件总量不会放大验证批。逐行 payload 和累计解码预算继续执行；行数仍不是 RSS 上限。`execution.arrow_use_threads` 控制主线文件 Reader 的 Arrow 解码线程，布尔值，默认false，避免外层文件 worker 与内层解码线程相乘。`execution.ray_state_api_limit` 是 Ray dashboard 与 data source 接受的 State API 最大请求行数，整数且至少40000，默认40000；固定 Xenna 0.2.0 会请求40000行。主线创建自有服务前设置对应 Ray 环境变量并检查 API；现有集群由 owner 在启动前配置，客户端设置不会修复已运行的低上限服务。`scale-plan --footer-workers` 是只读规划的并发 footer 读取数，1–32，默认4。`scale-plan --file-details` 是每来源按路径保留的文件明细数，0–1000，默认32；只截断展示，全量汇总继续覆盖所有文件。footer 待处理队列最多为并发数的两倍。这些是工程参数，不替换 Marin 语义参数。
 
 | 参数 | 定义、取值与使用规则 |
 | --- | --- |
