@@ -26,7 +26,7 @@ Parquet footer 的 `total_uncompressed_size` 是列编码未压缩字节数，�
 | 环节 | 原生复用与项目补充 | 当前边界 |
 | --- | --- | --- |
 | 来源接入/正文构造 | NeMo Reader、Modify 多输入、Score、Filter、Writer；具名来源函数和 profile 定义 Marin 分支。原字段定位先于转换，正文构造先于非空/内容 ID/源内 exact。 | 不支持的来源继续列在[来源对照](MARIN_SOURCE_INVENTORY.md)；仅支持一个开关不等于完整来源政策通过。 |
-| 分区与排序 | NeMo 文件任务、原生 Arrow reader/writer；缺少的稳定 iterator 由外部 run/多轮 merge 薄层提供。P 和 router 逐字对照固定 Marin 的 `shard_keys`。 | 当前每来源一个排序 worker，支持多 P 但未实现分布式 shuffle sort；不能把有界内存实现当作 TB 吞吐结论。原生内存中排序与新外部排序是两条明确路线。 |
+| 分区与排序 | NeMo 文件任务、原生 Arrow reader/writer；缺少的稳定 iterator 由外部 run/多轮 merge 薄层提供。P 和 router 逐字对照固定 Marin 的 `shard_keys`。 | 当前每来源一个排序 worker，支持多 P；merge 依据实际最大行宽和同时打开的 run 数控制读批，避免把整个 row group 当单行宽度退化为逐行读取。未实现分布式 shuffle sort；不能把有界内存实现当作 TB 吞吐结论。原生内存中排序与新外部排序是两条明确路线。 |
 | Exact | 原生 `ExactDeduplicationWorkflow` 的预计算 XXH3/排名接口。partitioned 仅传键和排名；occurrence → 来源/正文分片的映射留在 attempt 的磁盘索引。 | 两次 Exact 范围不同；全局优先级是来源、normalized shard/row。源内 trace tie 是项目确定性补充，上游同 ID tie 未承诺全环境一致。 |
 | Fuzzy | 复用原生 NeMo MinHash/LSH 生命周期、shuffle 与 connected components，实际特征内核为 pinned dupekit；按完整簇调用 Marin containment。 | 超出已支持簇上限仍失败，不当 singleton；原生 shuffle/显存配置仍由 NeMo 管理，GPU/大簇需实测。 |
 | 属性关联 | 属性按每个输入正文文件写 Parquet，manifest 绑定正文路径、SHA 和行数；worker 仅打开本片属性，按 trace ID/行位逐批关联。空正文片也需完成证据。 | **Marin 为稀疏 `{id, dup_doc=true}`；本版为 dense occurrence 属性过渡**，多保存负例和原因。它与标签文件分开。尚未宣称实现 upstream 稀疏物理格式。 |

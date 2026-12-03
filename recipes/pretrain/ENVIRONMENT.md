@@ -58,6 +58,8 @@ crater image build dockerfile --file /absolute/output/cpu.Dockerfile --name <new
 
 ## 贡献者在 Crater 怎样使用
 
+Harbor 用于存放和分发镜像，**不是 CLI 申请 GPU 或执行测试的前提**。尚未私有发布时，可在已授权的现有基础镜像中，从固定源码准备原生构建工具与联合锁环境，再以实际安装报告、源码 SHA 和设备结果验收；这是派生验证环境，不能标成已发布的团队镜像。CLI 卡资源与 image registry 发布分别检查，当前平台会把1卡请求扩大到12 CPU/224Gi，不能只看提交参数。
+
 1. 从已验收发布记录选择正确的 CPU/GPU 镜像并固定 digest。不能用 `latest` 代替发布身份；未有 GPU 验收的候选不作为默认主线环境。
 2. 数据、缓存、日志和 tracking root 挂到已确认的个人持久化路径。`team/Data` 及别名仍遵守只读/明确授权规则，不因选择镜像自动获得写权限。
 3. 使用镜像内 `/opt/Curator`，先执行 `python -m curator_pretrain environment-report --check-dependencies`，再对真实配置执行 `preflight --config ... --until <stop>`，随后运行主线。

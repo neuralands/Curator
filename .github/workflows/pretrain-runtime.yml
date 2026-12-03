@@ -254,6 +254,21 @@ jobs:
               cleaned = ArtifactRef(**clean["artifacts"][0])
               assert len(list(store.iter_rows(cleaned))) == 2
               assert all("code_language:python" in row["sublabels"] for row in store.iter_rows(cleaned))
+              from curator_pretrain.infra.external_sort import sorted_rows
+              sort_input = root / "sort-input.parquet"
+              schema = pa.schema([("key", pa.int64()), ("payload", pa.string())])
+              pq.write_table(pa.Table.from_pylist([{"key": i, "payload": "v" * 30} for i in range(39, -1, -1)], schema=schema), sort_input)
+              sort_output = list(sorted_rows([sort_input], root / "sort-runs", schema=schema, keys=("key",),
+                  transform=lambda table: table, batch_rows=7, buffer_bytes=256, merge_fan_in=2, spill_quota_bytes=1048576))
+              assert [row["key"] for row in sort_output] == list(range(40))
+              assert not list((root / "sort-runs").glob("run-*.parquet"))
+              try:
+                  list(sorted_rows([sort_input], root / "sort-quota", schema=schema, keys=("key",),
+                      transform=lambda table: table, batch_rows=7, buffer_bytes=256, merge_fan_in=2, spill_quota_bytes=10))
+              except ContractError:
+                  pass
+              else:
+                  raise AssertionError("External sort ignored its scratch quota")
               # A source-reader failure after a full frame keeps diagnostic
               # Parquet evidence, without publishing or checkpointing a prefix.
               import gzip
@@ -286,7 +301,7 @@ jobs:
                                 "sublabel_and_per_file_sidecars": "passed", "clean_and_reuse": "passed",
                                 "uncapped_text_file_inputs": "passed", "empty_attribute_proof_and_join": "passed",
                                 "reordered_attribute_ids_rejected": True, "partial_bundle_recovery": "passed",
-                                "failed_prefix_evidence_without_L1": "passed"}))
+                                "failed_prefix_evidence_without_L1": "passed", "external_merge_and_quota": "passed"}))
           PY
       - name: Export immutable candidate archive
         shell: bash

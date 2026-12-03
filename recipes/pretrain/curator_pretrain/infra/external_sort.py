@@ -12,7 +12,6 @@ from itertools import islice
 from typing import TYPE_CHECKING
 
 import pyarrow as pa
-import pyarrow.parquet as pq
 
 from curator_pretrain.core.contracts import ContractError
 from curator_pretrain.infra.arrow_spool import align_table, bounded_tables
@@ -81,7 +80,7 @@ def sorted_rows(  # noqa: C901, PLR0913, PLR0915
     folder.mkdir(parents=True, exist_ok=False)
     writer = ParquetWriter(path=str(folder), write_kwargs={"compression": "zstd"})
     runs, buffered = [], []
-    size = used = serial = 0
+    size = used = serial = largest_row = 0
 
     def budget(path: Path) -> None:
         nonlocal used
@@ -107,24 +106,17 @@ def sorted_rows(  # noqa: C901, PLR0913, PLR0915
             table = transform(pa.Table.from_batches([batch]))
             table = align_table(table, schema)
             for piece in bounded_tables(table, buffer_bytes):
+                largest_row = max(
+                    largest_row, max((piece.slice(i, 1).nbytes for i in range(piece.num_rows)), default=0)
+                )
                 if buffered and size + piece.nbytes > buffer_bytes:
                     flush()
                 buffered.append(piece)
                 size += piece.nbytes
     flush()
-    # The row batch is further bounded by the maximum run row width. It is
-    # deliberately independent of read task size and physical input file size.
-    widths = [
-        max(
-            (
-                pq.ParquetFile(path).metadata.row_group(i).total_byte_size
-                for i in range(pq.ParquetFile(path).num_row_groups)
-            ),
-            default=0,
-        )
-        for path in runs
-    ]
-    merge_rows = min(batch_rows, max(1, buffer_bytes // max(1, max(widths, default=1))))
+    # Account for one decoded batch per open run. A row group's encoded size
+    # is neither a row width nor an RSS bound and would force tiny merges.
+    merge_rows = min(batch_rows, max(1, buffer_bytes // max(1, merge_fan_in * largest_row)))
     try:
         while len(runs) > merge_fan_in:
             next_runs = []
