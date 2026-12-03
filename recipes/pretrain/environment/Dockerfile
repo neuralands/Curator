@@ -6,7 +6,7 @@ FROM python:3.12.16-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c9
 ARG CURATOR_REVISION
 ARG RUNTIME_PROFILE
 ENV DEBIAN_FRONTEND=noninteractive \
-    UV_PROJECT_ENVIRONMENT=/opt/venv UV_CACHE_DIR=/opt/build-cache/uv UV_LINK_MODE=copy \
+    UV_PROJECT_ENVIRONMENT=/opt/venv VIRTUAL_ENV=/opt/venv UV_CACHE_DIR=/opt/build-cache/uv UV_LINK_MODE=copy \
     UV_NO_SOURCES_PACKAGE=torch NO_VCS_VERSION=1 SOURCE_DATE_EPOCH=946684800 \
     CARGO_HOME=/usr/local/cargo RUSTUP_HOME=/usr/local/rustup \
     CARGO_TARGET_DIR=/opt/build-cache/cargo CARGO_BUILD_JOBS=2 \
@@ -40,7 +40,7 @@ FROM python:3.12.16-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c9
 ARG CURATOR_REVISION
 ARG RUNTIME_PROFILE
 ENV DEBIAN_FRONTEND=noninteractive NO_VCS_VERSION=1 \
-    UV_PROJECT_ENVIRONMENT=/opt/venv UV_LINK_MODE=copy UV_NO_SOURCES_PACKAGE=torch \
+    UV_PROJECT_ENVIRONMENT=/opt/venv VIRTUAL_ENV=/opt/venv UV_LINK_MODE=copy UV_NO_SOURCES_PACKAGE=torch \
     PATH=/opt/venv/bin:$PATH \
     NVIDIA_VISIBLE_DEVICES=all NVIDIA_DRIVER_CAPABILITIES=compute,utility
 RUN rm -f /etc/apt/sources.list.d/debian.sources && \
