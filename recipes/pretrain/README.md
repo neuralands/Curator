@@ -195,8 +195,8 @@ L0 不要求正文列，也不因归档而删除字段或解压原件。normaliz
 | `language` | 本配置赋给该来源记录的语种字符串，如 `zh`、`en`；未知时 `null`。当前不是自动语言识别开关，也不会自动读取原始 payload 的同名字段。 |
 | `data_types` | 内容类型标签列表，可多选。当前配置把它赋给该来源的全部正常记录；需要按记录区分时，应补相应 Adapter，或将可明确区分的来源子集分别配置。 |
 | `upstream_level` | 外部来源声称的数据层级，仅作为来源说明保留。它不会决定本地处理后的 `level`。 |
-| `limits.max_records` | 当前追踪协调器的记录数边界，默认 5000 条，允许 1–100000；约束单来源归一化的正常与错误记录总数，以及合流后的主结果数量。超限时报错，不表示自动抽样或全流程累计条数预算。 |
-| `limits.max_input_bytes` | 物理输入总上限，默认 67108864 bytes，即 64 MiB；新来源计算输入文件，`--from-l1` 计算所选 L1 的 `data` 分片。它不是 Parquet 解压后的峰值内存上限。 |
+| `limits.max_records` | 总量准入预算（条）。默认 bounded 为5000、允许1–100000；partitioned 建议文件设 null 取消项目总量配额，仍执行单文件、frame、scratch 与全量发布检查。正数约束来源正常/错误总数及合流主结果，超限停止而非抽样。见[阶段①](parameters/01-normalize.md)。 |
+| `limits.max_input_bytes` | 物理输入总字节准入预算。bounded 默认67108864字节（64MiB）；partitioned 建议文件设 null，可显式设正数。新来源按原件计算，from-l1 按所选正文片计算；不是解码或 RSS 上限。 |
 | `eval_manifest` | 正式评测材料清单的路径；尚未提供时保持 `null`。不得用示例 benchmark 代替。 |
 | `processing_profiles / processing_profile` | 前者选择版本化参数文件，后者在来源条目中选择具名策略；默认值、覆盖和 16 个 Marin 来源绑定见 [PARAMETERS.md](PARAMETERS.md)。 |
 | `eval_catalog` | 去污覆盖目录，默认随 recipe 发布的 379 项联合清单；不是实际 eval 数据。 |
@@ -261,6 +261,8 @@ python -m curator_pretrain run --config /absolute/path/candidate.json \
 ```
 
 `--from-l0` 可重复传入不同来源的 L0；每个来源必须在配置中声明字段映射和 profile，同一运行只接受该来源的一个 raw snapshot。该入口使用 store 内的原始字节，不以新的文件路径替换旧快照。对照不同 normalize 策略时固定 L0、所有下游规则和参考范围。
+
+partitioned worker 中途失败时，已观察前缀另存在 attempt 的 `incomplete/` Parquet 和 `incomplete.json`；这些不是完整产物，没有完成回执，不可当作 L1 或缓存复用。完整源仍由 L0 重放；查看该目录、失败事件和源配置定位问题。磁盘/类型错误若阻止 Parquet 保留，会明确记录或保留内部 spool，不伪造成功。
 
 正文或原始 ID 含不可编码 Unicode 时逐记录隔离；附加字段使用 Parquet 内的可逆转义保留。文件级 Parquet 损坏可能使对应 attempt 失败，应检查失败事件与原始快照，不能把缺分片的结果继续提交。
 

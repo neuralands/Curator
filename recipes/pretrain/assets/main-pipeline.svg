@@ -218,7 +218,7 @@
 <text x="2360" y="2801" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">→ 误删漏检审计 → 必要 Proxy / CPT</text>
 <text x="2360" y="2849" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">Infra 另核对结果不变、恢复与规模。</text>
 <text x="2360" y="3005" font-size="27" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">默认质量路线：Nemotron-CC 或 CLIMB。</text>
-<text x="2360" y="3049" font-size="27" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">不加入 Marin quality 或 Olmix 扩增。</text>
+<text x="2360" y="3049" font-size="27" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">评分器、分位阈值与实验配置按版本冻结。</text>
 <rect x="2320" y="3270" width="816" height="332" rx="18" fill="#f7faff" stroke="#cbdce8" stroke-width="2"/>
 <text x="2360" y="3325" font-size="27" font-weight="400" fill="#123343" style="fill:#123343" text-anchor="start">Source：登记的逻辑来源与 revision</text>
 <text x="2360" y="3372" font-size="27" font-weight="400" fill="#123343" style="fill:#123343" text-anchor="start">Shard：该冻结版本的物理 Parquet</text>

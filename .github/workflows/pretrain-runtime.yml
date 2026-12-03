@@ -166,6 +166,7 @@ jobs:
               path.write_text(json.dumps(config))
               effective = load_config(path)
               result = MainPipeline(effective).run("normalize")
+              assert result["target_satisfied"], result["nodes"]
               store = ArtifactStore(root / "tracking", create=False)
               ref = ArtifactRef(**result["artifacts"][0])
               manifest = store.verify(ref)
@@ -180,9 +181,23 @@ jobs:
               assert all("sublabel_evidence" in row for row in rows)
               labels = list((store.root / ref.relative_path / "labels/data").glob("*.parquet"))
               assert len(labels) == 2
+              # A bounded reader must use the native parent's fan-out IDs;
+              # batching cannot turn distinct frames into the same child.
+              from nemo_curator.backends.base import BaseStageAdapter
+              from nemo_curator.stages.text.modifiers import Modify
+              from nemo_curator.tasks import DocumentBatch
+              parent = MainPipeline._tasks([str(files[0])], {str(files[0]): ref.artifact_id})[0]
+              identity = BaseStageAdapter(Modify(str))
+              def frames():
+                  return [DocumentBatch(dataset_name="diagnostic", data=pa.table({"text": ["x"]})) for _ in range(3)]
+              whole, bounded = frames(), frames()
+              identity._post_process_task_ids([parent], whole)
+              for ordinal, frame in enumerate(bounded):
+                  identity._post_process_task_ids([parent], [frame], output_index_offset=ordinal)
+              assert [frame.task_id for frame in whole] == [frame.task_id for frame in bounded]
+              assert len({frame.task_id for frame in bounded}) == 3
               # File transport checks exercise the real native writer/join. They
               # supply diagnostic attributes, not synthetic GPU dedup results.
-              from nemo_curator.tasks import DocumentBatch
               from curator_pretrain.core.contracts import ContractError, file_sha256
               from curator_pretrain.stages.s02_curation.file_detection import DetectionIndex
               from curator_pretrain.stages.common.file_selection import CopartitionedAttributeJoin
@@ -251,6 +266,7 @@ jobs:
               receipt = json.loads(Path(recovered[0]._metadata["project_fragment_receipt"]).read_text())
               assert receipt["adopted_from"] and receipt["output_order"] == 0
               clean = MainPipeline(effective).run("clean")
+              assert clean["target_satisfied"], clean["nodes"]
               cleaned = ArtifactRef(**clean["artifacts"][0])
               assert len(list(store.iter_rows(cleaned))) == 2
               assert all("code_language:python" in row["sublabels"] for row in store.iter_rows(cleaned))
@@ -283,12 +299,9 @@ jobs:
                       "files": [str(bad)], "reader": {"max_record_bytes": 1024}}]}
               failure_path = root / "failure-config.json"
               failure_path.write_text(json.dumps(failure_config))
-              try:
-                  MainPipeline(load_config(failure_path)).run("normalize")
-              except Exception:
-                  pass
-              else:
-                  raise AssertionError("Over-budget source published a partial L1")
+              failure = MainPipeline(load_config(failure_path)).run("normalize")
+              assert not failure["target_satisfied"] and failure["status"] == "failed_target_unmet", failure
+              assert any("max_record_bytes" in str(outcome) for outcome in failure["nodes"].values()), failure
               failure_root = root / "failure-tracking"
               manifests = [json.loads(path.read_text()) for path in failure_root.rglob("manifest.json")]
               assert not any(value.get("metadata", {}).get("level") == "L1" for value in manifests)

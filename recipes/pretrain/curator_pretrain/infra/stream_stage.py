@@ -29,11 +29,18 @@ def transform_frames(
     task: FileGroupTask, frames: Iterable[DocumentBatch], stages: list[ProcessingStage], stream: FragmentStream
 ) -> FileGroupTask:
     try:
-        for frame in frames:
+        if not stages or not task.task_id:
+            msg = "Streaming transforms require native components and a framework-assigned parent task"
+            raise ContractError(msg)  # noqa: TRY301
+        adapters = [BaseStageAdapter(stage) for stage in stages]
+        for ordinal, frame in enumerate(frames):
             frame._metadata = {**frame._metadata, "_project_fragment_stream": stream}
+            # NeMo assigns each bounded reader emission its parent/ordinal ID
+            # before a first component (including Selection) consumes it.
+            adapters[0]._post_process_task_ids([task], [frame], output_index_offset=ordinal)
             value = frame
-            for stage in stages:
-                results = BaseStageAdapter(stage).process_batch([value])
+            for adapter in adapters:
+                results = adapter.process_batch([value])
                 if len(results) != 1:
                     msg = "A streaming component must retain its complete frame; split/merge needs its own contract"
                     raise ContractError(msg)  # noqa: TRY301
