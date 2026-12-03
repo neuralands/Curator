@@ -27,7 +27,7 @@ Eval分三份：原始文件保留原字节；参考表固定benchmark、record_
 
 | 参数与默认值 | 定义、单位与调整影响 |
 | --- | --- |
-| `parquet_batch_rows=1024` | L0–L2 发布时的 cohort/标签/lineage 检查、合流和来源拆分每批的最大行数；正整数。降低可减少批内对象，可能增加调用开销，不限制单行字节数。与 NeMo Reader 的 `execution.parquet_batch_rows` 分别控制不同边界。 |
+| `parquet_batch_rows=1024` | L0–L2 发布时的 cohort/标签/lineage 检查、合流和来源拆分，以及所有层级逐文件标签投影/写入每批的最大行数；正整数。降低可减少批内对象，可能增加调用开销，不限制单行字节数。逐文件标签校验固定按1024行读批，仍检查全部行。与 NeMo Reader 的 `execution.parquet_batch_rows` 分别控制不同边界。 |
 | `mapping_batch_rows=8192` | 域映射和索引关联读取批的最大行数；正整数。仅改变 join 批粒度，不能跳过全量身份检查。 |
 | `partition_shard_rows=65536` | 来源正文和 lineage 的目标分片行数；正整数。在完整读批后关闭，因此实际文件可超过目标至多一个读批。改变物理产物身份；不重定义 Marin normalized 逻辑分区，也不重排 DF 采样输入。 |
 | `maximum_open_writers=16` | 同时活跃的来源 writer 槽位数；正整数，每槽有正文和 lineage 两个 Parquet writer，即至多 32 个此类文件句柄。超过容量按 LRU 关闭。调大增加句柄与内存，调小可能增加小文件。 |

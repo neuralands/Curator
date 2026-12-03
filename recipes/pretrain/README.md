@@ -14,7 +14,9 @@
 
 **逐层操作必读：[L0–L4 标签、真实证据和验收边界](LAYERS.md)**。其中逐层区分数据集 metadata 与逐条 Parquet 标签，定义 L3 的 score/bucket/cluster/domain、两种 representation，以及 L4 的专项报告和停止条件。
 
-**当前 L0–L2 入口**：L0 原件旁自动写 `source_labels.parquet`；L1/L2 正文、排除和 decision 保留来源标签，lineage 绑定父 manifest。改来源标签、正文或处理政策都发布新版本。相同请求、分片恢复及来源追加使用[自动化与恢复指南](AUTOMATION.md)，不绕过层级验收。
+**任何层级、任何来源：每个文件都有独立标签。** L0–L4 每个原件或 Parquet 分片在 `labels/` 下对应一份标签，镜像相对目录并将末扩展名替换为 `.parquet`，绑定文件 SHA；L1 起保留逐条 ID。正文、tokenized、属性与排除证据均由提交器统一处理。总目录 `file_label_index.parquet` 和 L0 的 `source_labels.parquet` 继续保留。详见[逐文件标签、链接与贡献规则](FILE_LABELS.md)。
+
+**当前 L0–L2 入口**：正文、排除和 decision 保留来源标签，lineage 绑定父 manifest。改来源标签、正文或处理政策都发布新版本。相同请求、分片恢复及来源追加使用[自动化与恢复指南](AUTOMATION.md)，不绕过层级验收。
 
 **大规模处理：[分片、CPU/内存/I/O 参数与当前扩展边界](SCALING.md)**。0.7.1 修正 raw Parquet 索引列被旧 Pandas 路径丢弃的问题，重新 normalize 的版本规则也在其中。
 
@@ -577,6 +579,8 @@ Linux 环境中，使用简短调用 `pipeline.add_stage(component)` 将实例�
 | `lineage` | 输入产物／记录到输出产物／记录的关系 | Parquet |
 | `reports` | 质量政策切点、20 域映射、预注册验收条件、逐 seed 指标与检查结果 | Parquet |
 
+以上每个分片都由 `commit` 自动生成独立标签，例如 `data/part-000000.parquet` 对应 `labels/data/part-000000.parquet`，正文与标签以文件 SHA 和逐条 ID 绑定；新组件的非 payload 标签列一并保留。`file_label_index.parquet` 仅作按文件总目录，不能替代独立标签。组件无需另写标签 Writer；具体字段、空表和验证规则见[逐文件标签契约](FILE_LABELS.md)。
+
 正文快照默认 `artifact_kind="corpus"`。L3 准备阶段使用 `artifact_kind="attributes"`，`attribute_kind="quality"` 或 `"domains"`；主结果在 `attributes` 通道，按 `trace_record_id` 关联 `l2_parent_artifact_id` 对应的冻结 L2。不授予 `level`，不创建伪 L2。`input_level="L2"` 和 `target_level="L3"` 声明准备边界；`processing_state="partial"` 可保存部分属性，`"completed"` 必须覆盖完整 L2。评分属性已完成但聚类尚未完成时，L2 正文仍不升级。属性需实际消费自己的政策/映射产物，详见 [LAYERS.md](LAYERS.md)；当前模型/聚类执行器仍待接入。
 
 提交正文产物时，以下字段定义必要的层级证据；提交校验不替代实际算法运行及其报告：
@@ -653,6 +657,8 @@ Data Mix 专项要求：固定 Pool、20 域映射、Qwen tokenizer、库存与�
 3. 验证完整性、故障恢复与实际资源效率，再扩大规模；提交与基线的结果差异、性能范围和未通过边界。涉及Proxy时也验证独立任务的调度与失败隔离。
 4. 参数和执行行为变更发布新版本，附证据与回退方式；性能提升不代替算法或训练效果验收。
 
+改变分片/提交时还需验证[每个文件的独立标签链接](FILE_LABELS.md)：完整覆盖、错配拒绝、原件只读、恢复/刷新和 trace，不只检查总目录存在。
+
 本路线不改变数据贡献者的操作步骤。若改动影响正文或选择结果，同时走第二类组件贡献的配对方法验收。
 
 ## 共用参考：组件参数与选择依据
@@ -669,6 +675,7 @@ NeMo 原生 `DocumentBatch`、文本 Reader/Writer 和去重算法没有项目�
 | [tracking.py](curator_pretrain/tracking.py)、[source_adapter.py](curator_pretrain/source_adapter.py) | 原始快照标 L0；normalize 写 L1 和语义版本；单纯清洗仍保持 L1。 |
 | [pipeline.py](curator_pretrain/pipeline.py)、[reference_pipeline.py](curator_pretrain/reference_pipeline.py) | 正式/参考入口的停止点与实际产物等级，避免参考去重或清洗提前升级。 |
 | [artifacts.py](curator_pretrain/artifacts.py) | 提交时校验正文等级与记录一致、状态门槛、L2 无评分聚类列、L3 同时有分数与域、独立属性产物。 |
+| [file_labels.py](curator_pretrain/file_labels.py) | 所有层级/来源的逐文件 Parquet 标签与总目录；投影已有标签，校验文件 SHA、记录身份与值，不计算模型属性或授予层级。 |
 | [boundaries.py](curator_pretrain/boundaries.py)、[reports.py](curator_pretrain/reports.py) | 实际消费的去重/去污依赖、同一完整 L2 cohort、真实政策/20 域映射、协议/逐 seed 结果与 L4 对应关系；不是只核对报告 ID。 |
 | [inputs.py](curator_pretrain/inputs.py) | `--from-l1` 校验当前语义的 L1；原始 L0 只能走 `--from-l0` normalize。参考 Pool 可为未评分 L1/L2。 |
 | [validation.py](curator_pretrain/validation.py)、[cli.py](curator_pretrain/cli.py) | 计划中报告层级边界；CLI 区分 ingest/normalize/clean/dedup/decontam，并报告 eval 目录与真实材料状态。 |

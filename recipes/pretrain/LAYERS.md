@@ -15,7 +15,7 @@
 | --- | --- |
 | `level` | `L0` 至 `L4` 的处理完成等级，系统生成。独立属性和报告不授予等级。 |
 | `level_schema_version` | 等级语义版本，当前 `2.0`；正文与 metadata 一致。 |
-| `publication_schema_version` | 提交检查版本，当前 `1.2`，由 Snapshot 写入；检查完整输入 cohort、逐条标签、实际父 manifest 与全部 lineage。 |
+| `publication_schema_version` | 提交检查版本，当前 `1.3`，由 Snapshot 写入；检查完整输入 cohort、逐条标签、实际父 manifest、全部 lineage 和每个文件的独立标签。 |
 | `artifact_kind` | `corpus` 为分级语料，`attributes` 为记录属性，`report` 为政策/映射/验证表，`handoff` 为无层级的外部交接、curation Pool 引用或逐文档追踪清单；省略时按 `corpus`。 |
 | `data_types` | 非空类型列表：`web/code/math/synthetic/long_context/reasoning/agentic/other`，可以多选；既不是质量桶，也不是语义 domain。当前来源配置赋给该来源全部记录，混合来源需拆成可说明的配置或增加通用逐条 Adapter。 |
 | `language` | 语种字符串，如 `zh/en`；未知显式为 `null`，不能猜测。当前配置不是自动语言识别，修改分类规则须版本化。 |
@@ -30,7 +30,7 @@
 
 L0 保留上游原始格式和字节：JSONL、WARC、Parquet、压缩包等均直接封存，不要求转成 Parquet 或插入项目 ID。项目的逐条追踪从 L1 建立。L0 封存不解析记录，不验证正文列，也不解压原件；归一化、提取和解压属于 L0 → L1 的独立处理。
 
-新 L0 同时写入 `source_labels.parquet`；`source_label_schema_version=source-file-labels-v1`。一行对应一个原文件，包含文件顺序/名称/字节数/SHA，以及 `trace_source_id/trace_source_snapshot_id/trace_source_revision`、`level=L0`、`data_types/language`。该表和 manifest 的来源参数、原件 inventory 必须逐项一致；它是文件标签表，不是把原数据转成 Parquet。原件和标签均由同一 ArtifactRef/manifest 绑定。
+新 L0 每个原件都有 `labels/raw/<原文件键末扩展名改为parquet>` 独立标签，原件字节保持不变。同时保留 `source_labels.parquet` 总表，`source_label_schema_version=source-file-labels-v1`。两种表均一行对应一个原文件，包含文件顺序/名称/字节数/SHA，以及 `trace_source_id/trace_source_snapshot_id/trace_source_revision`、`level=L0`、`data_types/language`，与 manifest 来源参数和原件 inventory 逐项一致。L1–L4 每个正文、tokenized 或辅助证据分片同样独立链接标签；协议 `file_label_schema_version=file-labels-v1`、总目录与校验见[逐文件标签](FILE_LABELS.md)。这不改变任一层级的验收边界。
 
 `import-l0` 的引用模式另记 `raw_storage=raw-object-v1`、`raw_object_roots`（本次明确授权的规范化绝对根）、`raw_objects`（逐文件的固定相对位置、字节数与SHA）、`l0_import.scope`（完整plan或显式冻结子集）、下载/方法两个独立pin与plan/file证据。它使用manifest schema 2.0；旧复制模式仍是1.0。原文件继续保留在固定位置，Parquet引用表不替代原始字节。全量未完成时不能把已完成子集称为完整来源；verifier持续核对外部原件，细节见[L0接入规范](AUTOMATION.md#已下载原件显式接入不再次复制)。
 
@@ -172,6 +172,6 @@ Tokenized metadata 的 `text_parent_artifact_id` 必须指向实际消费且通�
 
 旧产物不可覆盖或补写 `_SUCCESS`。Normalize 最终结果另以 `processing_role=normalization_order`、`normalization_parent_artifact_id` 标识排序父版本；提交器核对同一完整记录集合和单片 ID 顺序。`normalization_order_status=pending/completed` 区分未完成与已完成排序；只有 completed 才是主线最终 normalize 输出。Exact/fuzzy/decontam 检测后尚未选择的诊断快照使用 `selection_status=pending`；这些中间状态均不能从 `--from-l1` 或参考 Pool 接入。
 
-当前 `publication_schema_version=1.2` 独立于层级语义 `2.0`。L0–L2 采用分批/磁盘索引完成全量身份、标签、保留/排除、decision 与 lineage 检查；这不是抽样验收。旧 L0 原件仍可只读引用；缺少当前发布检查的旧 L1/L2 不得直接充当固定输入。保留旧版本，显式重跑或完成可审查迁移后发布新产物，不改写旧 manifest。
+当前 `publication_schema_version=1.3` 独立于层级语义 `2.0`。L0–L2 采用分批/磁盘索引完成全量身份、标签、保留/排除、decision 与 lineage 检查；所有层级还检查每个文件的独立标签。这不是抽样验收。旧 L0 原件仍可只读引用；缺少当前发布检查的旧 L1/L2 不得直接充当固定输入。保留旧版本，显式重跑或完成可审查迁移后发布新产物，不改写旧 manifest。
 
 实现位置：[contracts.py](curator_pretrain/contracts.py) 定义状态及引用字段，[artifacts.py](curator_pretrain/artifacts.py) 负责提交，[boundaries.py](curator_pretrain/boundaries.py) 核对真实依赖与逐条结果，[reports.py](curator_pretrain/reports.py) 核对政策/映射/协议/结果，[eval_catalog.py](curator_pretrain/eval_catalog.py) 核对完整 eval 覆盖。所有检查都是输入明确的通用接口，不按数据集文件名增加算法分支。

@@ -76,7 +76,7 @@ python -m curator_pretrain import-l0 --config /absolute/path/run.json --source-i
 
 重试或严格 resume 只采纳与当前计划完全一致的旧 attempt。verified 模式还可恢复同一请求未发布 application 的完整分片；refresh/off 不使用别的 application 的检查点，仍可恢复本次 application 的有限重试。已发布 application 的旧 fragments 不作为强制新算的捷径。payload SHA、行数、父版本、task/channel 和 producer 均核对；缺通道或坏 payload 的 task 重跑，同一 attempt 的重复或未知身份拒绝，不同 attempt 的完整结果不一致时也拒绝。采纳生成当前 attempt 的新回执，`adopted_from` 内保存旧回执内容、SHA 和 producer 身份；旧回执不改写。只有完整 cohort 和所有必需通道通过后才发布。`status.partition_attempts` 给出每次 planned/adopted/pending 数量。
 
-L0 新产物另写 `source_labels.parquet`，逐文件绑定来源、revision、文件顺序、原字节 SHA、language 和 data_types；原件不插入字段。L1/L2 正文和排除表保留逐条来源标签；decision 绑定其输入层级、父 artifact 和 manifest SHA；lineage 绑定实际输入/输出和输出通道。`trace` 输出可回到 L0 原文件及 locator。缺标签、错父版本、重复 ID、漏行或静默改标签均拒绝。
+所有层级和来源的新产物，每个原件/Parquet 分片都另写一份独立标签，镜像到 `labels/`，绑定文件 SHA 和所属 artifact；`file_label_index.parquet` 仅作总目录。L0 同时保留 `source_labels.parquet`，原件不插字段；引用模式不在外部原件目录写标签。L1/L2 正文和排除表保留逐条来源标签；decision 绑定其输入层级、父 artifact 和 manifest SHA；lineage 绑定实际输入/输出和输出通道。`trace` 同时返回逐文件标签路径，并可回到 L0 原文件及 locator。缺标签、错配文件、错父版本、重复 ID、漏行或静默改标签均拒绝。[协议、刷新与历史版本](FILE_LABELS.md)。
 
 L0–L2 的身份/覆盖/selection/source-view 验收改为分批读取和一次性磁盘索引，不在 driver 保留全量 ID/dict。`artifact_io.sqlite_cache_kib` 控制单协调器校验缓存；索引是可丢弃 scratch，不是分布式锁。SHA 校验没有跳过，run 的 `verification_io` 报告成功校验调用、payload 字节数和累计耗时。此计量不等于整个作业的磁盘读盘量。
 
