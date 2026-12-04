@@ -8,6 +8,8 @@
 
 本轮新锁已经真实解析；锁文件基线检查及版本／wheel 身份偏差拒绝已通过。新的 Linux 安装、NeMo worker、GPU kernel 和完整镜像发布仍需逐项验收，不能继承旧环境的通过状态。
 
+2026-12-04的平台证据：单卡容器确认 Python3.12.16、H100 和驱动590.48.01，这只验证基础设备。完整候选构建#17失败，当前账号的日志接口返回40301；GitHub workflow_dispatch返回422，说明仓库 Actions 已禁用。两者都不能作为依赖冲突或环境通过的证据。实际安装及算子验收仍等待可用的构建错误日志和运行环境。
+
 | 目标 | 执行范围 | 额外验收 |
 | --- | --- | --- |
 | `cpu` | L0、Reader、来源转换、规则处理、标签、追踪和适用的去污内核 | 实际 NeMo Reader/Modify/Score/Filter/Writer、Xenna/Ray worker 与异常回传 |
@@ -40,13 +42,14 @@
 
 ```bash
 python recipes/pretrain/environment/prepare_native.py
-uv lock --project recipes/pretrain/environment --check
-uv sync --project recipes/pretrain/environment --frozen
+NO_VCS_VERSION=1 uv lock --project recipes/pretrain/environment --check
+NO_VCS_VERSION=1 uv sync --project recipes/pretrain/environment --frozen --no-default-groups --only-group build
+NO_VCS_VERSION=1 uv sync --project recipes/pretrain/environment --frozen --no-default-groups --group build --group cuda13 --no-build-isolation
 ```
 
 准备器只写 checkout 外新建的 `../curator-pretrain-native/marin`，不覆盖已存在目录。归档 URL/SHA 位于 [native-source.json](environment/native-source.json)。保留 Marin Python wrapper 原始 `0.1.2`；仅 native 构建元数据按 Marin release helper 固定为 `0.1.14.dev44059082845`，满足源码声明的 nightly floor。算法源码和 Cargo 依赖版本不变，变化前后 SHA 记录在 `source-identity.json`。
 
-GPU 选择 `--no-default-groups --group cuda13`；`build` 是构建工具组，`notebook` 是可选 Jupyter 入口。组名不是硬件验收标记。不要改变来源 profile 或去重参数来绕开 GPU 缺失。
+`NO_VCS_VERSION=1` 仅固定发行包 metadata，Git commit 和源码 SHA 仍单独追踪。上例安装统一 L0–L2 GPU 运行组；CPU 组件也使用同一份数据依赖。仅做 CPU 检查时把第二条安装命令的 `--group cuda13` 换成 `--group cpu`。`build` 是构建工具组，`notebook` 是可选 Jupyter 入口。组名不是硬件验收标记。不要改变来源 profile 或去重参数来绕开 GPU 缺失。
 
 ## 镜像构建与平台发布
 
@@ -78,3 +81,11 @@ crater image build dockerfile --file /absolute/output/cpu.Dockerfile --name <ima
 PR 应交付依赖解析、干净 Linux 安装、`uv pip check`、基线偏差拒绝、真实 NeMo Pipeline/Ray worker、固定 Marin 内核对照、逐文件标签和 lineage 回归。GPU 另验证实际 MPF/RMM/spill、exact/LSH/connected-components 与输出；共享 CPU 路线在两个运行组比较相同的语义摘要。实际设备、驱动、源码、锁和输入身份全部记录。
 
 临时验证文件和缓存留在源码仓库外。公共 CPU 通过不替代 GPU，通过合成去污不授予生产 L2，L0–L4 和 Pool/Eval 边界不变。当前范围以外的功能族另设环境与验收，不能据本运行组的通过状态宣称整个 NeMo/Marin 的所有可选功能均兼容。
+
+## 不等待新镜像，直接在 Crater 验证
+
+先使用已能启动的 Python3.12/PyTorch 开发镜像，具备 gcc/g++、Git；不要选择只有 Python 的 slim 镜像来编译 native 内核。UV0.13.0 和 Rust1.94.0 为本轮构建工具。只在个人 shared 新建源码、缓存、环境和报告目录，设置 `UV_PROJECT_ENVIRONMENT` 与 `UV_CACHE_DIR` 指向这些目录，不改现有下载或训练环境。然后按上面的顺序准备 native 源码、先装 build 组、再安装完整运行组。
+
+实际验收依次为：`environment-report --check-dependencies` 检查已安装版本及来源 → NeMo CPU Reader/Modify/Score/Filter/Parquet Writer 和 Ray/Xenna worker → 一卡原生 Exact、MPF/RMM 分区及 fuzzy 所用 GPU 组件。公共 CPU 用例复用 [现有 workflow](../../.github/workflows/pretrain-runtime.yml)；中间验证脚本和样例只写仓库外。单纯 `import` 或安装成功不能代替实际算子执行。
+
+每次安装记录源码、锁 SHA、Python、设备和驱动；错误报告保留到个人持久化目录。通过后再固化镜像，不以镜像构建编号作为前置条件。**开发机快照不会自动包含共享盘中的 virtualenv 或 editable checkout。** 若采用“保存开发机镜像”，应先将已验证依赖和非 editable 的 NeMo/recipe wheel 安装到平台会保存的容器环境或明确支持的 user-site，重新验证后再保存。共享盘继续只放代码、数据和运行产物；不能把自己个人路径上的 editable 链接分享给团队当作完整环境。

@@ -68,6 +68,8 @@ def _installed_baseline_errors(here: Path, baseline: dict, expected: dict, packa
     requirements = [Requirement(text) for text in project["dependencies"]]
     required = {canonicalize_name(requirement.name) for requirement in requirements}
     errors = [f"Required runtime package missing: {name}" for name in sorted(required - observed.keys())]
+    if f"{sys.version_info.major}.{sys.version_info.minor}" != baseline["python_series"]:
+        errors.append(f"The Marin data runtime requires Python {baseline['python_series']}.x")
     for requirement in requirements:
         version = observed.get(canonicalize_name(requirement.name))
         if version is not None and version not in requirement.specifier:
@@ -116,6 +118,12 @@ def marin_baseline_report(recipe: Path, packages: dict[str, str] | None = None) 
             errors.append(f"Lock does not use the verified Marin source wheel: {name}")
     if packages is not None:
         errors.extend(_installed_baseline_errors(here, baseline, expected, packages))
+        observed = {canonicalize_name(name): value for name, value in packages.items()}
+        errors.extend(
+            f"Installed {name}={observed[name]} differs from the frozen runtime lock"
+            for name, entries in locked.items()
+            if name in observed and observed[name] not in {entry["version"] for entry in entries}
+        )
     return {
         "status": "failed" if errors else "passed",
         "marin_commit": baseline["marin_commit"],

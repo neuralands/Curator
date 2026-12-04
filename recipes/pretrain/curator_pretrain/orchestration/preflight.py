@@ -84,8 +84,6 @@ def _runtime(required_gpu: bool, fuzzy: bool, selected_rules: list[dict[str, Any
         packages.extend(["cudf", "cupy"])
     if fuzzy:
         packages.extend(["pylibcugraph", "dupekit"])
-    if sys.version_info[:2] not in {(3, 12), (3, 13)}:
-        problems.append("The project recipe requires Python 3.12 or 3.13")
     native = importlib.util.find_spec("nemo_curator")
     if native is None or not native.origin or Path(native.origin).resolve().parent != REPOSITORY / "nemo_curator":
         problems.append("NeMo and the recipe must resolve to the same fork checkout")
