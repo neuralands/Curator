@@ -68,7 +68,7 @@ dependencies = [
     "openai>=1.0.0",
     "pandas>=2.1.0",
     "pyarrow",
-    "ray[default,data]>=2.57.0",
+    "ray[default,data]>=2.55.1",
     "regex>=2024.11.6",
     "tqdm>=4.66,<5",
     "torch",
@@ -108,6 +108,7 @@ deduplication_cuda13 = [
     "raft-dask-cu13==26.8.*",
     "rapidsmpf-cu13==26.8.*",
 ]
+
 
 audio_common = [
     # ASR/diarization stack pulls x86_64-only transitives (kaldialign cp313, torchcodec) — gate to x86_64 Linux

@@ -25,6 +25,8 @@ def sha256(path: Path) -> str:
 
 
 def _freeze_versions(extracted: Path, build_version: str) -> None:
+    python_project = extracted / "lib/dupekit/pyproject.toml"
+    wrapper_metadata = python_project.read_text()
     script = extracted / "scripts/ci/package_release.py"
     spec = importlib.util.spec_from_file_location("marin_package_release", script)
     if spec is None or spec.loader is None:
@@ -35,6 +37,7 @@ def _freeze_versions(extracted: Path, build_version: str) -> None:
     spec.loader.exec_module(release)
     version = release.cargo_compatible_version(build_version)
     release._stamp_versions(extracted, release.PACKAGES["dupekit"].build, version)
+    python_project.write_text(wrapper_metadata)
     native_project = extracted / "lib/dupekit/rust/pyproject.toml"
     static_metadata, count = re.subn(
         r'^dynamic = \["version"\]$',

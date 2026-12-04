@@ -18,6 +18,8 @@
 
 ### 统一环境验收
 
+后续 Marin 优先修正已固定共同 Pandas2.2.2、Ray2.55.1、RAPIDS26.6 和 Marin 自定义 Resiliparse0.17.2；基线检查拒绝未声明的版本及 wheel 源偏差。下述214/284包和 Pandas差异的报告属于历史候选，不作为新锁安装/GPU通过记录，最新边界见[环境说明](ENVIRONMENT.md)。
+
 6ce0b43 的 CPU214/GPU284 实际安装包均通过干净构建及依赖检查；两组的固定 Marin Python/native wheel SHA 相同。CPU 实际执行原生 Reader/Stage/Writer、Xenna worker/异常回传和主线。CI 为两组配置相同的公共 CPU 用例并记录语义摘要，用于比较 Pandas 差异下的输出。真实 GPU、宿主驱动及 registry 发布尚未通过；CI archive/image ID 不是发布 digest。[环境身份](ENVIRONMENT.md)。
 
 ### 仓库设计与目录迁移验收

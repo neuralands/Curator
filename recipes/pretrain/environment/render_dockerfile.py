@@ -8,11 +8,20 @@ import re
 from pathlib import Path
 
 
-def render(revision: str, profile: str) -> str:
+def render(revision: str, profile: str, *, python_image: str | None = None, debian_suite: str = "bookworm") -> str:
     if not re.fullmatch(r"[0-9a-f]{40}", revision) or profile not in {"cpu", "cuda13"}:
         msg = "A build requires a full Git SHA and the cpu or cuda13 profile"
         raise ValueError(msg)
     template = Path(__file__).with_name("Dockerfile").read_text()
+    if python_image is not None:
+        if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_./:-]*@sha256:[0-9a-f]{64}", python_image):
+            msg = "A platform Python base must have an explicit sha256 digest without credentials"
+            raise ValueError(msg)
+        template = re.sub(r"^ARG PYTHON_IMAGE=.*$", "ARG PYTHON_IMAGE=" + python_image, template, flags=re.MULTILINE)
+    if debian_suite not in {"bookworm", "trixie"}:
+        msg = "The verified Debian suite must be bookworm or trixie"
+        raise ValueError(msg)
+    template = template.replace("ARG DEBIAN_SUITE=bookworm\n", "ARG DEBIAN_SUITE=" + debian_suite + "\n", 1)
     return template.replace("ARG CURATOR_REVISION\n", f"ARG CURATOR_REVISION={revision}\n", 1).replace(
         "ARG RUNTIME_PROFILE=cpu\n", f"ARG RUNTIME_PROFILE={profile}\n", 1
     )
@@ -23,10 +32,14 @@ def main() -> None:
     parser.add_argument("--revision", required=True)
     parser.add_argument("--profile", choices=["cpu", "cuda13"], required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--python-image", help="Platform-readable Python 3.12.16 base, including its sha256 digest")
+    parser.add_argument("--debian-suite", choices=["bookworm", "trixie"], default="bookworm")
     args = parser.parse_args()
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with args.output.open("x") as stream:
-        stream.write(render(args.revision, args.profile))
+        stream.write(
+            render(args.revision, args.profile, python_image=args.python_image, debian_suite=args.debian_suite)
+        )
 
 
 if __name__ == "__main__":

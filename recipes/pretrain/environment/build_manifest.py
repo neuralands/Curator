@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import importlib.metadata
 import json
+import os
 import platform
 import subprocess
 from pathlib import Path
@@ -13,7 +14,7 @@ from pathlib import Path
 import dupekit
 
 from curator_pretrain.core.contracts import file_sha256
-from curator_pretrain.infra.environment import wheel_identity
+from curator_pretrain.infra.environment import marin_baseline_report, wheel_identity
 from curator_pretrain.stages.s02_curation.dedup import _check_native
 
 
@@ -34,6 +35,10 @@ def main() -> None:
         msg = "Building the native wheel changed pinned sources or Cargo dependency identities"
         raise ValueError(msg)
     _check_native(dupekit)
+    packages = {p.metadata["Name"]: p.version for p in importlib.metadata.distributions()}
+    baseline = marin_baseline_report(here.parent, packages)
+    if baseline["errors"]:
+        raise ValueError("; ".join(baseline["errors"]))
     wheels = sorted((args.output.parent / "wheels").glob("*.whl"))
     expected_wheels = {"marin_dupekit", "marin_dupekit_native"}
     if len(wheels) != len(expected_wheels) or {p.name.split("-")[0] for p in wheels} != expected_wheels:
@@ -47,14 +52,18 @@ def main() -> None:
         "python": platform.python_version(),
         "architecture": platform.machine(),
         "lockfile_sha256": file_sha256(here / "uv.lock"),
+        "marin_baseline": baseline,
+        "marin_baseline_sha256": baseline["baseline_sha256"],
         "image_spec": specification,
+        "declared_base_image": os.environ.get("CURATOR_BUILD_BASE_IMAGE", specification["python_image"]),
+        "debian_suite": os.environ.get("CURATOR_BUILD_DEBIAN_SUITE", "bookworm"),
         "build_tools": {
             tool: subprocess.check_output([tool, "--version"], text=True).strip()  # noqa: S603
             for tool in ("uv", "rustc", "cargo")
         },
         "native_source": source,
         "native_wheels": [wheel_identity(p) for p in wheels],
-        "packages": {p.metadata["Name"]: p.version for p in importlib.metadata.distributions()},
+        "packages": packages,
         "image_digest": None,
         "image_digest_note": "A registry assigns the image digest after this build; retain platform publication evidence",
     }
