@@ -38,6 +38,7 @@ cuda13 = [
     "cudf-cu13==26.6.*",
     "cuml-cu13==26.6.*",
     "pylibcugraph-cu13==26.6.*",
+    "libcugraph-cu13==26.6.*",
     "pylibraft-cu13==26.6.*",
     "raft-dask-cu13==26.6.*",
     "rapidsmpf-cu13==26.6.*",
@@ -257,8 +258,15 @@ constraint-dependencies = [
 ]
 
 [tool.uv.sources]
+pylibcugraph-cu13 = { index = "nvidia" }
+libcugraph-cu13 = { index = "nvidia" }
 nemo-curator = { path = "../../..", editable = true }
 curator-pretrain = { path = "..", editable = true }
 resiliparse = { url = "https://marin.community/chatnoir-resiliparse/wheels/resiliparse-0.17.2-cp312-cp312-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl" }
 marin-dupekit = { path = "vendor/dupekit" }
 marin-dupekit-native = { url = "https://files.pythonhosted.org/packages/3d/cc/b6e03e90b5d6fe5b37749d906e2f86e92cb45c47b04c3a0e8f2c77c41433/marin_dupekit_native-0.1.14.dev44059082845-cp312-abi3-manylinux_2_28_x86_64.whl" }
+
+[[tool.uv.index]]
+name = "nvidia"
+url = "https://pypi.nvidia.com/"
+explicit = true

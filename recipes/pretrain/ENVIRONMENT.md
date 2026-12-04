@@ -8,7 +8,7 @@
 
 本轮新锁已经真实解析；锁文件基线检查及版本／wheel 身份偏差拒绝已通过。新的 Linux 安装、NeMo worker、GPU kernel 和完整镜像发布仍需逐项验收，不能继承旧环境的通过状态。
 
-2026-12-04的平台证据：单卡容器确认 Python3.12.16、H100 和驱动590.48.01，这只验证基础设备。完整候选构建#17失败，当前账号的日志接口返回40301；GitHub workflow_dispatch返回422，说明仓库 Actions 已禁用。两者都不能作为依赖冲突或环境通过的证据。实际安装及算子验收仍等待可用的构建错误日志和运行环境。
+2026-12-04的平台证据：当前单卡开发镜像提供 Python3.12.3、H100 和驱动590.48.01，个人共享空间内按冻结锁独立安装；基础镜像的旧 Python 包不进入该环境。安装和实际算子验收在当前作业完成，不以构建#17为前置条件。#17失败且日志接口40301、GitHub Actions禁用属于镜像发布通道的历史限制，不能作为依赖兼容性通过的证据。
 
 | 目标 | 执行范围 | 额外验收 |
 | --- | --- | --- |
@@ -28,6 +28,7 @@
 | Resiliparse | 固定 Marin 自定义索引的 `0.17.2` wheel，使用 HTTPS URL 和 SHA-256；同名 PyPI 包不能替代 |
 | Ray Data | NeMo 最低版本放宽至 `2.55.1`，运行组明确固定该版本，其原始 metadata 允许 Pandas 2.2.2；实际 backend 必须重新验证 |
 | RAPIDS | 预训练 GPU 组选择 `26.6.*`；26.8 要求 Pandas 3。NeMo 薄兼容层调用26.6已有 MPF partition/spill/RMM 接口，保留26.8原路径，不重写 GPU shuffle 算法 |
+| cuGraph 二进制来源 | `libcugraph-cu13` 和 `pylibcugraph-cu13` 显式绑定 NVIDIA 官方索引，锁定26.6.0实际wheel及SHA。PyPI同版本的sdist是下载占位包，不能当作实际算子；基线检查拒绝退回该占位包 |
 | Hydra / OmegaConf / ANTLR | `1.4.0.dev1 / 2.4.0.dev4 / 4.11.0`；按真实依赖范围求交，避免旧 Hydra 强制 ANTLR4.9 |
 | Numba / CUDA toolkit | 固定 Marin `0.63.1 / 13.2.1`；GPU 用户态库按同一锁安装，宿主驱动单独检查 |
 | Torch / transformers | 保留 Marin CPU Torch `2.13.0` 官方 wheel＋SHA 和 transformers `5.12.1`；GPU 去重依靠 RAPIDS，不额外引入 Torch CUDA 推理栈 |
@@ -60,8 +61,8 @@ Python wrapper 来自固定 Marin `lib/dupekit`，保留原始0.1.2及全部字�
 [Dockerfile](environment/Dockerfile) 使用一个固定 Python 基础镜像，按 SHA 获取 uv wheel，默认复用已经核验的 Marin native wheel，避免构建必须另外拉取 GHCR uv/Rust 基础镜像。工具版本、归档 SHA 和冻结 Debian 快照见 [image-spec.json](environment/image-spec.json)。`cargo_build_jobs=2` 是 Rust 编译并发数；`source_date_epoch=946684800` 用于规范化归档时间，不代表数据或代码创建时间。
 
 ```bash
-python recipes/pretrain/environment/render_dockerfile.py --revision <40位commit> --profile cpu --output /absolute/output/cpu.Dockerfile
-crater image build dockerfile --file /absolute/output/cpu.Dockerfile --name <image-name> --tag <new-tag> --archs linux/amd64
+python recipes/pretrain/environment/render_dockerfile.py --revision <40位commit> --profile cuda13 --output /absolute/output/l012.Dockerfile
+crater image build dockerfile --file /absolute/output/l012.Dockerfile --name <image-name> --tag <new-tag> --archs linux/amd64
 ```
 
 `revision` 固定源码；`profile` 选择运行组；输出文件和临时报告放仓库外。Crater 的 Dockerfile 构建应在非 Default 项目提交，平台负责向管理员管理的 Harbor 入库，**用户无需创建 Harbor 或申请管理员凭据**。CLI 申请 GPU 与发布镜像是独立操作。

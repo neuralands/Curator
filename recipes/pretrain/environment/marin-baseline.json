@@ -12,6 +12,20 @@
     "python_wrapper_version": "0.1.2",
     "reason": "The vendored Python wrapper is byte-identical to fixed Marin. The official native release sdist matches every fixed Rust source plus the stamped Cargo metadata; the default runtime reuses the checksum-pinned official wheel."
   },
+  "nemo_binary_wheels": {
+    "libcugraph-cu13": {
+      "index": "https://pypi.nvidia.com/",
+      "sha256": "aeb220cb5059f853ae11fb95fa39597d58cfbebd9ad7b29c48c4113156315ff4",
+      "url": "https://pypi.nvidia.com/libcugraph-cu13/libcugraph_cu13-26.6.0-py3-none-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+      "version": "26.6.0"
+    },
+    "pylibcugraph-cu13": {
+      "index": "https://pypi.nvidia.com/",
+      "sha256": "5c70d9a19f46369be3e68599255fc7193edb118bf5175836bdfba2ad117fb7dd",
+      "url": "https://pypi.nvidia.com/pylibcugraph-cu13/pylibcugraph_cu13-26.6.0-cp311-abi3-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+      "version": "26.6.0"
+    }
+  },
   "nemo_extension_compatibility": {
     "cuda-bindings": {
       "reason": "Marin data processing does not import cuda-bindings; RAPIDS26.6 requires cuda-python before13.3 to keep cuda-core<1.0. This affects NeMo GPU bindings, not fixed Marin kernels or L0-L2 policy.",

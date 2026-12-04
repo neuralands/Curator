@@ -6220,7 +6220,7 @@ requires-dist = [
     { name = "qwen-omni-utils", marker = "extra == 'audio-cuda13'", specifier = ">=0.0.9" },
     { name = "raft-dask-cu13", marker = "extra == 'deduplication-cuda13'", specifier = "==26.8.*" },
     { name = "rapidsmpf-cu13", marker = "extra == 'deduplication-cuda13'", specifier = "==26.8.*" },
-    { name = "ray", extras = ["data", "default"], specifier = ">=2.57.0" },
+    { name = "ray", extras = ["data", "default"], specifier = ">=2.55.1" },
     { name = "ray", extras = ["serve"], marker = "extra == 'inference-server'", specifier = ">=2.57.0" },
     { name = "regex", specifier = ">=2024.11.6" },
     { name = "tqdm", specifier = ">=4.66,<5" },

@@ -843,6 +843,7 @@ cuda13 = [
     { name = "cudf-cu13" },
     { name = "cuml-cu13" },
     { name = "cupy-cuda13x", extra = ["ctk"], marker = "extra == 'group-24-curator-pretrain-runtime-cuda13'" },
+    { name = "libcugraph-cu13" },
     { name = "numba" },
     { name = "pylibcugraph-cu13" },
     { name = "pylibraft-cu13" },
@@ -900,8 +901,9 @@ cuda13 = [
     { name = "cudf-cu13", specifier = "==26.6.*" },
     { name = "cuml-cu13", specifier = "==26.6.*" },
     { name = "cupy-cuda13x", extras = ["ctk"] },
+    { name = "libcugraph-cu13", specifier = "==26.6.*", index = "https://pypi.nvidia.com/" },
     { name = "numba", specifier = "==0.63.1" },
-    { name = "pylibcugraph-cu13", specifier = "==26.6.*" },
+    { name = "pylibcugraph-cu13", specifier = "==26.6.*", index = "https://pypi.nvidia.com/" },
     { name = "pylibraft-cu13", specifier = "==26.6.*" },
     { name = "raft-dask-cu13", specifier = "==26.6.*" },
     { name = "rapidsmpf-cu13", specifier = "==26.6.*" },
@@ -1694,7 +1696,7 @@ wheels = [
 [[package]]
 name = "libcugraph-cu13"
 version = "26.6.0"
-source = { registry = "https://pypi.org/simple" }
+source = { registry = "https://pypi.nvidia.com/" }
 dependencies = [
     { name = "cuda-toolkit", extra = ["cublas", "curand", "cusolver", "cusparse", "nvrtc"], marker = "extra == 'group-24-curator-pretrain-runtime-cuda13'" },
     { name = "libcuvs-cu13" },
@@ -1702,7 +1704,9 @@ dependencies = [
     { name = "librmm-cu13" },
     { name = "nvidia-nvjitlink" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/b0/bb/bf3acb67d4f248ab9a6a9a23c7e70a9649971479f5b8c7cef3321426183d/libcugraph_cu13-26.6.0.tar.gz", hash = "sha256:f7593c97766cfb2c6d5a89b5fe6aa8022ae25560573438b220b3b182f6624839", size = 3523, upload-time = "2026-06-09T02:45:27.932Z" }
+wheels = [
+    { url = "https://pypi.nvidia.com/libcugraph-cu13/libcugraph_cu13-26.6.0-py3-none-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:aeb220cb5059f853ae11fb95fa39597d58cfbebd9ad7b29c48c4113156315ff4" },
+]
 
 [[package]]
 name = "libcuml-cu13"
@@ -3033,7 +3037,7 @@ wheels = [
 [[package]]
 name = "pylibcugraph-cu13"
 version = "26.6.0"
-source = { registry = "https://pypi.org/simple" }
+source = { registry = "https://pypi.nvidia.com/" }
 dependencies = [
     { name = "cupy-cuda13x" },
     { name = "libcugraph-cu13" },
@@ -3041,7 +3045,9 @@ dependencies = [
     { name = "pylibraft-cu13" },
     { name = "rmm-cu13" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/d8/3a/09f519b21a399b774e6c9f037ec9a2eea5f0dcb872b4a7d713e13e885116/pylibcugraph_cu13-26.6.0.tar.gz", hash = "sha256:b679d2b2f55771df07dec0f08b0cfe48df9e96166b4863346b942f2dc12d8556", size = 3575, upload-time = "2026-06-09T02:43:14.239Z" }
+wheels = [
+    { url = "https://pypi.nvidia.com/pylibcugraph-cu13/pylibcugraph_cu13-26.6.0-cp311-abi3-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:5c70d9a19f46369be3e68599255fc7193edb118bf5175836bdfba2ad117fb7dd" },
+]
 
 [[package]]
 name = "pylibraft-cu13"

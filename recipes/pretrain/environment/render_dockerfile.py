@@ -23,7 +23,7 @@ def render(revision: str, profile: str, *, python_image: str | None = None, debi
         raise ValueError(msg)
     template = template.replace("ARG DEBIAN_SUITE=bookworm\n", "ARG DEBIAN_SUITE=" + debian_suite + "\n", 1)
     return template.replace("ARG CURATOR_REVISION\n", f"ARG CURATOR_REVISION={revision}\n", 1).replace(
-        "ARG RUNTIME_PROFILE=cpu\n", f"ARG RUNTIME_PROFILE={profile}\n", 1
+        "ARG RUNTIME_PROFILE=cuda13\n", f"ARG RUNTIME_PROFILE={profile}\n", 1
     )
 
 

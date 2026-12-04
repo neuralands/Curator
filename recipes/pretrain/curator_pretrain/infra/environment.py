@@ -91,6 +91,23 @@ def _installed_baseline_errors(here: Path, baseline: dict, expected: dict, packa
     return errors
 
 
+def _nvidia_binary_errors(locked: dict[str, list[dict]], baseline: dict) -> list[str]:
+    errors = []
+    for name, source in baseline.get("nemo_binary_wheels", {}).items():
+        matches = locked.get(canonicalize_name(name), [])
+        if (
+            len(matches) != 1
+            or matches[0]["version"] != source["version"]
+            or matches[0]["source"].get("registry") != source["index"]
+            or not any(
+                wheel["url"] == source["url"] and wheel["hash"] == "sha256:" + source["sha256"]
+                for wheel in matches[0].get("wheels", [])
+            )
+        ):
+            errors.append(f"Lock must use the verified NVIDIA binary wheel, not a PyPI build stub: {name}")
+    return errors
+
+
 def marin_baseline_report(recipe: Path, packages: dict[str, str] | None = None) -> dict:
     """Check the lock and observed packages against the fixed Marin data baseline."""
     here = recipe / "environment"
@@ -121,6 +138,7 @@ def marin_baseline_report(recipe: Path, packages: dict[str, str] | None = None) 
             or {wheel["hash"] for wheel in matches[0].get("wheels", [])} != {"sha256:" + source["sha256"]}
         ):
             errors.append(f"Lock does not use the verified Marin source wheel: {name}")
+    errors.extend(_nvidia_binary_errors(locked, baseline))
     if packages is not None:
         errors.extend(_installed_baseline_errors(here, baseline, expected, packages))
         observed = {canonicalize_name(name): value for name, value in packages.items()}
