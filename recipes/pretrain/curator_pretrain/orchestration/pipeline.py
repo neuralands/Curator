@@ -1,0 +1,199 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Main workflow: compose NeMo stages; the CPU reference is a separate entry point."""
+
+from __future__ import annotations
+
+import sys
+from copy import deepcopy
+from pathlib import Path
+from typing import Any
+
+from curator_pretrain.core.artifacts import ArtifactStore
+from curator_pretrain.core.contracts import ArtifactRef, ContractError, completed_l2, restart_at_l1
+from curator_pretrain.infra.pipeline_io import NativePipelineIO
+from curator_pretrain.orchestration.inputs import resolve_l0_inputs, resolve_l1_inputs
+from curator_pretrain.orchestration.tracked_run import TrackedRun
+from curator_pretrain.registry.extensions import ACTIVE_SLOTS, resolve_extensions
+from curator_pretrain.shared.paths import RECIPE_DIR, REPOSITORY
+from curator_pretrain.stages.common.operations import DocumentOperations
+from curator_pretrain.stages.s01_normalize.operations import NormalizeOperations
+from curator_pretrain.stages.s02_curation.operations import CurationOperations
+
+
+class MainPipeline(NativePipelineIO, NormalizeOperations, CurationOperations, DocumentOperations, TrackedRun):
+    def __init__(
+        self,
+        config: dict[str, Any],
+        *,
+        resume_run_id: str | None = None,
+        input_artifacts: list[str] | None = None,
+        raw_artifacts: list[str] | None = None,
+        source_update_snapshot: dict[str, Any] | None = None,
+    ):
+        if input_artifacts and raw_artifacts:
+            msg = "Select fixed L0 or fixed L1 inputs, not both"
+            raise ContractError(msg)
+        if sys.platform != "linux":
+            msg = (
+                "The main pipeline requires the Linux NeMo environment. CPU comparisons use run-reference explicitly."
+            )
+            raise ContractError(msg)
+        try:
+            import nemo_curator
+
+            from curator_pretrain.stages.common import native_stages as curator_stages  # noqa: F401
+        except ImportError as exc:
+            msg = (
+                f"NeMo CPU imports failed ({getattr(exc, 'name', None) or type(exc).__name__}); "
+                "repair this fork's declared dependencies in the existing Linux environment before running. "
+                "Use preflight to inspect versions; do not replace missing regex with the standard-library re module."
+            )
+            raise ContractError(msg) from exc
+        if Path(nemo_curator.__file__).resolve().parent != REPOSITORY / "nemo_curator":
+            msg = "NeMo Curator and this editable recipe must use the same fork checkout"
+            raise ContractError(msg)
+        self.backend = config.get("execution", {}).get("backend", "xenna")
+        from curator_pretrain.infra.runtime import ray_state_controls
+
+        self.ray_state_controls = ray_state_controls(config.get("execution", {}))
+        self.source_update_snapshot = deepcopy(source_update_snapshot)
+        if Path(config["tracking_root"]).resolve().is_relative_to(REPOSITORY):
+            msg = "Contributor outputs must stay outside the source repository"
+            raise ContractError(msg)
+        self.components = resolve_extensions(config, RECIPE_DIR)
+        store = ArtifactStore(config["tracking_root"])
+        self.l0_refs = resolve_l0_inputs(
+            store, raw_artifacts or [], {source["source_id"] for source in config["sources"]}
+        )
+        self.l1_refs = (
+            resolve_l1_inputs(
+                ArtifactStore(config["tracking_root"]),
+                input_artifacts,
+                maximum_records=config.get("limits", {}).get("max_records", 5000),
+                maximum_input_bytes=config.get("limits", {}).get("max_input_bytes", 67_108_864),
+            )
+            if input_artifacts
+            else ()
+        )
+        context = {
+            "ray_state_controls": self.ray_state_controls,
+            "source_update_snapshot": source_update_snapshot,
+            "input_artifacts": [ref.to_dict() for ref in self.l1_refs],
+            "raw_artifacts": [ref.to_dict() for ref in self.l0_refs],
+            "components": {
+                slot: [binding.describe() for binding in self.components[slot]] for slot in sorted(self.components)
+            },
+        }
+        super().__init__(
+            config, execution_mode=f"nemo_{self.backend}", resume_run_id=resume_run_id, execution_context=context
+        )
+
+    def run(self, until: str = "clean") -> dict[str, Any]:
+        from curator_pretrain.orchestration.preflight import preflight
+
+        report = preflight(
+            self.config,
+            until="clean" if until in {"dedup", "decontam"} else until,
+            input_artifacts=[ref.artifact_id for ref in self.l1_refs],
+            raw_artifacts=[ref.artifact_id for ref in self.l0_refs],
+        )
+        self.store.event(self.run_id, "preflight_checked", report=report)
+        if report["errors"]:
+            msg = "Preflight blocked before execution: " + "; ".join(report["errors"])
+            raise ContractError(msg)
+        return super().run(until)
+
+    def _reference_input(self, until: str) -> ArtifactRef | None:
+        if until not in {"dedup", "decontam"}:
+            return None
+        identity = self.config.get("dedup", {}).get("reference_pool_artifact_id")
+        if not identity:
+            msg = "Dedup requires an explicit sealed original reference Pool; it cannot silently compare only the new source"
+            raise ContractError(msg)
+        return resolve_l1_inputs(
+            self.store,
+            [identity],
+            maximum_records=self.max_records,
+            maximum_input_bytes=self.max_input_bytes,
+            allowed_levels=frozenset({"L1", "L2"}),
+        )[0]
+
+    def _source_inputs(
+        self, reference: ArtifactRef | None = None
+    ) -> tuple[list[dict[str, Any]], list[ArtifactRef], int]:
+        sources = [] if self.l1_refs else self.config["sources"]
+        if self.l0_refs:
+            by_id = {source["source_id"]: source for source in sources}
+            sources = [by_id[self.store.verify(ref)["metadata"]["source_id"]] for ref in self.l0_refs]
+            input_bytes = sum(
+                item["bytes"] for ref in self.l0_refs for item in self.store.verify(ref)["metadata"]["files"]
+            )
+        else:
+            input_bytes = sum(Path(name).stat().st_size for source in sources for name in source["files"])
+        for ref in (*self.l1_refs, *((reference,) if reference else ())):
+            input_bytes += sum(
+                path.stat().st_size for path in (self.store.root / ref.relative_path / "data").glob("*.parquet")
+            )
+        if input_bytes > self.max_input_bytes:
+            msg = "Candidate and reference inputs exceed the current coordinator byte bound"
+            raise ContractError(msg)
+        return sources, list(self.l0_refs), input_bytes
+
+    def _run(self, until: str) -> dict[str, Any]:
+        from nemo_curator.core.client import RayClient
+
+        from curator_pretrain.orchestration.pipeline_graph import MainGraph
+
+        if until not in {"ingest", "normalize", "clean", "dedup", "decontam"}:
+            msg = "The NeMo composition supports ingest/normalize/clean/dedup/decontam"
+            raise ContractError(msg)
+        reached_slots = (
+            {"dedup", "decontamination"} if until == "decontam" else {"dedup"} if until == "dedup" else set()
+        )
+        if any(self.components[slot] for slot in reached_slots):
+            msg = "This global-workflow extension slot is registration-only; a selected replacement cannot be silently replaced by the builtin workflow"
+            raise ContractError(msg)
+        if self.l1_refs and until == "ingest":
+            msg = "Fixed L1 inputs are already normalized; use normalize or clean, not the L0 ingest boundary"
+            raise ContractError(msg)
+        if until == "ingest":
+            return MainGraph(self, until).execute()
+        from curator_pretrain.infra.runtime import prepare_ray_state
+
+        prepare_ray_state(self.ray_state_controls)
+        with RayClient(include_dashboard=False):
+            if self.backend == "xenna":
+                from ray.util.state import list_actors
+                from ray.util.state.exception import RayStateApiException
+
+                from curator_pretrain.infra.execution_journal import ExecutionBlockedError
+                from curator_pretrain.infra.runtime import XENNA_STATE_API_ROWS
+
+                try:
+                    list_actors(
+                        filters=[("name", "=", "curator_preflight_" + self.run_id)],
+                        limit=XENNA_STATE_API_ROWS,
+                        timeout=10,
+                    )
+                except RayStateApiException as exc:
+                    msg = "resource_unavailable: Xenna needs a live dashboard State API with limit >=40000; configure the existing Ray cluster before execution"
+                    raise ExecutionBlockedError(msg) from exc
+            result = MainGraph(self, until).execute()
+        return {
+            **result,
+            "eligible_for_training": False,
+            "next_stage": {
+                "normalize": "clean",
+                "clean": "dedup",
+                "dedup": "decontam",
+                "decontam": "quality_scoring_and_domains",
+            }[until],
+            "pending_extensions": {
+                slot: [f"{binding.spec.name}@{binding.spec.version}" for binding in bindings]
+                for slot, bindings in self.components.items()
+                if slot not in ACTIVE_SLOTS and bindings
+            },
+        }
+
+
+__all__ = ["completed_l2", "restart_at_l1"]

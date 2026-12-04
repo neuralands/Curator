@@ -19,7 +19,7 @@ L0 引用模式没有原件副本时，`raw/...` 是 artifact 内的逻辑文件
 
 ## 独立文件中有哪些绑定信息
 
-每份标签 Parquet 的 schema metadata 键 `curator_pretrain.file_labels` 保存 JSON 上下文，可用 `pyarrow.parquet.read_schema(path).metadata` 查看，不依赖总表才能读到绑定：
+每份标签 Parquet 的 schema metadata 键 `curator_pretrain.core.file_labels` 保存 JSON 上下文，可用 `pyarrow.parquet.read_schema(path).metadata` 查看，不依赖总表才能读到绑定：
 
 | 字段 | 定义 |
 | --- | --- |
@@ -31,6 +31,8 @@ L0 引用模式没有原件副本时，`raw/...` 是 artifact 内的逻辑文件
 | `mode` | records 表示逐行投影；file 表示单行文件标签。空的记录表保留空标签表和字段定义，不伪造记录。 |
 
 记录标签默认保留目标表全部非 payload 列，因此新组件产生的自定义标签也能自动进入对应文件。固定排除 `text`、`input_ids`、`embedding`、`source_payload_json`、`payload_json`，避免复制完整正文、token、向量或原始 payload。标签里保留目标文件身份和记录 ID；这些 payload 继续从目标文件读取。新增大型 payload 列时，须评审其存储契约，不能假设任意新列都会自动被排除。
+
+[来源子标签](SUBLABELS.md)的 `sublabels`、结构化证据、schema 与政策身份列也由同一接口逐文件投影。它们从 Normalize 开始存在于 L1/L2；原厂质量名称只保存为 upstream_quality 等来源标签，不替代本项目 quality_score/quality_bucket。L0 原始文件不因补标而被改写。
 
 文件名由目标路径最后一个扩展名替换为 `.parquet`；超出文件系统单个名称的 255 UTF-8 字节限制时，改用目标键的 SHA-256 名称，由总目录保留原键映射。
 

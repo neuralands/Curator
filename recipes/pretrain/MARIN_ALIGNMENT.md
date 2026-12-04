@@ -1,10 +1,36 @@
 # L0–L2：Marin 最终对齐复查
 
-参考固定为 Marin **`e19b29901a8da95c5898d38973448ecf61509fa2`**，复查日期 2026-12-02。该提交是目前项目已经迁入并可核对的基准；不自动追随上游 main。L0–L4 等级、业务追踪 ID、完整排除记录，以及 L0 原始格式/L1 起 Parquet 的存储边界采用项目约定；L0–L2 的正文处理、匹配和判定采用此版本 Marin。参数定义见 [PARAMETERS.md](PARAMETERS.md)，层级边界见 [LAYERS.md](LAYERS.md)。
+参考固定为 Marin **`e19b29901a8da95c5898d38973448ecf61509fa2`**，复查日期 2026-12-03。该提交是目前项目已经迁入并可核对的基准；不自动追随上游 main。L0–L4 等级、业务追踪 ID、完整排除记录，以及 L0 原始格式/L1 起 Parquet 的存储边界采用项目约定；L0–L2 的正文处理、匹配和判定采用此版本 Marin。参数定义见 [PARAMETERS.md](PARAMETERS.md)，层级边界见 [LAYERS.md](LAYERS.md)。
 
 0.9.0 将来源过滤与正文构造接在非空检查、内容 ID 和源内 exact 之前；Reader 增加 WARC/HTML、压缩与容器输入，仍复用 NeMo 提取/读写组件。完整来源配方与当前缺口见[292 项来源对照](MARIN_SOURCE_INVENTORY.md)，操作见[来源指南](SOURCE_RECIPES.md)。四阶段参数从[实际配置文件](configs/stages)加载，不再仅写在文档中。L1 起的数据表仍统一 Parquet；旧 binary Parquet 包装不能自动视为上游原件。
 
-**结论：当前有界入口的默认处理政策已按固定源码校正；0.9 的真实 Linux/NeMo/Xenna 合成 CPU 集成已有证据，0.12 的标签、缓存和恢复改动按下述独立证据验收。默认 GPU 去重、真实来源与完整 L2 端到端对照仍未通过，不能宣称整条生产流程已经验收。** 下表区分源码/契约核对与真实运行证据。
+**结论：默认处理政策已按固定源码校正，0.15 的目录、标签、partitioned 接线和真实 Linux/NeMo/Xenna 合成 CPU 联合回归已有下述证据。默认 GPU 去重、代表性真实来源、目标规模与完整 L2 端到端对照仍未通过，不能宣称整条生产流程已经验收。** 下表区分源码/契约核对与真实运行证据。
+
+## 0.15 五项联合验收范围（候选）
+
+本版同时包含 sublabel、联合 CPU/CUDA 环境、实际目录迁移、Marin infra 接线及两次 Exact 的矢量流程图。旧模块兼容入口转发到唯一实现，不复制处理逻辑。公共语义、来源绑定和16个 fuzzy 例外沿用固定版本；新增 msgspec 0.20.0 对齐 Marin 的分区键编码。实现提交 `6ce0b4364f36d63af6570e01d3cdc9d8bf254a47` 的 [Linux 联合回归](https://github.com/neuralands/Curator/actions/runs/47200705386)通过；本地95项 CPU 契约、8项预检/完整读取检查与687个链接通过。
+
+新 partitioned 路线的文件任务、frame、外部排序、磁盘 occurrence/DF 索引和逐片属性关联见 [SCALING](SCALING.md)。Marin 的稀疏属性与本版 dense occurrence 过渡明确区分；全局 Exact/MinHash 是逻辑独立分支，当前顺序调用不宣称已获得并行加速。默认 bounded 保留。**整体仍未完成五项全部验收：真实 GPU、目标规模和镜像发布尚缺证据；正式 Pool/Eval 与训练准入另设门槛。** 历史报告不替代新版执行。
+
+### Sublabel 验收
+
+原字段、路径、代码块、unknown、多标签、政策身份和嵌套证据的 CPU 契约通过。6ce0b43 的真实 Linux NeMo Normalize/Clean 验证 Code 来源配方、P=2/空片、逐文件标签与跨 run 复用；显式断言目标完成，拒绝把上游产物当成失败目标的输出。该输入是合成样例，源内 exact 按所选 Marin Code 来源政策关闭。真实来源及规模另验，不能把 `language=en` 当成编程语言。
+
+### 统一环境验收
+
+6ce0b43 的 CPU214/GPU284 实际安装包均通过干净构建及依赖检查；两组的固定 Marin Python/native wheel SHA 相同。CPU 实际执行原生 Reader/Stage/Writer、Xenna worker/异常回传和主线。CI 为两组配置相同的公共 CPU 用例并记录语义摘要，用于比较 Pandas 差异下的输出。真实 GPU、宿主驱动及 registry 发布尚未通过；CI archive/image ID 不是发布 digest。[环境身份](ENVIRONMENT.md)。
+
+### 仓库设计与目录迁移验收
+
+实际迁入 core/infra/orchestration/registry/shared/stages，更新配置、CLI、工厂模块名、链接和语义闭包。旧模块入口转发同一实现，orchestration 包重导出旧 OperationRunner；来源/标签旧配置路径是符号链接。新旧导入、Linux 主线、目标状态、标签、缓存和通道恢复已回归。目录迁移通过不代表 L3 模型或大规模执行通过。[维护位置与兼容规则](REPOSITORY_DESIGN.md)。
+
+### Marin Infra 对齐验收
+
+固定上游题答/轨迹函数、5000个分区路由、MinHash 默认值、16个 fuzzy 例外、Unicode 空白及磁盘 DF 的本地对照通过。真实 NeMo 回归通过固定 P=2/空片、标签/cohort/顺序、nullable 文件输入、空属性证据、错序 join 拒绝、完整通道恢复、实际外部归并与配额拒绝。真实压缩读取中途失败保留前缀 Parquet，无完成 receipt、无 L1 发布；预检采样上限不截断正式数据。Native GPU、生产大簇、分布式排序、共享盘故障与 TB 规模仍待证据；dense occurrence 是当前过渡，未伪称 Marin 稀疏物理格式。[逐项执行边界](SCALING.md)。
+
+### Pipeline 图验收
+
+矢量 SVG 已渲染复查：两次 Exact、两种顺序、source/shard/ID、检测属性与删除、独立方法分支、L2 无评分/聚类/token、L3 两种表示、CLIMB 四步均显式标明。图展示逻辑依赖，当前全局检测顺序执行；源内按键 exact 可在最终物理布局前完成。图不授予运行、规模或训练资格。[主图](assets/main-pipeline.svg)。
 
 ## 0.13 所有层级的逐文件标签（2026-12-03）
 
@@ -47,8 +73,8 @@ NeMo主线Math合成样例显式使用`marin_no_local_exact`实验profile；默�
 | 空白与内容 ID | Unicode 空白段最多保留原来的 128 字符，变化后重算 XXH3-128 | 与 `_make_whitespace_compactor/generate_id` 对照；`id/trace_content_hash` 绑定实际保存正文。NeMo `Modify/Score` 执行。 |
 | 全部无正文 | 非空来源全部因正文缺失/空白被过滤时失败 | 已修正原先允许提交空 L1 的差异。L0 和失败 attempt 的 rejected/errors 继续保留；真正零行输入不套用这一失败条件。 |
 | Normalize 源内 exact | 默认 `exact`；`none` 是显式来源例外 | 复用 NeMo Exact Workflow 的预计算 XXH3 接口。默认不启用额外词数、数字或重复率过滤。 |
-| Normalize 分片与顺序 | `target_partition_bytes=268435456`；`num_shards=max(1, floor(原始文件总字节数/target_partition_bytes))`；片内按 ID 排序 | 当前支持 Marin 公式得到的单分片路径：NeMo Reader 合读、Arrow 排序薄 Stage、原生 Writer；有完整 cohort/顺序提交检查。公式要求多分片时明确停止，分布式 hash repartition 尚待集成，不擅自改成一片。 |
-| 跨源 exact | 来源名、normalized shard/row 优先 | 支持的单分片按内容 ID、trace ID 排序，原生 Exact Workflow 消费这一顺序；不再把原始文件行序误用于全局 exact。源内 exact 仍按原始出现顺序。完全重复的源内排序平局由项目 trace ID 确定；真实分布式上游同值平局与来源辅助字段仍需对照，不能声称多分片代表完全等价。 |
+| Normalize 分片与顺序 | `target_partition_bytes=268435456`；`num_shards=max(1, floor(原始文件总字节数/target_partition_bytes))`；片内按 ID 排序 | bounded 支持单片；partitioned 已接线 msgpack/XXH3 路由、外部排序和 P 片写出（含空片），发布校验路由/片数/排序/行位及完整 cohort。当前每来源一个排序 worker，非分布式 shuffle sort；新版实际执行/规模证据单独登记。 |
+| 跨源 exact | 来源名、normalized shard/row 优先 | 各 normalized 片按内容 ID、trace ID 排序，原生 Exact Workflow 消费固定排名；不再把原始文件行序误用于全局 exact。源内 exact 仍按原始出现顺序。完全重复的源内排序平局由项目 trace ID 确定；真实分布式上游同值平局与来源辅助字段仍需对照，不能声称多分片代表完全等价。 |
 | MinHash/LSH | 字符 5-gram、286 分量、26 band、seed 42；CleanText 前截前 500000 字符，`null` 关闭该签名前缀上限 | 复用 NeMo 生命周期/分组与 pinned dupekit 内核，不能直接用 NeMo 默认哈希冒充 Marin。运行时检查 MinHash/LSH golden vectors，并比较 native 与 Python XXH3 64/128-bit 适配。 |
 | Fuzzy 最终核验 | word 3-gram containment ≥0.75；小簇界256、稀有探针32、posting512、候选32 | 候选搜索与保留逻辑对照上游函数体；仅 XXH3 API 和异常字符串写法有薄适配。字符、词和 Qwen token 单位不互换。 |
 | 文档/簇工作界 | 每文档核验前缀8388608字符；每批268435456字符；大簇拆分界100000文档 | 参数与上游一致。超出已迁入执行范围时停止，不静默换阈值、抽样或发布“全量已去重”。生产大簇拆分/分批尚未完整迁入。 |
@@ -88,7 +114,7 @@ raw Parquet 改用 NeMo Reader 的 Arrow 批接口，按固定 Zephyr `iter_parq
 
 - 本轮实际 NeMo CPU 主线已运行，依赖通过原站/国内镜像按固定版本与 SHA 获取；此前 RAPIDS 26.8 环境准备未完成，尚无 GPU 主线通过记录。没有降级依赖或用参考 CPU 引擎替代正式 GPU 验收。
 - 正式 Eval Manifest 仍未封存。最初的 HumanEval/GSM8K 准备记录与后续下载批次分开保存；最新状态以已验证的批次清单为准，不能把原始资产、部分物化或传输完成当作完整必需范围通过。详见 [EVAL_BENCH.md](EVAL_BENCH.md)。
-- 多分片 normalize、生产大簇物化/拆分/分批、对照表中尚未支持的12项来源、共享文件系统并发/故障验证仍有工程工作。`max_records/max_input_bytes` 是当前协调器容量，超限报错；它们不构成新的质量筛选标准。
+- partitioned 已接线多片 normalize 和文件属性关联，但真实 GPU、生产大簇物化/拆分/分批、对照表中尚未支持的12项来源及共享盘规模/故障验证仍有工作。默认 bounded 总量保护保留；partitioned 的 null 总量配额不取消 Reader、frame、scratch 或层级验收。
 - L3评分/20域/tokenizer执行器、CLIMB训练评测与训练准入是独立待完成部分，不以本次 L0–L2 参数复查替代。
 
 ## 结束前必须复查的使用规则

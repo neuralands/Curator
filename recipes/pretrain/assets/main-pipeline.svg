@@ -1,213 +1,235 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="2880" height="3650" viewBox="0 0 2880 3650" role="img" aria-labelledby="title description">
-<title id="title">From Corpus to Training Mix — L0–L4</title>
-<desc id="description">Four processing stages and five corpus levels. L0 is raw, L1 normalized, L2 deduplicated against the frozen original dataset and decontaminated against the user eval with no scoring or clustering, L3 has both scores and domains, and L4 is independently validated specialized high-quality data. Scoring and clustering sidecars are ungraded until joined into L3. Eval-dependent work remains pending.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" width="3200" height="4050" viewBox="0 0 3200 4050" role="img" aria-labelledby="title description">
+<title id="title">From Corpus to Training Mix — source-local Exact and Global Exact</title><desc id="description">Four stages, L0 to L4, two Exact scopes, independent global detection branches, explicit selection before benchmark decontamination, and per-file labels. Logical dependencies do not certify scheduling or scale. Marin e19b2990 defines the reference semantics.</desc>
 <defs>
 <marker id="green" viewBox="0 0 18 16" refX="17" refY="8" markerWidth="18" markerHeight="16" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0L18 8L0 16Z" fill="#087a67"/></marker>
 <marker id="blue" viewBox="0 0 18 16" refX="17" refY="8" markerWidth="18" markerHeight="16" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0L18 8L0 16Z" fill="#315ea8"/></marker>
 <marker id="purple" viewBox="0 0 18 16" refX="17" refY="8" markerWidth="18" markerHeight="16" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0L18 8L0 16Z" fill="#8060aa"/></marker>
 <marker id="amber" viewBox="0 0 18 16" refX="17" refY="8" markerWidth="18" markerHeight="16" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0L18 8L0 16Z" fill="#a66b18"/></marker>
-</defs>
-<style>text{font-family:"Noto Sans CJK SC","Noto Sans SC","PingFang SC","Microsoft YaHei",Arial,sans-serif;fill:#123343} .muted{fill:#506b7a} .bold{font-weight:700} .small{font-size:28px} path{stroke-linecap:round;stroke-linejoin:round}</style>
-<rect width="2880" height="3650" fill="white"/>
-<rect x="64" y="48" width="2752" height="290" rx="24" fill="#123343" stroke="none" stroke-width="2"/>
-<text x="112" y="119" font-size="40" font-weight="700" style="fill:#9bdacb" text-anchor="start">NEMO CURATOR + MARIN + CLIMB</text>
-<text x="112" y="219" font-size="80" font-weight="700" style="fill:#ffffff" text-anchor="start">From Corpus to Training Mix</text>
-<text x="112" y="291" font-size="34" font-weight="400" style="fill:#d6e6ee" text-anchor="start">四阶段主流程 · 五级数据标签 · 方法实验并行验收</text>
-<path d="M2154 94V290" stroke="#8ba8b4" stroke-width="3"/>
-<text x="2204" y="143" font-size="31" font-weight="700" style="fill:#a7ded1" text-anchor="start">每个新数据集完整经过</text>
-<text x="2204" y="217" font-size="54" font-weight="700" style="fill:#ffffff" text-anchor="start">01 → 02 → 03</text>
-<text x="2204" y="276" font-size="28" font-weight="400" style="fill:#d6e6ee" text-anchor="start">再进入主流程 Data Mix</text>
-<rect x="64" y="382" width="536" height="190" rx="18" fill="#eaf7f2" stroke="#a7d7c9" stroke-width="2"/>
-<text x="332.0" y="454.43499999999995" font-size="32" font-weight="700" style="fill:#123343" text-anchor="middle">L0 · Raw</text>
-<text x="332.0" y="493.11499999999995" font-size="28" font-weight="400" style="fill:#123343" text-anchor="middle">完全原始数据</text>
-<text x="332.0" y="529.785" font-size="27" font-weight="700" style="fill:#087a67" text-anchor="middle">尚未 normalize</text>
-<rect x="618" y="382" width="536" height="190" rx="18" fill="#eaf7f2" stroke="#a7d7c9" stroke-width="2"/>
-<text x="886.0" y="454.43499999999995" font-size="32" font-weight="700" style="fill:#123343" text-anchor="middle">L1 · Normalized</text>
-<text x="886.0" y="493.11499999999995" font-size="28" font-weight="400" style="fill:#123343" text-anchor="middle">统一 Schema / ID / 来源</text>
-<text x="886.0" y="529.785" font-size="27" font-weight="700" style="fill:#087a67" text-anchor="middle">清洗候选仍保持 L1</text>
-<rect x="1172" y="382" width="536" height="190" rx="18" fill="#eaf7f2" stroke="#a7d7c9" stroke-width="2"/>
-<text x="1440.0" y="454.43499999999995" font-size="32" font-weight="700" style="fill:#123343" text-anchor="middle">L2 · Dedup + Decontam</text>
-<text x="1440.0" y="493.11499999999995" font-size="28" font-weight="400" style="fill:#123343" text-anchor="middle">按原数据集与 eval 去重去污</text>
-<text x="1440.0" y="529.785" font-size="27" font-weight="700" style="fill:#087a67" text-anchor="middle">无评分 · 无聚类</text>
-<rect x="1726" y="382" width="536" height="190" rx="18" fill="#eaf7f2" stroke="#a7d7c9" stroke-width="2"/>
-<text x="1994.0" y="454.43499999999995" font-size="32" font-weight="700" style="fill:#123343" text-anchor="middle">L3 · Scored + Clustered</text>
-<text x="1994.0" y="493.11499999999995" font-size="28" font-weight="400" style="fill:#123343" text-anchor="middle">质量评分 + 20 域聚类</text>
-<text x="1994.0" y="529.785" font-size="27" font-weight="700" style="fill:#087a67" text-anchor="middle">两项齐备后合成</text>
-<rect x="2280" y="382" width="536" height="190" rx="18" fill="#eaf7f2" stroke="#a7d7c9" stroke-width="2"/>
-<text x="2548.0" y="454.43499999999995" font-size="32" font-weight="700" style="fill:#123343" text-anchor="middle">L4 · Specialized</text>
-<text x="2548.0" y="493.11499999999995" font-size="28" font-weight="400" style="fill:#123343" text-anchor="middle">synthetic / long-context</text>
-<text x="2548.0" y="529.785" font-size="27" font-weight="700" style="fill:#087a67" text-anchor="middle">reasoning / agentic · 专项验收</text>
-<path d="M112 630H212" fill="none" stroke="#087a67" stroke-width="4" marker-end="url(#green)"/>
-<text x="239" y="642" font-size="28" font-weight="700" style="fill:#123343" text-anchor="start">Sequential · 顺序</text>
-<path d="M780 630H880" fill="none" stroke="#315ea8" stroke-width="4" marker-end="url(#blue)"/>
-<text x="907" y="642" font-size="28" font-weight="700" style="fill:#123343" text-anchor="start">Parallel · 并行分叉与汇聚</text>
-<path d="M1640 630H1740" fill="none" stroke="#a66b18" stroke-width="4" stroke-dasharray="14 12" marker-end="url(#amber)"/>
-<text x="1767" y="642" font-size="28" font-weight="700" style="fill:#123343" text-anchor="start">Optional · 可选</text>
-<path d="M2250 630H2350" fill="none" stroke="#8060aa" stroke-width="4" stroke-dasharray="14 12" marker-end="url(#purple)"/>
-<text x="2377" y="642" font-size="28" font-weight="700" style="fill:#123343" text-anchor="start">Feedback · 反馈</text>
-<rect x="64" y="700" width="1832" height="410" rx="20" fill="#fff" stroke="#cbdce8" stroke-width="3"/>
-<rect x="106" y="732" width="100" height="78" rx="14" fill="#e6f1f2" stroke="none" stroke-width="2"/>
-<text x="156" y="788" font-size="50" font-weight="700" style="fill:#087a67" text-anchor="middle">01</text>
-<text x="240" y="787" font-size="48" font-weight="700" style="fill:#123343" text-anchor="start">Ingest &amp; Normalize</text>
-<rect x="112" y="856" width="430" height="155" rx="18" fill="#f7faff" stroke="#cbdce8" stroke-width="2"/>
-<text x="327.0" y="929.395" font-size="34" font-weight="700" style="fill:#123343" text-anchor="middle">L0 · Raw Snapshot</text>
-<text x="327.0" y="969.645" font-size="29" font-weight="400" style="fill:#506b7a" text-anchor="middle">完整原始字节与来源</text>
-<rect x="624" y="856" width="600" height="155" rx="18" fill="#f7faff" stroke="#cbdce8" stroke-width="2"/>
-<text x="924.0" y="929.395" font-size="34" font-weight="700" style="fill:#123343" text-anchor="middle">Normalize</text>
-<text x="924.0" y="969.645" font-size="29" font-weight="400" style="fill:#506b7a" text-anchor="middle">统一 Schema / ID / Provenance</text>
-<rect x="1320" y="856" width="514" height="155" rx="18" fill="#e7f5ef" stroke="#a7d7c9" stroke-width="2"/>
-<text x="1577.0" y="924.7" font-size="40" font-weight="700" style="fill:#123343" text-anchor="middle">L1 · Normalized</text>
-<text x="1577.0" y="978.7" font-size="40" font-weight="700" style="fill:#123343" text-anchor="middle">Documents</text>
-<path d="M542 932H624" fill="none" stroke="#087a67" stroke-width="4" marker-end="url(#green)"/>
-<path d="M1224 932H1320" fill="none" stroke="#087a67" stroke-width="4" marker-end="url(#green)"/>
-<text x="112" y="1066" font-size="29" font-weight="400" style="fill:#506b7a" text-anchor="start">原始 L0 独立保留；normalize 后才是 L1</text>
-<path d="M156 1110V1150" fill="none" stroke="#087a67" stroke-width="4" marker-end="url(#green)"/>
-<rect x="64" y="1150" width="1832" height="580" rx="20" fill="#fff" stroke="#cbdce8" stroke-width="3"/>
-<rect x="106" y="1182" width="100" height="78" rx="14" fill="#e6f1f2" stroke="none" stroke-width="2"/>
-<text x="156" y="1238" font-size="50" font-weight="700" style="fill:#087a67" text-anchor="middle">02</text>
-<text x="240" y="1237" font-size="48" font-weight="700" style="fill:#123343" text-anchor="start">Clean, Dedup &amp; Decontam</text>
-<rect x="112" y="1310" width="280" height="230" rx="18" fill="#f7faff" stroke="#cbdce8" stroke-width="2"/>
-<text x="252.0" y="1401.3200000000002" font-size="34" font-weight="700" style="fill:#123343" text-anchor="middle">L1 · Cleaning</text>
-<text x="252.0" y="1441.5700000000002" font-size="29" font-weight="400" style="fill:#506b7a" text-anchor="middle">改写与过滤</text>
-<text x="252.0" y="1480.7200000000003" font-size="29" font-weight="400" style="fill:#506b7a" text-anchor="middle">仍为 L1</text>
-<rect x="470" y="1310" width="370" height="230" rx="18" fill="#f7faff" stroke="#cbdce8" stroke-width="2"/>
-<text x="655.0" y="1401.3200000000002" font-size="34" font-weight="700" style="fill:#123343" text-anchor="middle">Marin Dedup</text>
-<text x="655.0" y="1441.5700000000002" font-size="29" font-weight="400" style="fill:#506b7a" text-anchor="middle">固定原数据集</text>
-<text x="655.0" y="1480.7200000000003" font-size="29" font-weight="400" style="fill:#506b7a" text-anchor="middle">Reference Pool</text>
-<rect x="922" y="1310" width="420" height="230" rx="18" fill="#f7faff" stroke="#cbdce8" stroke-width="2"/>
-<text x="1132.0" y="1401.3200000000002" font-size="34" font-weight="700" style="fill:#123343" text-anchor="middle">Marin Decontam</text>
-<text x="1132.0" y="1441.5700000000002" font-size="29" font-weight="400" style="fill:#506b7a" text-anchor="middle">固定 Eval Manifest</text>
-<text x="1132.0" y="1480.7200000000003" font-size="29" font-weight="400" style="fill:#506b7a" text-anchor="middle">等待用户提供 eval</text>
-<rect x="1424" y="1310" width="410" height="230" rx="18" fill="#e7f5ef" stroke="#a7d7c9" stroke-width="2"/>
-<text x="1629.0" y="1404.315" font-size="48" font-weight="700" style="fill:#123343" text-anchor="middle">L2</text>
-<text x="1629.0" y="1451.035" font-size="32" font-weight="700" style="fill:#123343" text-anchor="middle">Dedup + Decontam</text>
-<text x="1629.0" y="1493.105" font-size="31" font-weight="700" style="fill:#087a67" text-anchor="middle">无评分 · 无聚类</text>
-<path d="M392 1425H470" fill="none" stroke="#087a67" stroke-width="4" marker-end="url(#green)"/>
-<path d="M840 1425H922" fill="none" stroke="#087a67" stroke-width="4" marker-end="url(#green)"/>
-<path d="M1342 1425H1424" fill="none" stroke="#087a67" stroke-width="4" marker-end="url(#green)"/>
-<rect x="470" y="1586" width="370" height="68" rx="18" fill="#fff7e6" stroke="#ead1a1" stroke-width="2"/>
-<text x="655.0" y="1631.83" font-size="26" font-weight="700" style="fill:#a66b18" text-anchor="middle">Substring Dedup · 可选</text>
-<path d="M655 1540V1586" fill="none" stroke="#a66b18" stroke-width="4" stroke-dasharray="14 12" marker-end="url(#amber)"/>
-<path d="M840 1620H881V1465H922" fill="none" stroke="#a66b18" stroke-width="4" stroke-dasharray="14 12" marker-end="url(#amber)"/>
-<text x="112" y="1700" font-size="29" font-weight="700" style="fill:#087a67" text-anchor="start">L2 仅含去重去污结果；参考 Pool 与 Eval Manifest 均须固定版本</text>
-<path d="M156 1730V1770" fill="none" stroke="#087a67" stroke-width="4" marker-end="url(#green)"/>
-<rect x="64" y="1770" width="1832" height="520" rx="20" fill="#fff" stroke="#cbdce8" stroke-width="3"/>
-<rect x="106" y="1802" width="100" height="78" rx="14" fill="#e6f1f2" stroke="none" stroke-width="2"/>
-<text x="156" y="1858" font-size="50" font-weight="700" style="fill:#087a67" text-anchor="middle">03</text>
-<text x="240" y="1857" font-size="48" font-weight="700" style="fill:#123343" text-anchor="start">Quality &amp; Semantic Domains</text>
-<rect x="112" y="1915" width="230" height="210" rx="18" fill="#f7faff" stroke="#cbdce8" stroke-width="2"/>
-<text x="227.0" y="2016.8049999999998" font-size="36" font-weight="700" style="fill:#123343" text-anchor="middle">固定 L2</text>
-<text x="227.0" y="2057.495" font-size="29" font-weight="400" style="fill:#506b7a" text-anchor="middle">正文不变</text>
-<rect x="392" y="1915" width="365" height="210" rx="18" fill="#f7faff" stroke="#cbdce8" stroke-width="2"/>
-<text x="574.5" y="1992.05" font-size="35" font-weight="700" style="fill:#123343" text-anchor="middle">Nemotron-CC</text>
-<text x="574.5" y="2033.65" font-size="30" font-weight="700" style="fill:#123343" text-anchor="middle">OR</text>
-<text x="574.5" y="2079.8" font-size="35" font-weight="700" style="fill:#123343" text-anchor="middle">CLIMB Scorers</text>
-<rect x="807" y="1915" width="300" height="210" rx="18" fill="#f7faff" stroke="#cbdce8" stroke-width="2"/>
-<text x="957.0" y="1989.5700000000002" font-size="34" font-weight="700" style="fill:#123343" text-anchor="middle">Frozen</text>
-<text x="957.0" y="2035.4700000000003" font-size="34" font-weight="700" style="fill:#123343" text-anchor="middle">Percentile</text>
-<text x="957.0" y="2081.3700000000003" font-size="34" font-weight="700" style="fill:#123343" text-anchor="middle">Buckets</text>
-<rect x="1157" y="1915" width="337" height="210" rx="18" fill="#f7faff" stroke="#cbdce8" stroke-width="2"/>
-<text x="1325.5" y="1988.205" font-size="31" font-weight="700" style="fill:#123343" text-anchor="middle">Marin Clustering</text>
-<text x="1325.5" y="2032.3149999999998" font-size="33" font-weight="700" style="fill:#123343" text-anchor="middle">Merge to</text>
-<text x="1325.5" y="2079.125" font-size="35" font-weight="700" style="fill:#123343" text-anchor="middle">20 Domains</text>
-<rect x="1544" y="1915" width="290" height="210" rx="18" fill="#e7f5ef" stroke="#a7d7c9" stroke-width="2"/>
-<text x="1689.0" y="1997.29" font-size="48" font-weight="700" style="fill:#123343" text-anchor="middle">L3</text>
-<text x="1689.0" y="2045.14" font-size="33" font-weight="700" style="fill:#123343" text-anchor="middle">Scores +</text>
-<text x="1689.0" y="2089.69" font-size="33" font-weight="700" style="fill:#123343" text-anchor="middle">Domains</text>
-<path d="M342 2020H392" fill="none" stroke="#087a67" stroke-width="4" marker-end="url(#green)"/>
-<path d="M757 2020H807" fill="none" stroke="#087a67" stroke-width="4" marker-end="url(#green)"/>
-<path d="M1107 2020H1157" fill="none" stroke="#087a67" stroke-width="4" marker-end="url(#green)"/>
-<path d="M1494 2020H1544" fill="none" stroke="#087a67" stroke-width="4" marker-end="url(#green)"/>
-<text x="112" y="2190" font-size="30" font-weight="700" style="fill:#087a67" text-anchor="start">评分 / 聚类属性单独保存；两项齐备后才与正文合成 L3</text>
-<text x="112" y="2251" font-size="29" font-weight="400" style="fill:#506b7a" text-anchor="start">原 L2 保持不变；属性中间产物不授予新层级</text>
-<path d="M156 2290V2330" fill="none" stroke="#087a67" stroke-width="4" marker-end="url(#green)"/>
-<rect x="64" y="2330" width="1832" height="670" rx="20" fill="#fff" stroke="#cbdce8" stroke-width="3"/>
-<rect x="106" y="2362" width="100" height="78" rx="14" fill="#e6f1f2" stroke="none" stroke-width="2"/>
-<text x="156" y="2418" font-size="50" font-weight="700" style="fill:#087a67" text-anchor="middle">04</text>
-<text x="240" y="2417" font-size="48" font-weight="700" style="fill:#123343" text-anchor="start">Data Mix · CLIMB Structure</text>
-<rect x="112" y="2472" width="770" height="94" rx="18" fill="#f7faff" stroke="#cbdce8" stroke-width="2"/>
-<text x="497" y="2510" font-size="31" font-weight="700" style="fill:#123343" text-anchor="middle">L3 · Text Parquet（未分词）</text>
-<text x="497" y="2547" font-size="24" font-weight="400" style="fill:#506b7a" text-anchor="middle">已评分 + 20 域 · 原正文独立保留</text>
-<path d="M882 2519H954" fill="none" stroke="#087a67" stroke-width="4" marker-end="url(#green)"/>
-<rect x="954" y="2472" width="880" height="94" rx="18" fill="#e7f5ef" stroke="#a7d7c9" stroke-width="2"/>
-<text x="1394" y="2510" font-size="31" font-weight="700" style="fill:#123343" text-anchor="middle">L3 · Qwen Tokenized Parquet</text>
-<text x="1394" y="2547" font-size="24" font-weight="400" style="fill:#506b7a" text-anchor="middle">input_ids + token_count · 固定正文与 tokenizer 版本</text>
-<rect x="112" y="2636" width="380" height="162" rx="18" fill="#f7faff" stroke="#cbdce8" stroke-width="2"/>
-<text x="302.0" y="2709.08" font-size="36" font-weight="700" style="fill:#123343" text-anchor="middle">Mixture</text>
-<text x="302.0" y="2757.68" font-size="36" font-weight="700" style="fill:#123343" text-anchor="middle">Sampling</text>
-<rect x="554" y="2636" width="380" height="162" rx="18" fill="#f7faff" stroke="#cbdce8" stroke-width="2"/>
-<text x="744.0" y="2709.08" font-size="36" font-weight="700" style="fill:#123343" text-anchor="middle">Proxy</text>
-<text x="744.0" y="2757.68" font-size="36" font-weight="700" style="fill:#123343" text-anchor="middle">Training</text>
-<rect x="996" y="2636" width="380" height="162" rx="18" fill="#f7faff" stroke="#cbdce8" stroke-width="2"/>
-<text x="1186.0" y="2733.3799999999997" font-size="36" font-weight="700" style="fill:#123343" text-anchor="middle">Evaluation</text>
-<rect x="1438" y="2636" width="380" height="162" rx="18" fill="#f7faff" stroke="#cbdce8" stroke-width="2"/>
-<text x="1628.0" y="2709.08" font-size="36" font-weight="700" style="fill:#123343" text-anchor="middle">Predictor &amp;</text>
-<text x="1628.0" y="2757.68" font-size="36" font-weight="700" style="fill:#123343" text-anchor="middle">Selection</text>
-<path d="M492 2717H554" fill="none" stroke="#087a67" stroke-width="4" marker-end="url(#green)"/>
-<path d="M934 2717H996" fill="none" stroke="#087a67" stroke-width="4" marker-end="url(#green)"/>
-<path d="M1376 2717H1438" fill="none" stroke="#087a67" stroke-width="4" marker-end="url(#green)"/>
-<path d="M1394 2566V2600H302V2636" fill="none" stroke="#087a67" stroke-width="4" marker-end="url(#green)"/>
-<path d="M1480 2798V2840H302V2798" fill="none" stroke="#8060aa" stroke-width="4" stroke-dasharray="14 12" marker-end="url(#purple)"/>
-<text x="650" y="2888" font-size="28" font-weight="700" style="fill:#8060aa" text-anchor="start">Next Candidates · 下一轮候选</text>
-<rect x="1340" y="2880" width="494" height="76" rx="18" fill="#e7f5ef" stroke="#a7d7c9" stroke-width="2"/>
-<text x="1587.0" y="2932.56" font-size="32" font-weight="700" style="fill:#123343" text-anchor="middle">Selected Training Mix</text>
-<path d="M1628 2798V2880" fill="none" stroke="#087a67" stroke-width="4" marker-end="url(#green)"/>
-<text x="112" y="2963" font-size="29" font-weight="400" style="fill:#506b7a" text-anchor="start">固定 Base checkpoint · 相同有效 token 预算 · 入围配方换 seed 复验</text>
-<rect x="1952" y="700" width="864" height="1732" rx="20" fill="#f4fbf8" stroke="#b1d9d3" stroke-width="3"/>
-<text x="2004" y="768" font-size="31" font-weight="700" style="fill:#087a67" text-anchor="start">PARALLEL BRANCH</text>
-<text x="2004" y="837" font-size="45" font-weight="700" style="fill:#123343" text-anchor="start">Cleaning Method</text>
-<text x="2004" y="893" font-size="45" font-weight="700" style="fill:#123343" text-anchor="start">Validation · 并行验收</text>
-<rect x="2014" y="942" width="740" height="100" rx="18" fill="#f7faff" stroke="#cbdce8" stroke-width="2"/>
-<text x="2384.0" y="1007.925" font-size="35" font-weight="700" style="fill:#123343" text-anchor="middle">同一 L1 快照</text>
-<path d="M2384 1042V1065H2165V1100" fill="none" stroke="#315ea8" stroke-width="4" marker-end="url(#blue)"/>
-<path d="M2384 1065H2583V1100" fill="none" stroke="#315ea8" stroke-width="4" marker-end="url(#blue)"/>
-<rect x="2014" y="1100" width="320" height="110" rx="18" fill="#f7faff" stroke="#cbdce8" stroke-width="2"/>
-<text x="2174.0" y="1170.47" font-size="34" font-weight="700" style="fill:#123343" text-anchor="middle">A · Baseline</text>
-<rect x="2434" y="1100" width="320" height="110" rx="18" fill="#f7faff" stroke="#cbdce8" stroke-width="2"/>
-<text x="2594.0" y="1170.47" font-size="34" font-weight="700" style="fill:#123343" text-anchor="middle">B · Candidate</text>
-<path d="M2174 1210V1245H2384V1280" fill="none" stroke="#315ea8" stroke-width="4" marker-end="url(#blue)"/>
-<path d="M2594 1210V1245H2384" fill="none" stroke="#315ea8" stroke-width="4"/>
-<rect x="2014" y="1280" width="740" height="110" rx="18" fill="#f7faff" stroke="#cbdce8" stroke-width="2"/>
-<text x="2384.0" y="1350.0149999999999" font-size="33" font-weight="700" style="fill:#123343" text-anchor="middle">各自清洗 → L1-A / L1-B</text>
-<rect x="2014" y="1445" width="740" height="140" rx="18" fill="#f7faff" stroke="#cbdce8" stroke-width="2"/>
-<text x="2384.0" y="1507.74" font-size="33" font-weight="700" style="fill:#123343" text-anchor="middle">相同原数据集 + eval</text>
-<text x="2384.0" y="1552.29" font-size="33" font-weight="700" style="fill:#123343" text-anchor="middle">去重去污 → L2-A / L2-B</text>
-<rect x="2014" y="1640" width="740" height="140" rx="18" fill="#f7faff" stroke="#cbdce8" stroke-width="2"/>
-<text x="2384.0" y="1702.065" font-size="33" font-weight="700" style="fill:#123343" text-anchor="middle">相同评分策略 + 域映射</text>
-<text x="2384.0" y="1747.7450000000001" font-size="34" font-weight="700" style="fill:#123343" text-anchor="middle">→ L3-A / L3-B</text>
-<rect x="2014" y="1835" width="740" height="150" rx="18" fill="#f7faff" stroke="#cbdce8" stroke-width="2"/>
-<text x="2384.0" y="1907.26" font-size="37" font-weight="700" style="fill:#123343" text-anchor="middle">Paired Proxy / Short CPT</text>
-<text x="2384.0" y="1948.17" font-size="29" font-weight="400" style="fill:#506b7a" text-anchor="middle">同一 Base · 相同有效 token 预算</text>
-<rect x="2014" y="2040" width="740" height="100" rx="18" fill="#f7faff" stroke="#cbdce8" stroke-width="2"/>
-<text x="2384.0" y="2105.4700000000003" font-size="34" font-weight="700" style="fill:#123343" text-anchor="middle">Evaluation · 换 seed 复验</text>
-<rect x="2014" y="2195" width="740" height="120" rx="18" fill="#f7faff" stroke="#cbdce8" stroke-width="2"/>
-<text x="2384.0" y="2249.105" font-size="36" font-weight="700" style="fill:#123343" text-anchor="middle">Publish New Recipe</text>
-<text x="2384.0" y="2294.315" font-size="33" font-weight="700" style="fill:#123343" text-anchor="middle">+ Data Version + Report</text>
-<path d="M2384 1390V1445" fill="none" stroke="#315ea8" stroke-width="4" marker-end="url(#blue)"/>
-<path d="M2384 1585V1640" fill="none" stroke="#315ea8" stroke-width="4" marker-end="url(#blue)"/>
-<path d="M2384 1780V1835" fill="none" stroke="#315ea8" stroke-width="4" marker-end="url(#blue)"/>
-<path d="M2384 1985V2040" fill="none" stroke="#315ea8" stroke-width="4" marker-end="url(#blue)"/>
-<path d="M2384 2140V2195" fill="none" stroke="#315ea8" stroke-width="4" marker-end="url(#blue)"/>
-<text x="2004" y="2374" font-size="28" font-weight="700" style="fill:#8060aa" text-anchor="start">通过的方法 → 后续主流程新运行</text>
-<text x="2004" y="2411" font-size="28" font-weight="700" style="fill:#a66b18" text-anchor="start">依赖 eval 的步骤保持等待</text>
-<path d="M2014 2255H1920V1130H82V1425H112" fill="none" stroke="#8060aa" stroke-width="4" stroke-dasharray="14 12" marker-end="url(#purple)"/>
-<rect x="1952" y="2470" width="864" height="530" rx="20" fill="#f4fbf8" stroke="#b1d9d3" stroke-width="3"/>
-<text x="2004" y="2536" font-size="38" font-weight="700" style="fill:#8060aa" text-anchor="start">L4 · Specialized High Quality</text>
-<text x="2004" y="2601" font-size="34" font-weight="400" style="fill:#123343" text-anchor="start">synthetic / long-context</text>
-<text x="2004" y="2652" font-size="34" font-weight="400" style="fill:#123343" text-anchor="start">reasoning / agentic</text>
-<rect x="2014" y="2704" width="740" height="110" rx="18" fill="#f7faff" stroke="#cbdce8" stroke-width="2"/>
-<text x="2384.0" y="2773.56" font-size="32" font-weight="700" style="fill:#123343" text-anchor="middle">满足上游条件 + 专项质量验收</text>
-<rect x="2014" y="2854" width="740" height="92" rx="18" fill="#f7faff" stroke="#cbdce8" stroke-width="2"/>
-<text x="2384.0" y="2913.195" font-size="29" font-weight="700" style="fill:#123343" text-anchor="middle">通过后发布 L4 · 不按高分自动升级</text>
-<path d="M2384 2814V2854" fill="none" stroke="#a66b18" stroke-width="4" stroke-dasharray="14 12" marker-end="url(#amber)"/>
-<path d="M1689 2125V2223H1936V2759H2014" fill="none" stroke="#a66b18" stroke-width="4" stroke-dasharray="14 12" marker-end="url(#amber)"/>
-<rect x="64" y="3070" width="2752" height="150" rx="18" fill="#eef8f4" stroke="#a7d7c9" stroke-width="3"/>
-<text x="112" y="3130" font-size="44" font-weight="700" style="fill:#123343" text-anchor="start">Artifact Tracking · Shared SSD</text>
-<text x="112" y="3185" font-size="33" font-weight="400" style="fill:#506b7a" text-anchor="start">Parquet · Manifest · SHA-256 · Lineage · Frozen Pool · Qwen Token Provenance</text>
-<rect x="64" y="3250" width="2752" height="68" rx="14" fill="#f2f6fa" stroke="none" stroke-width="2"/>
-<text x="112" y="3295" font-size="31" font-weight="700" style="fill:#506b7a" text-anchor="start">去重接线待 GPU 验收 · Eval 待物化 · L3 正文与 Tokenized 双产物执行器待接</text>
-<rect x="64" y="3354" width="2752" height="220" rx="24" fill="#123343" stroke="none" stroke-width="2"/>
-<text x="112" y="3445" font-size="64" font-weight="700" style="fill:#ffffff" text-anchor="start">Training Package → Megatron-LM</text>
-<text x="112" y="3518" font-size="36" font-weight="400" style="fill:#d6e6ee" text-anchor="start">Mix Weights + Qwen Tokenizer + Domain References + Frozen Manifests</text>
-<path d="M1834 2918H1900V3036H2834V3336H2750V3354" fill="none" stroke="#087a67" stroke-width="4" marker-end="url(#green)"/>
+</defs><style>text{font-family:"Noto Sans CJK SC","Noto Sans SC","PingFang SC","Microsoft YaHei",Arial,sans-serif;fill:#123343} path{stroke-linecap:round;stroke-linejoin:round}</style>
+<rect x="0" y="0" width="3200" height="4050" rx="0" fill="white" stroke="none" stroke-width="2"/>
+<rect x="64" y="48" width="3072" height="280" rx="24" fill="#123343" stroke="none" stroke-width="2"/>
+<text x="112" y="118" font-size="37" font-weight="700" fill="#9bdacb" style="fill:#9bdacb" text-anchor="start">NEMO CURATOR + MARIN POLICY + CLIMB</text>
+<text x="112" y="217" font-size="78" font-weight="700" fill="white" style="fill:white" text-anchor="start">From Corpus to Training Mix</text>
+<text x="112" y="284" font-size="32" font-weight="400" fill="#d6e6ee" style="fill:#d6e6ee" text-anchor="start">四阶段主线 · 两次 Exact · 数据与方法贡献使用同一管线</text>
+<path d="M2430 96V280" fill="none" stroke="#315ea8" stroke-width="4" marker-end="url(#blue)"/>
+<text x="2500" y="130" font-size="30" font-weight="700" fill="#a7ded1" style="fill:#a7ded1" text-anchor="start">每个新增数据集完整经过</text>
+<text x="2500" y="208" font-size="57" font-weight="700" fill="white" style="fill:white" text-anchor="start">01 → 02 → 03</text>
+<text x="2500" y="272" font-size="30" font-weight="400" fill="#d6e6ee" style="fill:#d6e6ee" text-anchor="start">再进入 Data Mix</text>
+<rect x="64" y="366" width="600" height="150" rx="18" fill="#eaf7f2" stroke="#a7d7c9" stroke-width="2"/>
+<text x="88" y="426" font-size="32" font-weight="700" fill="#123343" style="fill:#123343" text-anchor="start">L0 · Raw</text>
+<text x="88" y="477" font-size="27" font-weight="400" fill="#123343" style="fill:#123343" text-anchor="start">原格式、原始字节、SHA</text>
+<rect x="682" y="366" width="600" height="150" rx="18" fill="#eaf7f2" stroke="#a7d7c9" stroke-width="2"/>
+<text x="706" y="426" font-size="32" font-weight="700" fill="#123343" style="fill:#123343" text-anchor="start">L1 · Normalized</text>
+<text x="706" y="477" font-size="27" font-weight="400" fill="#123343" style="fill:#123343" text-anchor="start">来源构造 + 源内 Exact 政策</text>
+<rect x="1300" y="366" width="600" height="150" rx="18" fill="#eaf7f2" stroke="#a7d7c9" stroke-width="2"/>
+<text x="1324" y="426" font-size="32" font-weight="700" fill="#123343" style="fill:#123343" text-anchor="start">L2 · Dedup + Decontam</text>
+<text x="1324" y="477" font-size="27" font-weight="400" fill="#123343" style="fill:#123343" text-anchor="start">无评分、无聚类、无训练 token</text>
+<rect x="1918" y="366" width="600" height="150" rx="18" fill="#eaf7f2" stroke="#a7d7c9" stroke-width="2"/>
+<text x="1942" y="426" font-size="32" font-weight="700" fill="#123343" style="fill:#123343" text-anchor="start">L3 · Scores + Domains</text>
+<text x="1942" y="477" font-size="27" font-weight="400" fill="#123343" style="fill:#123343" text-anchor="start">20 域；正文 / tokenized 分存</text>
+<rect x="2536" y="366" width="600" height="150" rx="18" fill="#eaf7f2" stroke="#a7d7c9" stroke-width="2"/>
+<text x="2560" y="426" font-size="32" font-weight="700" fill="#123343" style="fill:#123343" text-anchor="start">L4 · Specialized</text>
+<text x="2560" y="477" font-size="27" font-weight="400" fill="#123343" style="fill:#123343" text-anchor="start">高质量 synthetic / long ctx 等</text>
+<path d="M112 566h90" fill="none" stroke="#087a67" stroke-width="4" marker-end="url(#green)"/>
+<text x="232" y="577" font-size="30" font-weight="700" fill="#123343" style="fill:#123343" text-anchor="start">Sequential</text>
+<path d="M780 566h90" fill="none" stroke="#315ea8" stroke-width="4" marker-end="url(#blue)"/>
+<text x="900" y="577" font-size="30" font-weight="700" fill="#123343" style="fill:#123343" text-anchor="start">Parallel / Fan-in &amp; Fan-out</text>
+<path d="M1850 566h90" fill="none" stroke="#a66b18" stroke-width="4" stroke-dasharray="12 10" marker-end="url(#amber)"/>
+<text x="1970" y="577" font-size="30" font-weight="700" fill="#123343" style="fill:#123343" text-anchor="start">Optional</text>
+<path d="M2530 566h90" fill="none" stroke="#8060aa" stroke-width="4" stroke-dasharray="12 10" marker-end="url(#purple)"/>
+<text x="2650" y="577" font-size="30" font-weight="700" fill="#123343" style="fill:#123343" text-anchor="start">Feedback</text>
+<rect x="64" y="626" width="2200" height="700" rx="18" fill="white" stroke="#cbdce8" stroke-width="2"/>
+<rect x="104" y="656" width="96" height="72" rx="14" fill="#e6f1f2" stroke="none" stroke-width="2"/>
+<text x="152" y="708" font-size="44" font-weight="700" fill="#087a67" style="fill:#087a67" text-anchor="middle">01</text>
+<text x="236" y="709" font-size="47" font-weight="700" fill="#123343" style="fill:#123343" text-anchor="start">Normalized Documents · L0 → L1</text>
+<rect x="104" y="760" width="620" height="150" rx="18" fill="#f7faff" stroke="#cbdce8" stroke-width="2"/>
+<text x="130" y="808" font-size="34" font-weight="700" fill="#123343" style="fill:#123343" text-anchor="start">L0 · Original Assets</text>
+<text x="130" y="854" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">来源 / revision / 原字节 SHA</text>
+<text x="130" y="893" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">原件封存；一个来源可含多个原文件</text>
+<rect x="810" y="760" width="620" height="150" rx="18" fill="#f7faff" stroke="#cbdce8" stroke-width="2"/>
+<text x="836" y="808" font-size="34" font-weight="700" fill="#123343" style="fill:#123343" text-anchor="start">Source Preparation</text>
+<text x="836" y="854" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">按来源配方过滤与构造正文</text>
+<text x="836" y="893" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">题答 / 消息 / 仓库；早于非空检查和哈希</text>
+<rect x="1516" y="760" width="708" height="150" rx="18" fill="#f7faff" stroke="#cbdce8" stroke-width="2"/>
+<text x="1542" y="808" font-size="34" font-weight="700" fill="#123343" style="fill:#123343" text-anchor="start">Normalize &amp; Content ID</text>
+<text x="1542" y="854" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">Marin 文本规则；长空白保留至 128 字符</text>
+<text x="1542" y="893" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">内容 id = XXH3-128（最终保存正文）</text>
+<path d="M724 835H810" fill="none" stroke="#087a67" stroke-width="4" marker-end="url(#green)"/>
+<path d="M1430 835H1516" fill="none" stroke="#087a67" stroke-width="4" marker-end="url(#green)"/>
+<rect x="1516" y="1008" width="708" height="166" rx="18" fill="#f7faff" stroke="#cbdce8" stroke-width="2"/>
+<text x="1542" y="1056" font-size="34" font-weight="700" fill="#123343" style="fill:#123343" text-anchor="start">Partition / Sort by Content ID</text>
+<text x="1542" y="1102" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">同一来源全部记录：同 ID 同分区</text>
+<text x="1542" y="1141" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">P = max(1, floor(原始字节 / 256 MiB))</text>
+<rect x="810" y="1008" width="620" height="166" rx="18" fill="#f7faff" stroke="#cbdce8" stroke-width="2"/>
+<text x="836" y="1056" font-size="34" font-weight="700" fill="#123343" style="fill:#123343" text-anchor="start">Source-local Exact Dedup</text>
+<text x="836" y="1102" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">同源相同 id 默认只留一份</text>
+<text x="836" y="1141" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">重复正文 → rejected / decisions / lineage</text>
+<rect x="104" y="1008" width="620" height="166" rx="18" fill="#e7f5ef" stroke="#a7d7c9" stroke-width="2"/>
+<text x="130" y="1056" font-size="34" font-weight="700" fill="#087a67" style="fill:#087a67" text-anchor="start">L1 · Normalized Shards</text>
+<text x="130" y="1102" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">正文 + 稳定记录 ID + 原始位置</text>
+<text x="130" y="1141" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">Parquet；每个文件独立链接标签</text>
+<path d="M1870 910V1008" fill="none" stroke="#087a67" stroke-width="4" marker-end="url(#green)"/>
+<path d="M1516 1090H1430" fill="none" stroke="#087a67" stroke-width="4" marker-end="url(#green)"/>
+<path d="M810 1090H724" fill="none" stroke="#087a67" stroke-width="4" marker-end="url(#green)"/>
+<text x="112" y="1235" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">dedup_mode=none 仅跳过源内 Exact；后续 Global Exact 与去污继续执行。</text>
+<text x="112" y="1277" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">源内排序键是内容 ID；同 ID 辅助字段的平局不代表按质量挑选。输入与输出分片不要求一一对应。</text>
+<path d="M152 1326V1376" fill="none" stroke="#087a67" stroke-width="4" marker-end="url(#green)"/>
+<rect x="64" y="1376" width="2200" height="1100" rx="18" fill="white" stroke="#cbdce8" stroke-width="2"/>
+<rect x="104" y="1406" width="96" height="72" rx="14" fill="#e6f1f2" stroke="none" stroke-width="2"/>
+<text x="152" y="1458" font-size="44" font-weight="700" fill="#087a67" style="fill:#087a67" text-anchor="middle">02</text>
+<text x="236" y="1459" font-size="47" font-weight="700" fill="#123343" style="fill:#123343" text-anchor="start">Clean &amp; Decontaminated Corpus · L1 → L2</text>
+<rect x="104" y="1502" width="2120" height="108" rx="18" fill="#f7faff" stroke="#cbdce8" stroke-width="2"/>
+<text x="130" y="1550" font-size="34" font-weight="700" fill="#123343" style="fill:#123343" text-anchor="start">L1 清洗候选 + 固定原数据集 Reference Pool</text>
+<text x="130" y="1596" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">按来源政策清洗；改写正文即重算 id；全局比较范围固定</text>
+<rect x="104" y="1675" width="990" height="290" rx="18" fill="#f7faff" stroke="#cbdce8" stroke-width="2"/>
+<text x="130" y="1723" font-size="34" font-weight="700" fill="#123343" style="fill:#123343" text-anchor="start">Global Exact</text>
+<text x="130" y="1769" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">Read IDs Only + 内部 file_idx / row_index</text>
+<text x="130" y="1808" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">跨来源 Group by Content ID</text>
+<text x="130" y="1847" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">Keep First：来源名 → normalized shard → row</text>
+<text x="130" y="1886" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">Marin 稀疏属性；本版为逐片 dense 过渡</text>
+<rect x="1214" y="1675" width="1010" height="290" rx="18" fill="#f7faff" stroke="#cbdce8" stroke-width="2"/>
+<text x="1240" y="1723" font-size="34" font-weight="700" fill="#123343" style="fill:#123343" text-anchor="start">MinHash → LSH / CC → Verify</text>
+<text x="1240" y="1769" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">固定 Marin 特征与 containment 核验</text>
+<text x="1240" y="1808" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">字符 5-gram · 286 分量 · 26 × 11 · seed 42</text>
+<text x="1240" y="1847" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">最终 word 3-gram containment ≥ 0.75</text>
+<text x="1240" y="1886" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">输出 fuzzy 属性；来源例外仅影响 fuzzy 排除</text>
+<path d="M1164 1610V1637H599V1675" fill="none" stroke="#315ea8" stroke-width="4" marker-end="url(#blue)"/>
+<path d="M1164 1637H1719V1675" fill="none" stroke="#315ea8" stroke-width="4" marker-end="url(#blue)"/>
+<path d="M599 1965V2000H480V2050" fill="none" stroke="#315ea8" stroke-width="4" marker-end="url(#blue)"/>
+<path d="M1719 1965V2000H480" fill="none" stroke="#315ea8" stroke-width="4" marker-end="url(#blue)"/>
+<rect x="104" y="2050" width="750" height="160" rx="18" fill="#f7faff" stroke="#cbdce8" stroke-width="2"/>
+<text x="130" y="2098" font-size="34" font-weight="700" fill="#123343" style="fill:#123343" text-anchor="start">Join Attributes &amp; Select</text>
+<text x="130" y="2144" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">检测属性 ≠ 正文删除</text>
+<text x="130" y="2183" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">保存完整保留、排除、原因与 lineage</text>
+<rect x="936" y="2050" width="428" height="160" rx="18" fill="#e7f5ef" stroke="#a7d7c9" stroke-width="2"/>
+<text x="962" y="2098" font-size="34" font-weight="700" fill="#087a67" style="fill:#087a67" text-anchor="start">Deduplicated L1</text>
+<text x="962" y="2144" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">跨源去重后的正文</text>
+<text x="962" y="2183" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">此时仍不是 L2</text>
+<rect x="1446" y="2050" width="778" height="160" rx="18" fill="#f7faff" stroke="#cbdce8" stroke-width="2"/>
+<text x="1472" y="2098" font-size="34" font-weight="700" fill="#123343" style="fill:#123343" text-anchor="start">Benchmark Decontamination</text>
+<text x="1472" y="2144" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">固定实际 Eval Manifest / split / revision</text>
+<text x="1472" y="2183" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">含 DF 公共特征政策；缺材料不发布 L2</text>
+<path d="M854 2130H936" fill="none" stroke="#087a67" stroke-width="4" marker-end="url(#green)"/>
+<path d="M1364 2130H1446" fill="none" stroke="#087a67" stroke-width="4" marker-end="url(#green)"/>
+<rect x="936" y="2248" width="428" height="80" rx="18" fill="#fff8e9" stroke="#edd5a7" stroke-width="2"/>
+<text x="962" y="2296" font-size="34" font-weight="700" fill="#a66b18" style="fill:#a66b18" text-anchor="start">Substring · 可选</text>
+<path d="M1150 2210V2248" fill="none" stroke="#a66b18" stroke-width="4" stroke-dasharray="12 10" marker-end="url(#amber)"/>
+<path d="M1364 2288H1404V2165H1446" fill="none" stroke="#a66b18" stroke-width="4" stroke-dasharray="12 10" marker-end="url(#amber)"/>
+<rect x="1446" y="2280" width="778" height="110" rx="18" fill="#e7f5ef" stroke="#a7d7c9" stroke-width="2"/>
+<text x="1472" y="2328" font-size="34" font-weight="700" fill="#087a67" style="fill:#087a67" text-anchor="start">L2 · Dedup + Decontam</text>
+<text x="1472" y="2374" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">通过完整验收：无评分 / 无聚类 / 未分词</text>
+<path d="M1835 2210V2280" fill="none" stroke="#087a67" stroke-width="4" marker-end="url(#green)"/>
+<text x="112" y="2420" font-size="27" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">Exact / MinHash 是逻辑检测分支；当前按主线顺序提交，图不宣称并行性能已验收。</text>
+<text x="112" y="2460" font-size="27" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">每片都有完成证据，空数据片也写属性文件；Curator 当前为逐 occurrence dense 属性，规模状态见 SCALING。</text>
+<path d="M152 2476V2530" fill="none" stroke="#087a67" stroke-width="4" marker-end="url(#green)"/>
+<rect x="64" y="2530" width="2200" height="440" rx="18" fill="white" stroke="#cbdce8" stroke-width="2"/>
+<rect x="104" y="2560" width="96" height="72" rx="14" fill="#e6f1f2" stroke="none" stroke-width="2"/>
+<text x="152" y="2612" font-size="44" font-weight="700" fill="#087a67" style="fill:#087a67" text-anchor="middle">03</text>
+<text x="236" y="2613" font-size="47" font-weight="700" fill="#123343" style="fill:#123343" text-anchor="start">Quality Scoring &amp; Domains · L2 → L3</text>
+<rect x="104" y="2660" width="920" height="166" rx="18" fill="#f7faff" stroke="#cbdce8" stroke-width="2"/>
+<text x="130" y="2708" font-size="34" font-weight="700" fill="#123343" style="fill:#123343" text-anchor="start">Nemotron-CC OR CLIMB Scorers</text>
+<text x="130" y="2754" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">评分 → Percentile Bucketing</text>
+<text x="130" y="2793" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">冻结 scorer、参考 Pool 与分位阈值</text>
+<rect x="1104" y="2660" width="1120" height="166" rx="18" fill="#f7faff" stroke="#cbdce8" stroke-width="2"/>
+<text x="1130" y="2708" font-size="34" font-weight="700" fill="#123343" style="fill:#123343" text-anchor="start">Marin-style Clustering → 20 Domains</text>
+<text x="1130" y="2754" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">文档 embedding → 细簇 → 合并至 20 域</text>
+<text x="1130" y="2793" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">评分 / 聚类属性单独保留；两项齐备后联合为 L3</text>
+<rect x="104" y="2860" width="2120" height="74" rx="18" fill="#e7f5ef" stroke="#a7d7c9" stroke-width="2"/>
+<text x="130" y="2908" font-size="34" font-weight="700" fill="#087a67" style="fill:#087a67" text-anchor="start">L3 · Scored + Clustered Text Pool</text>
+<path d="M564 2826V2860" fill="none" stroke="#315ea8" stroke-width="4" marker-end="url(#blue)"/>
+<path d="M1664 2826V2860" fill="none" stroke="#315ea8" stroke-width="4" marker-end="url(#blue)"/>
+<path d="M152 2970V3022" fill="none" stroke="#087a67" stroke-width="4" marker-end="url(#green)"/>
+<rect x="64" y="3022" width="2200" height="580" rx="18" fill="white" stroke="#cbdce8" stroke-width="2"/>
+<rect x="104" y="3052" width="96" height="72" rx="14" fill="#e6f1f2" stroke="none" stroke-width="2"/>
+<text x="152" y="3104" font-size="44" font-weight="700" fill="#087a67" style="fill:#087a67" text-anchor="middle">04</text>
+<text x="236" y="3105" font-size="47" font-weight="700" fill="#123343" style="fill:#123343" text-anchor="start">Data Mix · CLIMB Structure</text>
+<rect x="104" y="3154" width="2120" height="112" rx="18" fill="#f7faff" stroke="#cbdce8" stroke-width="2"/>
+<text x="130" y="3202" font-size="34" font-weight="700" fill="#123343" style="fill:#123343" text-anchor="start">20 Semantic Domains + Qwen-tokenized Datasets</text>
+<text x="130" y="3248" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">从 L3 正文派生；正文和 tokenized Parquet 分开保留；.bin / .idx 为可重建训练缓存</text>
+<rect x="104" y="3324" width="482" height="146" rx="18" fill="#f7faff" stroke="#cbdce8" stroke-width="2"/>
+<text x="130" y="3372" font-size="34" font-weight="700" fill="#123343" style="fill:#123343" text-anchor="start">Mixture Sampling</text>
+<text x="130" y="3418" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">生成候选权重</text>
+<text x="130" y="3457" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">真实 token 库存与曝光约束</text>
+<rect x="650" y="3324" width="482" height="146" rx="18" fill="#f7faff" stroke="#cbdce8" stroke-width="2"/>
+<text x="676" y="3372" font-size="34" font-weight="700" fill="#123343" style="fill:#123343" text-anchor="start">Proxy Training</text>
+<text x="676" y="3418" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">固定 Base checkpoint</text>
+<text x="676" y="3457" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">相同有效 token 预算</text>
+<rect x="1196" y="3324" width="482" height="146" rx="18" fill="#f7faff" stroke="#cbdce8" stroke-width="2"/>
+<text x="1222" y="3372" font-size="34" font-weight="700" fill="#123343" style="fill:#123343" text-anchor="start">Evaluation</text>
+<text x="1222" y="3418" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">统一评测协议</text>
+<text x="1222" y="3457" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">固定实际 eval 与 verifier</text>
+<rect x="1742" y="3324" width="482" height="146" rx="18" fill="#f7faff" stroke="#cbdce8" stroke-width="2"/>
+<text x="1768" y="3372" font-size="34" font-weight="700" fill="#123343" style="fill:#123343" text-anchor="start">Predictor &amp; Selection</text>
+<text x="1768" y="3418" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">拟合、验证与选配方</text>
+<text x="1768" y="3457" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">候选回流或输出最终 Mix</text>
+<path d="M1164 3266V3290H345V3324" fill="none" stroke="#087a67" stroke-width="4" marker-end="url(#green)"/>
+<path d="M586 3397H650" fill="none" stroke="#087a67" stroke-width="4" marker-end="url(#green)"/>
+<path d="M1132 3397H1196" fill="none" stroke="#087a67" stroke-width="4" marker-end="url(#green)"/>
+<path d="M1678 3397H1742" fill="none" stroke="#087a67" stroke-width="4" marker-end="url(#green)"/>
+<path d="M1983 3470V3522H345V3470" fill="none" stroke="#8060aa" stroke-width="4" stroke-dasharray="12 10" marker-end="url(#purple)"/>
+<text x="735" y="3511" font-size="28" font-weight="700" fill="#8060aa" style="fill:#8060aa" text-anchor="start">Next Candidates · 复验后冻结最终配方</text>
+<text x="112" y="3570" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">L3 / L4 的真实模型、训练与评测另行验收；目录、配置与本图不等于执行证据。</text>
+<rect x="2320" y="626" width="816" height="2600" rx="18" fill="#f5fbf9" stroke="#a7d7c9" stroke-width="2"/>
+<text x="2360" y="696" font-size="30" font-weight="700" fill="#087a67" style="fill:#087a67" text-anchor="start">PARALLEL METHOD BRANCH</text>
+<text x="2360" y="765" font-size="52" font-weight="700" fill="#123343" style="fill:#123343" text-anchor="start">Cleaning Method</text>
+<text x="2360" y="831" font-size="52" font-weight="700" fill="#123343" style="fill:#123343" text-anchor="start">Validation</text>
+<text x="2360" y="926" font-size="30" font-weight="700" fill="#087a67" style="fill:#087a67" text-anchor="start">新方法独立验收；主流程持续运行</text>
+<rect x="2360" y="986" width="736" height="154" rx="18" fill="#f7faff" stroke="#cbdce8" stroke-width="2"/>
+<text x="2386" y="1034" font-size="34" font-weight="700" fill="#123343" style="fill:#123343" text-anchor="start">同一冻结输入快照</text>
+<text x="2386" y="1080" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">改来源构造 / Normalize → 同一 L0</text>
+<text x="2386" y="1119" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">改清洗方法 → 同一 L1</text>
+<path d="M2264 1090H2290V1062H2360" fill="none" stroke="#315ea8" stroke-width="4" marker-end="url(#blue)"/>
+<rect x="2360" y="1214" width="348" height="152" rx="18" fill="#f7faff" stroke="#cbdce8" stroke-width="2"/>
+<text x="2386" y="1262" font-size="34" font-weight="700" fill="#123343" style="fill:#123343" text-anchor="start">A · Baseline</text>
+<text x="2386" y="1308" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">旧方法 / 旧配方</text>
+<rect x="2748" y="1214" width="348" height="152" rx="18" fill="#f7faff" stroke="#cbdce8" stroke-width="2"/>
+<text x="2774" y="1262" font-size="34" font-weight="700" fill="#123343" style="fill:#123343" text-anchor="start">B · Candidate</text>
+<text x="2774" y="1308" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">新方法 / 新配方</text>
+<path d="M2728 1140V1178H2534V1214" fill="none" stroke="#315ea8" stroke-width="4" marker-end="url(#blue)"/>
+<path d="M2728 1178H2922V1214" fill="none" stroke="#315ea8" stroke-width="4" marker-end="url(#blue)"/>
+<rect x="2360" y="1444" width="736" height="200" rx="18" fill="#f7faff" stroke="#cbdce8" stroke-width="2"/>
+<text x="2386" y="1492" font-size="34" font-weight="700" fill="#123343" style="fill:#123343" text-anchor="start">A/B 各自执行相同后处理</text>
+<text x="2386" y="1538" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">各自 Dedup → Decontam → Score / Domains</text>
+<text x="2386" y="1577" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">固定参考 Pool / Eval / 阈值</text>
+<text x="2386" y="1616" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">不让两个候选在同一去重池互相竞争</text>
+<path d="M2534 1366V1400H2728V1444" fill="none" stroke="#315ea8" stroke-width="4" marker-end="url(#blue)"/>
+<path d="M2922 1366V1400H2728" fill="none" stroke="#315ea8" stroke-width="4" marker-end="url(#blue)"/>
+<rect x="2360" y="1724" width="736" height="200" rx="18" fill="#f7faff" stroke="#cbdce8" stroke-width="2"/>
+<text x="2386" y="1772" font-size="34" font-weight="700" fill="#123343" style="fill:#123343" text-anchor="start">Paired Proxy / Short CPT</text>
+<text x="2386" y="1818" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">同一 Base · 相同背景 Mixture</text>
+<text x="2386" y="1857" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">相同有效 token 预算</text>
+<text x="2386" y="1896" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">训练与实验配置冻结</text>
+<path d="M2728 1644V1724" fill="none" stroke="#315ea8" stroke-width="4" marker-end="url(#blue)"/>
+<rect x="2360" y="2010" width="736" height="186" rx="18" fill="#f7faff" stroke="#cbdce8" stroke-width="2"/>
+<text x="2386" y="2058" font-size="34" font-weight="700" fill="#123343" style="fill:#123343" text-anchor="start">Paired Evaluation</text>
+<text x="2386" y="2104" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">目标收益与其他指标容差</text>
+<text x="2386" y="2143" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">换 seed / 延长预算复验</text>
+<text x="2386" y="2182" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">实际 eval 不齐时保留等待状态</text>
+<path d="M2728 1924V2010" fill="none" stroke="#315ea8" stroke-width="4" marker-end="url(#blue)"/>
+<rect x="2360" y="2280" width="736" height="200" rx="18" fill="#f7faff" stroke="#cbdce8" stroke-width="2"/>
+<text x="2386" y="2328" font-size="34" font-weight="700" fill="#123343" style="fill:#123343" text-anchor="start">Publish New Version</text>
+<text x="2386" y="2374" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">通过后发布新 recipe 与完整数据版本</text>
+<text x="2386" y="2413" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">保存方法与组件验收报告</text>
+<text x="2386" y="2452" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">纳入后续 Pool 快照，不覆盖旧实验</text>
+<path d="M2728 2196V2280" fill="none" stroke="#315ea8" stroke-width="4" marker-end="url(#blue)"/>
+<path d="M2728 2480V2590H2288V2897H2224" fill="none" stroke="#8060aa" stroke-width="4" stroke-dasharray="12 10" marker-end="url(#purple)"/>
+<text x="2360" y="2705" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">组件也走对应验收：</text>
+<text x="2360" y="2753" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">算法 / 来源 / 契约 → NeMo 集成</text>
+<text x="2360" y="2801" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">→ 误删漏检审计 → 必要 Proxy / CPT</text>
+<text x="2360" y="2849" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">Infra 另核对结果不变、恢复与规模。</text>
+<text x="2360" y="3005" font-size="27" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">默认质量路线：Nemotron-CC 或 CLIMB。</text>
+<text x="2360" y="3049" font-size="27" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">评分器、分位阈值与实验配置按版本冻结。</text>
+<rect x="2320" y="3270" width="816" height="332" rx="18" fill="#f7faff" stroke="#cbdce8" stroke-width="2"/>
+<text x="2360" y="3325" font-size="27" font-weight="400" fill="#123343" style="fill:#123343" text-anchor="start">Source：登记的逻辑来源与 revision</text>
+<text x="2360" y="3372" font-size="27" font-weight="400" fill="#123343" style="fill:#123343" text-anchor="start">Shard：该冻结版本的物理 Parquet</text>
+<text x="2360" y="3419" font-size="27" font-weight="400" fill="#123343" style="fill:#123343" text-anchor="start">Content id：最终正文的内容哈希</text>
+<text x="2360" y="3466" font-size="27" font-weight="400" fill="#123343" style="fill:#123343" text-anchor="start">trace_record_id：具体原始记录身份</text>
+<text x="2360" y="3513" font-size="27" font-weight="400" fill="#123343" style="fill:#123343" text-anchor="start">算法属性 / 标签 sidecar / 排除证据</text>
+<text x="2360" y="3560" font-size="27" font-weight="400" fill="#123343" style="fill:#123343" text-anchor="start">分别保存，不能彼此替代。</text>
+<rect x="64" y="3650" width="3072" height="166" rx="18" fill="#f2faf7" stroke="#a7d7c9" stroke-width="2"/>
+<text x="112" y="3710" font-size="40" font-weight="700" fill="#123343" style="fill:#123343" text-anchor="start">Artifact Tracking · Shared SSD · Per-file Labels</text>
+<text x="112" y="3763" font-size="29" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">每个原件或正式分片 → 独立 Parquet 标签；路径 + SHA 绑定文件，稳定 ID 关联记录，ArtifactRef + lineage 关联版本。</text>
+<rect x="64" y="3860" width="3072" height="140" rx="24" fill="#123343" stroke="none" stroke-width="2"/>
+<text x="112" y="3922" font-size="51" font-weight="700" fill="white" style="fill:white" text-anchor="start">Training Package → Megatron-LM</text>
+<text x="112" y="3972" font-size="32" font-weight="400" fill="#d6e6ee" style="fill:#d6e6ee" text-anchor="start">Selected Mix Weights + Indexed Domain Datasets + Qwen Tokenizer + Frozen Manifests</text>
 </svg>

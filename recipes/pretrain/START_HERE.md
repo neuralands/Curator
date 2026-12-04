@@ -2,6 +2,16 @@
 
 这是贡献者的操作入口。默认配方提供 **Marin normalize＋源内 exact＋空白压缩＋非空选择**；额外的长度、重复率、字符/数字比例规则必须显式选择。处理代码复用 NeMo Stage 和原生 DocumentFilter。完成规则清洗只得到 L1，不代表已去污、已成为高质量数据或已准入训练。
 
+准备修改配置或代码时，先查 [贡献入口与现有文件](README.md#contribution-locations)；已落地的目录职责与维护位置见 [仓库设计说明](REPOSITORY_DESIGN.md)。数据、组件和 Infra 贡献各有路线，登记组件不等于主线已经执行。
+
+| 你要贡献什么 | 从哪里开始 |
+| --- | --- |
+| 新数据、来源映射或清洗结果 | [数据贡献路线](README.md#data-contributors)，先选来源配方；需要新算法时再进入组件路线。 |
+| 新正文构造、Cleaner 或其他处理组件 | [组件贡献路线](README.md#component-contributors)，明确注册、配置、主线调用和验收。 |
+| 分片、I/O、资源、恢复、任务队列或环境 | [Infra 贡献路线](README.md#infra-contributors)与 [SCALING](SCALING.md)。目标位置是独立 `curator_pretrain/infra/`；迁移前按[现有代码归位表](REPOSITORY_DESIGN.md#infra-design)修改，镜像/锁文件仍在 `environment/`。 |
+
+Infra 支撑各阶段的工程执行；业务步骤由 orchestration 编排，字段、产物和层级验收由 core 管理。性能改动也要核对结果一致性、恢复、标签链接和 DF 抽样，不能只交付吞吐数字。
+
 ## 先判断输入是否在当前支持范围
 
 | 项目 | 当前要求 | 不满足时怎么做 |
@@ -9,7 +19,7 @@
 | 原始格式 | L0 原样保留 JSONL、WARC、Parquet、压缩包等上游格式与字节，附来源、版本和 SHA-256 | `--until ingest` 不解析记录、不解压、不要求正文列；不能把提取正文或 Parquet binary 包装当作上游原件。 |
 | 归一化格式 | 支持Parquet、JSONL/NDJSON、JSON、HTML/text、WARC/ARC，含gzip/bz2/xz/zstd及ZIP/TAR，归一化为Parquet L1 | 使用所需NeMo可选依赖与[Reader边界](parameters/01-normalize.md)；PDF/OCR、未知格式先封存L0，不能改后缀绕过。 |
 | 输入正文 | 先按[来源配方](SOURCE_RECIPES.md)选择现成正文、题答、消息或仓库构造；原 ID 可缺失，位置追踪必须存在 | 构造在非空、内容 ID 和源内 exact 之前；现成标量正文按 Marin 转换。不要把结构化列表直接 str()，也不要把 Numina 专有有效性字段套到所有 Math 数据。 |
-| 规模 | 默认 `max_records=5000`、`max_input_bytes=67108864`（64 MiB）；记录上限允许调到 100000 | 这是有界协调器，不能承诺任意规模。物理字节预算与Reader解码预算分别检查，Parquet row group/RSS仍需单独规划。单来源总行数和合流结果都受限；只把同一来源拆成更多文件不能解除来源总量限制。生产流式/大簇集成仍待完成；按 Marin 256 MiB 公式需多片的 normalize 目前也会停止。 |
+| 规模 | 默认 bounded：5000 条/64MiB 总量，记录最多100000；大输入工程候选选择 partitioned 阶段①文件 | partitioned 已接线原 row-group 任务、有界 frame、多 P、磁盘索引和逐片属性关联；单文件 Reader、frame、scratch 预算仍执行。单来源排序仍为一个 worker，真实 GPU/大簇及目标规模未验收；先查 SCALING，不能只放宽旧总量或独立去重后拼接。 |
 | 环境 | 正式运行需要 Linux、同一 fork 的 NeMo 和 recipe；默认源内 exact 需要 CUDA/RAPIDS | `preflight --static-only` 可在其他平台查文件/配置，但不替代正式运行。不要改平台检测或换 CPU 引擎冒充主线。 |
 | 数据位置 | 原件、配置、tracking_root、报告和模型均在源码仓库外；默认输出到个人持久盘 | `team/Data` 及其后代/别名默认只读；写入具体团队产物须有当前持续任务中的明确授权，不能用试写探测权限。个人目录不覆盖旧产物。 |
 | Eval | 处理到 `clean` 不需要 eval；到 `dedup` 要固定原参考 Pool；到 `decontam` 必须有完整 sealed 实际 eval | 用户提供的联合目录已接入；完整实际材料尚未封存，L2 和之后的真实运行继续等待。 |
@@ -33,9 +43,9 @@ python -m curator_pretrain run --config /absolute/path/my-run.json --until clean
 
 默认模型及 tokenizer 已固定在阶段③④文件；`python -m curator_pretrain model-defaults --config /absolute/path/my-run.json` 可只读查看实际选择。允许贡献者覆盖，不能直接使用浮动 main；更换 Qwen token 资产时同时修改长度计数和正式分词配置。模型文件的实际 SHA、政策、Eval 和数据路径仍须核实，不能把默认模型配置当作运行验收。
 
-上述clean命令适用于已接线的文本Reader；HTML/WARC复用NeMo提取器，压缩和容器记录保留可重放的原件定位。当前仍是有界运行；未知格式先停在ingest，不改写或改后缀。
+上述clean命令适用于已接线的文本Reader；HTML/WARC复用NeMo提取器，压缩和容器记录保留可重放的原件定位。默认仍是 bounded；大输入工程路线选择 [partitioned 阶段①文件](configs/stages/01-normalize-partitioned.json)，先读 [SCALING](SCALING.md) 的单文件预算、单来源排序和实际 GPU/规模边界。未知格式停在 ingest，不改写或改后缀。
 
-`preflight` 在 `ingest` 只检查原文件位置和物理字节预算，不解压、不解析记录；`normalize` 起检查 Parquet metadata/正文列，或有界扫描未压缩 JSONL 的物理行。它还检查冻结输入、参考范围、规则参数和可发现的运行依赖，不启动 Ray、不下载模型、不授予训练资格。`selected_rule_policy` 显示实际选择；`effective_rule_filters` 展开内置规则参数，自定义组件依其自身定义校验。`--static-only` 跳过运行环境要求，成功也不表示可以在本机执行主线。输出有 `errors` 时退出码为 2，禁止继续；`static_checks_passed` 只说明所列前置检查通过，不代表 GPU、NFS 或逐条内容已经验收。
+`preflight` 在 `ingest` 只检查原文件位置和物理字节预算，不解压、不解析记录；`normalize` 起检查 Parquet metadata/正文列，JSONL、压缩和容器等按阶段① `execution.preflight_sample_records_per_file`（默认128条/文件）做前缀探测。触及上限时 `rows_exact=false`，正式 Reader 仍检查全部记录。它还检查冻结输入、参考范围、规则参数和可发现的运行依赖，不启动 Ray、不下载模型、不授予训练资格。`selected_rule_policy` 显示实际选择；`effective_rule_filters` 展开内置规则参数，自定义组件依其自身定义校验。`--static-only` 跳过运行环境要求，成功也不表示可以在本机执行主线。输出有 `errors` 时退出码为 2，禁止继续；`static_checks_passed` 只说明所列前置检查通过，不代表 GPU、NFS 或逐条内容已经验收。
 
 只封存原件可用 `--until ingest`；重新 normalize 已封存原件用 `--from-l0 <artifact_id> --until normalize`，再清洗可从该 L1 使用 `--from-l1 <artifact_id> --until clean`。同一 L0/L1 的 A/B 必须另建派生版本；旧快照不改写。`--resume-run-id` 只用于代码、依赖、全部参数及输入完全相同的恢复，换规则不能 resume 旧实验。
 
@@ -78,4 +88,4 @@ python -m curator_pretrain run --config /absolute/path/my-run.json --until clean
 
 数据贡献交付来源依据、完整配置、代码版本、输入/输出 ArtifactRef、逐层标签、全部排除/错误/决定及分层审查结果。新 Cleaner、规则阈值或适用范围的变化走[清洗方法 A/B 路线](README.md#路线-b从同一个-l1-贡献新的清洗方法与候选数据)；新增实现代码再看[组件接口](README.md#component-contributors)。算法/契约检查、Linux NeMo 集成、误删/漏检审计、配对 Proxy/CPT 和换 seed 是不同证据，不能互相替代。
 
-[最终 Marin 对齐复查](MARIN_ALIGNMENT.md) 列出 L0–L2 的逐项证据。当前可审查的是有界入口、规则配置及追踪/提交契约。**实际 Linux/Ray/GPU 集成、正式 eval、L3 的模型/聚类/tokenizer 执行器与 CLIMB 训练评测尚未完成**。DF 抽样已改为 Marin 的分片/行前缀规则，但跨布局样本对照和生产大簇流程仍待完整验证；详见[参数对齐复查](PARAMETERS.md#对齐复查结论与明确差异)。因此当前不能承诺“任意格式、任意规模、任意内容的 L0 均已端到端验收”。
+[最终 Marin 对齐复查](MARIN_ALIGNMENT.md) 列出 L0–L2 的逐项证据。当前可审查的是默认有界入口、partitioned 接线、规则配置及追踪/提交契约；Linux/NeMo/Xenna 的 CPU 执行证据按实际源码版本列出，不能跨版本继承。**真实 GPU/生产规模、完整 eval 封存、L3 的模型/聚类/tokenizer 执行器与 CLIMB 训练评测尚未完成**。DF 抽样已改为 Marin 的分片/行前缀规则，但跨布局样本对照和生产大簇流程仍待完整验证；详见[参数对齐复查](PARAMETERS.md#对齐复查结论与明确差异)。因此当前不能承诺“任意格式、任意规模、任意内容的 L0 均已端到端验收”。

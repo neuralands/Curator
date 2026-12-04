@@ -1,0 +1,70 @@
+[project]
+name = "curator-pretrain-runtime"
+version = "0.1.0"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "nemo-curator",
+    "curator-pretrain[raw_readers]",
+    "marin-dupekit==0.1.14.dev44059082845",
+    "marin-dupekit-native==0.1.14.dev44059082845",
+    "datasets==5.0.1",
+    "fsspec==2026.6.0",
+    "s3fs==2026.6.0",
+    "numpy==2.3.5",
+    "pyarrow==23.0.1",
+    "ray[default,data]==2.60.1",
+    "setuptools==84.1.0",
+    "torch @ https://download-r2.pytorch.org/whl/cpu/torch-2.13.0%2Bcpu-cp312-cp312-manylinux_2_28_x86_64.whl#sha256=4ca4a9394b0c771238a4f73590fdbbc4debad85ed0fa63d026ae1b085da7d6e2",
+    "transformers==5.12.1",
+    "beautifulsoup4",
+    "boto3>=1.35",
+    "ftfy>=6.3.1",
+    "justext",
+    "lxml",
+    "pycld2",
+    "python-magic==0.4.24",
+    "resiliparse",
+    "trafilatura==2.0.0",
+    "warcio",
+    "zstandard>=0.24,<1",
+]
+
+[dependency-groups]
+cpu = ["pandas==2.2.3"]
+cuda13 = [
+    "nemo-curator[deduplication_cuda13]",
+    "pandas==3.0.3",
+    "numba==0.63.1",
+    "cupy-cuda13x[ctk]",
+    "cuda-toolkit==13.3.1",
+]
+build = ["maturin==1.16.0", "hatchling==1.33.0", "setuptools==84.1.0", "wheel>=0.46.2"]
+notebook = ["jupyterlab==4.6.4", "ipykernel>=6.29"]
+
+[tool.uv]
+required-version = "==0.13.0"
+no-sources-package = ["torch"]
+package = false
+default-groups = ["cpu"]
+conflicts = [[{ group = "cpu" }, { group = "cuda13" }]]
+environments = ["sys_platform == 'linux' and platform_machine == 'x86_64'"]
+constraint-dependencies = [
+    "aiohttp>=3.14.4",
+    "cryptography>=46.0.6",
+    "fsspec>=2026.6.0",
+    "lxml>=6.1.0",
+    "lxml-html-clean>=0.4.5",
+    "multidict>=6.9.1",
+    "protobuf>=5.29.6",
+    "pyasn1>=0.6.5",
+    "urllib3>=2.8.0",
+    "brotli>=1.2.1",
+    "dnspython>=2.9.0",
+    "msgpack>=1.2.3",
+]
+
+[tool.uv.sources]
+nemo-curator = { path = "../../..", editable = true }
+curator-pretrain = { path = "..", editable = true }
+marin-dupekit = { path = "../../../../curator-pretrain-native/marin/lib/dupekit" }
+marin-dupekit-native = { path = "../../../../curator-pretrain-native/marin/lib/dupekit/rust" }

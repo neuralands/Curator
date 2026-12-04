@@ -1,0 +1,11 @@
+{
+  "schema_version": "curator-runtime-v1",
+  "platform": "linux/amd64",
+  "python": "3.12.16",
+  "python_image": "python:3.12.16-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64",
+  "uv_image": "ghcr.io/astral-sh/uv:0.13.0@sha256:cdc6093146eb3ff6a40107b38f008b789e050e77ad87865e381d9917da55a168",
+  "rust_image": "rust:1.94.0-slim-bookworm@sha256:a86cada82e36ebd7a9bffed7548792c55a952fdb20718eea9278a936bcb76e62",
+  "debian_snapshot": "20261203T000000Z",
+  "cargo_build_jobs": 2,
+  "source_date_epoch": 946684800
+}

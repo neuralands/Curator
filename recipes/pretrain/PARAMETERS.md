@@ -1,12 +1,13 @@
 # 主流程参数与 Marin 对齐规则
 
-本文件定义贡献者每一步需要填写或审查的参数。[main.json](configs/main.json) 是运行入口；四阶段建议值分别从下表JSON实际加载；[marin-profiles.json](configs/marin-profiles.json)只保留具名来源策略、版本和覆盖，不重复保存默认值。参考固定为 Marin `e19b29901a8da95c5898d38973448ecf61509fa2`，不是随上游 main 自动变化的默认值。所有有效配置、profile 内容与 SHA-256 进入运行记录和恢复校验。
+本文件定义贡献者每一步需要填写或审查的参数。[main.json](configs/main.json) 是运行入口；四阶段建议值分别从下表JSON实际加载；[marin-profiles.json](configs/sources/marin-profiles.json)只保留具名来源策略、版本和覆盖，不重复保存默认值。参考固定为 Marin `e19b29901a8da95c5898d38973448ecf61509fa2`，不是随上游 main 自动变化的默认值。所有有效配置、profile 内容与 SHA-256 进入运行记录和恢复校验。
 
 ## 每个阶段从哪个文件开始
 
 | 阶段 | 实际加载的建议参数 | 定义与使用规则 |
 | --- | --- | --- |
 | ① Normalize | [01-normalize.json](configs/stages/01-normalize.json) | [逐项定义](parameters/01-normalize.md) |
+| ① 来源子标签 | [sublabel-profiles.json](configs/labels/sublabel-profiles.json) | [字段映射、别名、CPU 规则、来源选择与证据定义](SUBLABELS.md)；项目标签扩展，与 Marin 处理阈值独立。 |
 | ② Clean/Dedup/Decontam | [02-clean-dedup-decontam.json](configs/stages/02-clean-dedup-decontam.json) | [逐项定义](parameters/02-clean-dedup-decontam.md) |
 | ③ Quality/20域 | [03-quality-domains.json](configs/stages/03-quality-domains.json) | [逐项定义](parameters/03-quality-domains.md) |
 | ④ Tokenize/CLIMB Mix | [04-tokenize-mix.json](configs/stages/04-tokenize-mix.json) | [逐项定义](parameters/04-tokenize-mix.md) |
@@ -23,7 +24,7 @@
 
 | 范围 | 核对结果 | 使用边界 |
 | --- | --- | --- |
-| Normalize | 128 字符空白段、UTF-8 replacement/str、XXH3-128、源内 exact 对齐 | source Adapter 仍是 NeMo 的薄适配；源内 exact 的实际 GPU 集成待验证；有界结果按内容 ID 排序为单片，需多片时停止。 |
+| Normalize | 128 字符空白段、UTF-8 replacement/str、XXH3-128、源内 exact 对齐 | source Adapter 仍是 NeMo 薄适配；bounded 仅 P=1，partitioned 按固定路由和 ID 顺序写出全部 P（含空片）。源内 exact 的实际 GPU、分布式排序及目标规模验收仍待证据。 |
 | Fuzzy 候选 | 字符 5-gram、286 分量、26 band、seed 42、原文前缀 500000 字符对齐 | 使用 pinned dupekit CleanText/签名/band 哈希，不能以 NeMo 默认 MinHash 直接替代。 |
 | 最终核验 | word 3-gram、containment 0.75、256 小簇界、32 探针、512 posting、32 候选，文档/簇字符界对齐 | 不同字符/词/token 单位不可混用；生产拆分/分批尚未完整迁入。 |
 | 去污特征与阈值 | n=13、stride=0、双换行段、overlap=0.5、普通 min hits=2、短 exact min words=3，对齐 pinned 内核 | 包括单特征/短记录 fallback；不保证语义改写或大小写变体都召回。 |
@@ -36,7 +37,7 @@
 
 ## 配置选择与来源差异
 
-大规模处理的粒度、资源定义和测量规则见 [SCALING.md](SCALING.md)。`execution.parquet_batch_rows` 是 normalize 请求的最大批行数，正整数，默认1024；实际还受 `max(1, floor(reader.max_decoded_bytes / reader.max_record_bytes))` 限制，默认最多32行。逐行 payload 和累计解码预算继续执行；行数仍不是 RSS 上限。`execution.arrow_use_threads` 控制主线文件 Reader 的 Arrow 解码线程，布尔值，默认false，避免外层文件 worker 与内层解码线程相乘。`execution.ray_state_api_limit` 是 Ray dashboard 与 data source 接受的 State API 最大请求行数，整数且至少40000，默认40000；固定 Xenna 0.2.0 会请求40000行。主线创建自有服务前设置对应 Ray 环境变量并检查 API；现有集群由 owner 在启动前配置，客户端设置不会修复已运行的低上限服务。`scale-plan --footer-workers` 是只读规划的并发 footer 读取数，1–32，默认4。`scale-plan --file-details` 是每来源按路径保留的文件明细数，0–1000，默认32；只截断展示，全量汇总继续覆盖所有文件。footer 待处理队列最多为并发数的两倍。这些是工程参数，不替换 Marin 语义参数。
+大规模处理的粒度、资源定义和测量规则见 [SCALING.md](SCALING.md)。`execution.parquet_batch_rows` 是 normalize 请求的最大批行数，正整数，默认1024；实际还受 `max(1, floor(reader.max_decoded_bytes / reader.max_record_bytes))` 限制，再受 frame 的字节预算约束，默认最多8行。partitioned 的提交验证也采用相同的记录/字节推导；提高单文件总量不会放大验证批。逐行 payload 和累计解码预算继续执行；行数仍不是 RSS 上限。`execution.arrow_use_threads` 控制主线文件 Reader 的 Arrow 解码线程，布尔值，默认false，避免外层文件 worker 与内层解码线程相乘。`execution.ray_state_api_limit` 是 Ray dashboard 与 data source 接受的 State API 最大请求行数，整数且至少40000，默认40000；固定 Xenna 0.2.0 会请求40000行。主线创建自有服务前设置对应 Ray 环境变量并检查 API；现有集群由 owner 在启动前配置，客户端设置不会修复已运行的低上限服务。`scale-plan --footer-workers` 是只读规划的并发 footer 读取数，1–32，默认4。`scale-plan --file-details` 是每来源按路径保留的文件明细数，0–1000，默认32；只截断展示，全量汇总继续覆盖所有文件。footer 待处理队列最多为并发数的两倍。这些是工程参数，不替换 Marin 语义参数。
 
 | 参数 | 定义、取值与使用规则 |
 | --- | --- |
@@ -107,7 +108,7 @@ L0允许任意上游原始格式。现有normalize支持Parquet、JSONL/NDJSON�
 | --- | --- | --- |
 | `text_conversion` | 固定 `utf8_replace_else_str`：bytes 按 UTF-8、非法字节替换字符解码；其他非空值用 Python `str` 转为正文。 | 与 Marin 相同；不能把所有非字符串值当作错误过滤。缺失、`None` 或转换后纯空白进入完整 `rejected`；非空来源全部因此被过滤时，按 Marin 停止，保留失败 attempt，不提交空 L1。真正空输入可保存空产物。 |
 | `max_whitespace_run_chars` | 连续 Unicode 空白段最多保留的字符数，正整数，默认 **128**；保留该段前 128 个原空白字符，不统一替换成空格。 | 在 normalize 时执行，随后重新计算内容 ID；不等到 Cleaner 才第一次执行。它不是 Qwen token 长度，也不保证对任意 tokenizer 无损。 |
-| `target_partition_bytes` | Marin 规划 normalized 分片的目标原文件字节数，正整数，默认 **268435456**（256 MiB）。分片数为 `max(1, floor(原文件总字节数/此值))`。 | 当前只接通公式得到单分片时的 ID 排序/写出；需要多片时报错，不能悄悄采用不同抽样布局。 |
+| `target_partition_bytes` | Marin 规划 normalized 分片的目标原文件字节数，正整数，默认 **268435456**（256 MiB）。分片数为 `max(1, floor(原文件总字节数/此值))`。 | bounded 只支持 P=1；partitioned 路线按固定 msgpack/XXH3 路由及 ID 排序写 P 个文件（含空片），单来源一个排序 worker。真实 GPU/规模和代表平局仍单独验收，详见 SCALING。 |
 | `dedup_mode` | `exact` 或 `none`，默认 `exact`；`exact` 在一个来源的全部已声明分片间按归一化内容 ID 去重。 | 不是仅对当前 batch 去重；重复项另存 Parquet。`none` 只关闭此步骤，不能关闭跨来源全局 exact；normalize 结果仍按 ID 排序。 |
 | `bare` | 布尔值，默认 `false`；`true` 不把原始异构附加列提升到统一正文表。 | 有利于处理不同分片的异构 schema；原始文件与 `source_payload_json` 仍完整保留。 |
 | `drop_fields` | 要从提升的辅助字段中去掉的列名列表，默认 `[]`。 | 只影响视图，不删除 L0；规范化 `id/text` 和项目追踪列不能因此丢失。 |

@@ -116,9 +116,7 @@ class BaseStageAdapter:
         is_source_stage = getattr(self.stage, "is_source_stage", False)
         failed_tasks = [r for r in results if isinstance(r, FailedTask)]
         if failed_tasks and is_source_stage:
-            msg = (
-                f"Source stage {self.stage.name} emitted FailedTask, which is not supported."
-            )
+            msg = f"Source stage {self.stage.name} emitted FailedTask, which is not supported."
             raise ValueError(msg)
 
         # Record failed tasks for later inspection or retry bookkeeping.
@@ -155,7 +153,9 @@ class BaseStageAdapter:
 
         return results
 
-    def _post_process_task_ids(self, input_tasks: list[Task], output_tasks: list[Task]) -> list[Task]:
+    def _post_process_task_ids(
+        self, input_tasks: list[Task], output_tasks: list[Task], *, output_index_offset: int = 0
+    ) -> list[Task]:
         """Assign a deterministic ``task_id`` (parent id + own segment) to every
         emitted task. Runs once per stage on every backend, so ``process`` vs
         ``process_batch`` makes no difference; ids are re-derived at each stage
@@ -172,7 +172,19 @@ class BaseStageAdapter:
         else the positional index. A stage that both filters and fans out in one
         batch can't be mapped positionally and falls to the ``"r"`` case — return
         one value (or ``None``) per input to stay positional.
+
+        ``output_index_offset`` lets a bounded streaming reader assign the same
+        child indices as a single fan-out without retaining all outputs. It is
+        valid only for a single parent and does not run completion counters:
+        internal frames remain part of the enclosing task's completion barrier.
         """
+        if (
+            type(output_index_offset) is not int
+            or output_index_offset < 0
+            or (output_index_offset and len(input_tasks) != 1)
+        ):
+            msg = "A streaming task-id offset must be nonnegative and have one parent"
+            raise ValueError(msg)
         is_source = getattr(self.stage, "is_source_stage", False)
 
         if len(input_tasks) == 1:
@@ -180,7 +192,7 @@ class BaseStageAdapter:
             # output is a child of the single input.
             parent_id = input_tasks[0].task_id
             out = list(output_tasks)
-            for i, task in enumerate(out):
+            for i, task in enumerate(out, start=output_index_offset):
                 suffix = (task.get_deterministic_id() or i) if is_source else i
                 task._set_task_id(parent_id, suffix)
             return out

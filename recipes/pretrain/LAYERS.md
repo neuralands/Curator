@@ -22,6 +22,30 @@
 | `eligible_for_training` | 正式训练准入布尔状态，当前只能为 `false`；技术等级高不代表已进入训练。 |
 | `artifact_id` / `ArtifactRef` | 产物身份；后者包含身份、相对存储位置和 manifest SHA-256。输入必须是真实可验证引用，不能只在 metadata 写名字。 |
 
+## 每个文件怎样链接自己的标签
+
+**任何层级、任何来源的数据集，都为每个原件或正式分片生成一份独立的 Parquet 标签文件。** 总表只作目录，不能用一张全数据集标签表替代这些独立文件。提交器 `Snapshot.commit` 统一生成并验收，贡献者通过主线保存记录标签和 lineage，不另写一套标签发布逻辑。
+
+例如 `data/part-000000.parquet` 对应 `labels/data/part-000000.parquet`；另一分片 `part-000001.parquet` 有自己的标签文件。L0 原件 `raw/000000-source.jsonl.gz` 对应 `labels/raw/000000-source.jsonl.parquet`，原始格式和字节保持不变。标签路径镜像目标目录，将最后一个扩展名替换为 `.parquet`。
+
+| 层级或表示 | 独立标签的内容与连接规则 |
+| --- | --- |
+| **L0 原件** | 每个原文件一行，记录来源、revision、快照、名称、文件顺序、原字节 SHA-256、`data_types/language` 和 `level=L0`；不要求解析原文件内部的记录。 |
+| **L1 归一化数据** | 每个分片保存本文件的逐条 `trace_record_id`、来源、locator、内容 hash、类型/语种和实际记录层级，顺序及行数与目标表一致。 |
+| **L2 去重去污结果** | 继续逐文件保存 L1 的追踪与来源标签；去重/去污依赖保存在固定产物引用中。L2 不增加质量分数、桶或域，也不保存训练 token。 |
+| **L3 正文** | 本文件的基础标签，加实际产生的各路评分、`quality_bucket/cluster_id/domain_id` 等非 payload 列；模型和政策身份仍由本次固定 manifest 与真实报告绑定。 |
+| **L3 tokenized** | 每个 tokenized 分片单独生成标签，绑定它自己的 SHA；保留同一文档 ID、来源、评分/域和 `token_count`，沿父引用回到独立 L3 正文。不能把正文文件的标签直接当成 tokenized 文件的标签。 |
+| **L4 专项数据** | 本文件的 L3 标签及实际已有的专项标签；专项协议、结果及父版本由 manifest 固定。出现这些标签不等于已经通过专项验收。 |
+| **属性和证据表** | `attributes/rejected/errors/decisions/lineage/reports` 的每个分片也独立生成标签；仅有 payload 的报告使用单行文件标签。无分级属性/报告仍无 level，L2 产物中被排除的 L1 记录也仍为 L1。 |
+
+连接有三个层次：**文件用目标路径＋SHA-256 绑定，文件内的记录用稳定 ID 关联，上下游版本用 ArtifactRef＋lineage 连接。** 行序只用于校验同一文件内的完整投影，不能用相同行号连接不同分片或版本。标签不重复存储 `text/input_ids/embedding/source_payload_json/payload_json`；这些内容从绑定的目标文件读取。
+
+每份标签的 Parquet schema metadata 键 `curator_pretrain.core.file_labels` 独立保存所属 `artifact_id/artifact_kind/artifact_level`、表示、目标路径/SHA/字节数/行数及存储定位。即使脱离总目录，也能判断它绑定哪个文件；记录行的 `level` 与所属产物的 `artifact_level` 分别表达记录和产物的状态。
+
+`file_label_index.parquet` 每个目标文件一行，列出目标和独立标签的路径、SHA、行数及模式；L0 另保留 `source_labels.parquet` 总表。引用式 L0 的标签写入新产物内，记录实际 `raw_object` 定位，不写回或改动外部原件目录。所有新标签与目标进入同一 manifest/文件清单；`inspect` 校验覆盖、SHA、逐条身份/顺序/值，缺失、额外、调换或篡改都拒绝。`trace` 返回 `file_labels` 和 L0 的 `raw_origin.source_file_label` 路径。
+
+改正文、标签或物理分片布局均发布新版本；历史产物不原地补写。这项存储规则不替代任一层级的算法或方法验收。字段完整定义、长文件名处理和写批参数见[逐文件标签契约](FILE_LABELS.md)。
+
 ## L0：完全原始数据
 
 **输入**：尚未按本项目 normalize 的原件。外部号称“clean/high quality”的数据也从这里开始。
@@ -60,6 +84,8 @@ L0 保留上游原始格式和字节：JSONL、WARC、Parquet、压缩包等均�
 | `level` / `level_schema_version` / `data_types` / `language` | 本条等级、语义版本、实际内容类型与语种；含义见共用字段。 |
 | `trace_processing_profile` / `trace_processing_profile_sha256` | 所用具名处理政策及其有效语义指纹；记录来源例外的依据。 |
 | `trace_keep_fuzzy_duplicates` | profile 的 fuzzy 保留选择；`true` 不豁免检测、exact 和 eval 去污。 |
+| `sublabels` / `sublabel_evidence` | 原始元数据的标准化子标签及来源证据；缺失时按所选 profile 用路径/代码块规则补标，无法识别保留 unknown。允许多标签，不作为 L3 的质量评分或语义域。 |
+| `sublabel_schema_version` / `trace_sublabel_profile` / `trace_sublabel_policy_sha256` | 子标签协议、实际选择的 profile 和完整政策指纹；有效参数与规则见 [SUBLABELS](SUBLABELS.md)。随记录进入逐文件旁表，L2 及后续保留，不改写历史产物。 |
 
 **提交检查**：业务 ID 全局唯一、追踪字段非空、来源快照真实存在于输入祖先；locator 与原始文件及行范围一致；当前正文非空且内容 hash 正确；等级与 manifest 一致。删除和错误必须保存完整记录、原因与 lineage。真正空输入及实验清洗的空结果也显式物化，保留原始依赖；非空原始来源在 normalize 中全部缺正文/空白时，按 Marin 失败，不发布 L1。
 
@@ -76,6 +102,12 @@ L0 保留上游原始格式和字节：JSONL、WARC、Parquet、压缩包等均�
 正文 map 的诊断快照使用 `processing_role=record_map`、`map_parent_artifact_id` 和 `selection_status=pending`：分别标识一对一变换、真实输入和待保留/排除的状态。它保留同一完整输入集合及原始定位，允许 Cleaner 暂时把正文改成空字符串，以便下一步保存完整 rejected，不能因提前提交检查而中断整批；内容 hash 仍须正确。这类快照不接受为 `--from-l1` 或参考 Pool。只有最终 selection 后的 `selection_status=completed` 结果可作为清洗贡献交付；null 正文仍是组件契约错误。它不构成新的数据层级，始终不能跳到 L2。
 
 可选的逐条 `trace_rule_score_<i>/trace_rule_pass_<i>/trace_rule_decision` 是规则清洗统计与保留证据，不是 L3 模型质量评分；完整字段、scope、默认值与陷阱见[首次贡献指南](START_HERE.md)及[参数表](PARAMETERS.md#可选-rule-based-过滤原生-nemo-规则)。原始来源自带 `trace_*` 不作为项目可信字段提升，原值保留在 payload 和 L0。
+
+### 两次 Exact 与两种排序
+
+L0→L1 内的 Source-local Exact 面向同一来源的全部输入；`dedup_mode=none` 只跳过这一步。Normalize 按内容 ID 路由/排序，原始文件与输出分片不要求一一对应。跨来源 Global Exact 则在固定候选＋参考 Pool 下，按来源名、normalized shard、row 的优先级选择相同正文的代表。`id` 是内容哈希，`trace_record_id` 区分具体副本；关联不能只靠内容 ID。
+
+Exact/Fuzzy 属性、逐文件标签 sidecar、rejected/decisions/lineage 是不同产物。算法属性标记不等于已删除；去重筛选结果仍为 L1，固定实际 eval 下完成去污并验收才是 L2。主图见 [SVG](assets/main-pipeline.svg)，实现和规模边界见 [SCALING](SCALING.md)。
 
 ## L2：在固定原数据集与 eval 范围下完成去重、去污
 
@@ -174,4 +206,4 @@ Tokenized metadata 的 `text_parent_artifact_id` 必须指向实际消费且通�
 
 当前 `publication_schema_version=1.3` 独立于层级语义 `2.0`。L0–L2 采用分批/磁盘索引完成全量身份、标签、保留/排除、decision 与 lineage 检查；所有层级还检查每个文件的独立标签。这不是抽样验收。旧 L0 原件仍可只读引用；缺少当前发布检查的旧 L1/L2 不得直接充当固定输入。保留旧版本，显式重跑或完成可审查迁移后发布新产物，不改写旧 manifest。
 
-实现位置：[contracts.py](curator_pretrain/contracts.py) 定义状态及引用字段，[artifacts.py](curator_pretrain/artifacts.py) 负责提交，[boundaries.py](curator_pretrain/boundaries.py) 核对真实依赖与逐条结果，[reports.py](curator_pretrain/reports.py) 核对政策/映射/协议/结果，[eval_catalog.py](curator_pretrain/eval_catalog.py) 核对完整 eval 覆盖。所有检查都是输入明确的通用接口，不按数据集文件名增加算法分支。
+实现位置：[contracts.py](curator_pretrain/core/contracts.py) 定义状态及引用字段，[artifacts.py](curator_pretrain/core/artifacts.py) 负责提交，[boundaries.py](curator_pretrain/core/boundaries.py) 核对真实依赖与逐条结果，[reports.py](curator_pretrain/core/reports.py) 核对政策/映射/协议/结果，[eval_catalog.py](curator_pretrain/registry/eval_catalog.py) 核对完整 eval 覆盖。所有检查都是输入明确的通用接口，不按数据集文件名增加算法分支。

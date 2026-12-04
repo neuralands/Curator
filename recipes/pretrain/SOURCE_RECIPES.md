@@ -4,7 +4,7 @@
 
 **操作顺序：L0原件 → 原字段与位置 → 来源过滤/正文构造 → Marin normalize/内容ID/源内exact → 后续清洗 → 跨源Dedup → Eval去污 → L2。** 构造正文发生在正文非空检查和源内exact之前。相同题目、不同解法先分别形成完整正文，不能先按题目合并。
 
-先查[逐来源对照表](MARIN_SOURCE_INVENTORY.md)和[可加载配方](configs/source-recipes.json)。表覆盖注册表全部292个来源，逐项给出实际factory/分支、参数位置、NeMo复用与缺口。**已配置、已接线、合成样本验证、真实语料/GPU验收是不同状态。** 配方文件中的wired只表示执行接线；不授予训练准入。
+先查[逐来源对照表](MARIN_SOURCE_INVENTORY.md)和[可加载配方](configs/sources/source-recipes.json)。表覆盖注册表全部292个来源，逐项给出实际factory/分支、参数位置、NeMo复用与缺口。**已配置、已接线、合成样本验证、真实语料/GPU验收是不同状态。** 配方文件中的wired只表示执行接线；不授予训练准入。
 
 ## 贡献者如何选择
 

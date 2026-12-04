@@ -27,11 +27,15 @@
 
 **[查看主流程图、运行范围与完整贡献指南 →](recipes/pretrain/README.md)**
 
-**[每一步的参数定义与默认值 →](recipes/pretrain/PARAMETERS.md)** · [版本化 Marin profile →](recipes/pretrain/configs/marin-profiles.json) · [Eval 联合目录（待物化）→](recipes/pretrain/configs/decontamination-union-catalog.json)
+**[每一步的参数定义与默认值 →](recipes/pretrain/PARAMETERS.md)** · [版本化 Marin profile →](recipes/pretrain/configs/sources/marin-profiles.json) · [Eval 联合目录（待物化）→](recipes/pretrain/configs/decontamination-union-catalog.json)
 
 **[自动复用、依赖状态与下载 L0 零复制接入 →](recipes/pretrain/AUTOMATION.md)** · [默认模型与 Qwen tokenizer →](recipes/pretrain/parameters/03-quality-domains.md)
 
 **[L0–L4：每层标签怎么填、何时验收、缺什么就停在哪里 →](recipes/pretrain/LAYERS.md)**
+
+每个原件或正式分片都独立链接一份 Parquet 标签，文件以 SHA 绑定、记录以稳定 ID 关联、版本以 lineage 追溯；[各层怎样链接及保留哪些标签 →](recipes/pretrain/LAYERS.md#每个文件怎样链接自己的标签)。
+
+**[统一环境与镜像：Marin 优先的 CPU/GPU 联合锁、构建、Crater 使用与验收状态 →](recipes/pretrain/ENVIRONMENT.md)**。两种运行目标共享源码和发布规则，必要的 Pandas 差异明确隔离；不使用通用 `all`/vLLM 环境替代 L0–L2 的受控依赖解。
 
 数据层级：**L0 原始 → L1 归一化 → L2 按原数据集与 eval 去重去污（无评分、无聚类）→ L3 评分＋聚类 → L4 专项高质量数据**。层级与四个流程阶段分别记录。
 
@@ -39,7 +43,7 @@
 
 **L3 保留正文与 Qwen tokenized 两份 Parquet 产物**；训练分词在评分和聚类完成后进行，tokenized 版固定引用原正文版本。
 
-> **当前边界：** 正式入口使用 NeMo Stage 编排，Linux 集成与后续 Workflow 仍待验证/接入；正式 eval 未到位的步骤保持等待。
+> **当前边界：** 正式入口使用 NeMo Stage 编排；CPU、GPU、规模与层级准入的逐项证据见 [联合验收记录](recipes/pretrain/MARIN_ALIGNMENT.md#015-五项联合验收范围候选)。未取得实际 GPU、完整 Pool/Eval 或模型证据的步骤继续等待。
 
 **NeMo Curator helps ML engineers and data teams build repeatable, GPU-accelerated pipelines that load, filter, deduplicate, and transform large text, image, video, and audio datasets for AI training.** Run the same pipeline on a laptop or across a multi-node Ray cluster.
 
