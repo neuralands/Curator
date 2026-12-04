@@ -170,8 +170,7 @@ class NormalizeOperations:
         from curator_pretrain.stages.s01_normalize.layout_stages import SourceLayoutStage
 
         settings = partitioned_settings(self.config["execution"])
-        metadata = dict(self.store.verify(parent)["metadata"])
-        metadata.pop("selection_parent_artifact_id", None)
+        metadata = self.store.verify(parent)["metadata"]
 
         def apply(snapshot: Snapshot) -> dict[str, Any]:
             files = [str(path) for path in sorted((self.store.root / parent.relative_path / "data").glob("*.parquet"))]
@@ -245,8 +244,7 @@ class NormalizeOperations:
 
         from curator_pretrain.stages.s01_normalize.native_stages import MarinNormalizationOrderStage
 
-        metadata = dict(self.store.verify(parent)["metadata"])
-        metadata.pop("selection_parent_artifact_id", None)
+        metadata = self.store.verify(parent)["metadata"]
 
         def apply(snapshot: Snapshot) -> dict[str, Any]:
             files = [str(path) for path in sorted((self.store.root / parent.relative_path / "data").glob("*.parquet"))]
