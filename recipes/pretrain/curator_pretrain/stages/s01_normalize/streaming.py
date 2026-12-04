@@ -46,8 +46,8 @@ class StreamingSourceNormalize(FrameStageLifecycle, ProcessingStage[FileGroupTas
     """NeMo owns tasks; the selected source components still run on every frame.
 
     Compressed/container inputs are consumed once in sequence. A failed task
-    has no complete channel bundle. Whole-file reader admission quotas retain
-    their original meaning; batching does not silently reset them.
+    has no complete channel bundle. Container and compressed readers retain
+    their whole-file decode budgets.
     """
 
     adapter: SourceNormalizationReader

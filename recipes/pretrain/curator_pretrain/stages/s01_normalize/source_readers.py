@@ -66,6 +66,7 @@ class ReaderOptions:
     batch_rows: int = 1024
     use_threads: bool = False
     batch_decoded_bytes: int = 67108864
+    enforce_file_budget: bool = True
 
     def safe_rows(self, policy: dict) -> int:
         if any(type(value) is not int or value < 1 for value in (self.batch_rows, self.batch_decoded_bytes)):
@@ -155,13 +156,14 @@ def check_record_budget(row: dict[str, Any], policy: dict[str, Any]) -> int:
 class ParquetRecordBudget:
     policy: dict[str, Any]
     decoded_bytes: int = 0
+    enforce_file_budget: bool = True
 
     def batch_rows(self, requested: int) -> int:
         return min(requested, max(1, self.policy["max_decoded_bytes"] // self.policy["max_record_bytes"]))
 
     def check(self, row: dict[str, Any]) -> None:
         self.decoded_bytes += check_record_budget(row, self.policy)
-        if self.decoded_bytes > self.policy["max_decoded_bytes"]:
+        if self.enforce_file_budget and self.decoded_bytes > self.policy["max_decoded_bytes"]:
             msg = "Expanded Parquet record payloads exceed reader.max_decoded_bytes; no partial L1 is published"
             raise ContractError(msg)
 

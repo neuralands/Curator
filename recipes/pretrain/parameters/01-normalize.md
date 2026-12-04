@@ -18,7 +18,7 @@
 | `reader.html_extractor` | 原生 NeMo 提取算法：默认`resiliparse`，可选`justext`、`trafilatura`。选择改变即改变正文，需新版本及提取样本验收，不能称为同一 Marin 正文。 |
 | `reader.html_extractor_kwargs` | 传给所选原生构造器的具名参数。默认`required_stopword_density=0.32`（保留段落的停用词占比下限）、`main_content=true`（主内容启发式）、`alt_texts=false`（不保留图片替代文字）。密度非分词长度；NeMo 对不以空格分词的语种有独立处理。切换算法时不继承另一算法的 kwargs。 |
 | `reader.max_record_bytes` | 默认8388608（8MiB）。约束单个 JSONL 行、HTML/text 文档、解码 HTTP 内容；Parquet 按该记录的 ASCII JSON 追踪载荷字节计费，包含辅助字段和转义，属于保守容量界。超限整次失败，不截断或按低质量丢行。 |
-| `reader.max_decoded_bytes` | 默认268435456（256MiB）的输入流解码/展开预算。TAR头部、跳过与选中成员、嵌套解码和HTTP payload按原规则计费；Parquet先检查footer未压缩列字节，读取时再累计展开后的追踪载荷，阻止字典编码掩盖展开体量。工程预算不表示RSS保证，也不是Marin质量阈值；大源须显式规划和验收。 |
+| `reader.max_decoded_bytes` | 默认268435456（256MiB）的输入流解码/展开预算。partitioned 的普通 Parquet/JSONL 只执行单记录和读批限制；其他 Reader 路径继续执行累计解码预算。Parquet 解码批仍以此值和单记录预算计算最大行数。 |
 | `reader.max_archive_members` | 每个ZIP/TAR最多枚举的成员数，默认4096，目录也占序号；超过则失败。 |
 | `reader.archive_members` | 默认`["*"]`，按大小写敏感 glob 选择成员。显式未选中成员记录 reject；链接、异常路径和选中的未知/嵌套容器记录 error，阻止部分 L1 发布。不解包到文件系统，成员序号区分同名成员。 |
 | `execution.parquet_batch_rows` | Arrow请求批大小，默认1024行。原始Parquet实际批数还取`min(请求行数, max(1, max_decoded_bytes // max_record_bytes))`；partitioned 再以 `batch_decoded_bytes` 约束来源 frame，再受 frame 字节约束，默认 `min(1024,256MiB/8MiB,64MiB/8MiB)=8` 行；不是逻辑分片数。 |

@@ -62,6 +62,7 @@ def read_raw_records(
     options: ReaderOptions | None = None,
     extract: bool = True,
 ) -> Iterator[tuple[dict[str, Any], Any, RecordIssue | str | None]]:
+    reader_options = options or ReaderOptions()
     for item in files:
         path = raw_file_path(folder, item)
         kind = require_normalization_reader(path)
@@ -69,9 +70,9 @@ def read_raw_records(
             parquet = pq.ParquetFile(path)
             reject_eval_reference(parquet)
             policy = reader_policy((source or {}).get("reader"))
-            check_parquet_budget(parquet, policy)
-            budget = ParquetRecordBudget(policy)
-            reader_options = options or ReaderOptions()
+            if reader_options.enforce_file_budget:
+                check_parquet_budget(parquet, policy)
+            budget = ParquetRecordBudget(policy, enforce_file_budget=reader_options.enforce_file_budget)
             for group in range(parquet.num_row_groups):
                 row_index = 0
                 for batch in parquet.iter_batches(
@@ -90,13 +91,19 @@ def read_raw_records(
                         yield locator, row, None
                         row_index += 1
         elif kind == "jsonl" and raw_layout(path)[1] is None:
-            yield from read_jsonl_records(path, item, reader=(source or {}).get("reader"))
+            yield from read_jsonl_records(
+                path, item, reader=(source or {}).get("reader"), enforce_file_budget=reader_options.enforce_file_budget
+            )
         else:
             yield from read_records(path, item, source or {"source_id": "reference"}, extract=extract, options=options)
 
 
 def read_jsonl_records(
-    path: Path, item: dict[str, Any], *, reader: dict[str, Any] | None = None
+    path: Path,
+    item: dict[str, Any],
+    *,
+    reader: dict[str, Any] | None = None,
+    enforce_file_budget: bool = True,
 ) -> Iterator[tuple[dict[str, Any], Any, str | None]]:
     """Keep physical line positions and rejected bytes for the NeMo provenance reader."""
     if raw_layout(path) != ("jsonl", None):
@@ -107,7 +114,9 @@ def read_jsonl_records(
     with path.open("rb") as stream:
         row_index = 0
         while raw := stream.readline(policy["max_record_bytes"] + 1):
-            if len(raw) > policy["max_record_bytes"] or offset + len(raw) > policy["max_decoded_bytes"]:
+            if len(raw) > policy["max_record_bytes"] or (
+                enforce_file_budget and offset + len(raw) > policy["max_decoded_bytes"]
+            ):
                 msg = "JSONL exceeds its record or decoded byte budget; no partial L1 is published"
                 raise ContractError(msg)
             locator = {

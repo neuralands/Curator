@@ -6,7 +6,7 @@
 
 `--footer-workers` 是并发文件元数据读取线程数，整数 1–32，默认 4。共享盘先从少量并发开始，按元数据延迟调整。待处理 future 最多为 `2 × footer_workers`，不会一次提交所有文件。`--file-details` 是每来源按路径排序保留的文件明细数，范围 0–1000，默认 32；明细省略不影响完整物理字节数或已知 Parquet 指标的汇总。原配置的文件清单仍驻留内存，规划器不替代外部输入 manifest。
 
-**默认仍是有总量保护的 `bounded` 路线；`partitioned` 是已接线、待真实 GPU/规模验收的工程路线。** 在 `stage_parameters.normalize` 选择 [01-normalize-partitioned.json](configs/stages/01-normalize-partitioned.json)，一起选择 frame、原 row-group 任务、磁盘索引、固定逻辑分区和文件关联。该文件取消项目总量配额，Reader 的单文件容量与全部完整性门槛仍保留。参数定义和失败行为见[阶段①参数](parameters/01-normalize.md)。不能只增大 bounded 上限，就称为可扩展；也不能逐文件独立 dedup 后拼成 L2。
+**默认仍是有总量保护的 `bounded` 路线；`partitioned` 是已接线、待真实 GPU/规模验收的工程路线。** 在 `stage_parameters.normalize` 选择 [01-normalize-partitioned.json](configs/stages/01-normalize-partitioned.json)，一起选择 frame、原 row-group 任务、磁盘索引、固定逻辑分区和文件关联。该文件取消项目总量配额，普通 Parquet/JSONL 按批读取，保留单记录预算。参数定义和失败行为见[阶段①参数](parameters/01-normalize.md)。不能只增大 bounded 上限，就称为可扩展；也不能逐文件独立 dedup 后拼成 L2。
 
 ## 三种粒度分别控制什么
 
@@ -35,7 +35,7 @@ Parquet footer 的 `total_uncompressed_size` 是列编码未压缩字节数，�
 
 NeMo 已有读取、执行、过滤、写出和去重分组框架，没有另造一套。项目只补固定语义差异、外部有序 iterator、有限 frame 桥接及产物契约。frame 容器转发内层 CPU `setup_on_node/setup/teardown`，CPU 请求取顺序组件最大值；GPU 组件必须独立预约原生 Stage。worker 数/runtime_env 等部署设置应配置在外层 Stage，不能假设内层设置自动合并。
 
-[阶段①文件](configs/stages/01-normalize-partitioned.json)保存 data_mode、frame/sort 字节、merge fan-in、scratch 预算与任务窗口；逐项定义、范围、默认及影响见[参数页](parameters/01-normalize.md)。这不修改 Marin 256MiB 逻辑分区、128 空白、MinHash/containment 或 DF 阈值。Reader 累计预算仍按原件验收；Parquet row-group 任务不能绕过完整原件 locator 重放与发布校验。partitioned 的正文/证据验收批数再受 frame 字节与已声明 max_record_bytes 推导的行批约束；提高单原件总解码预算不会顺带放大验证批。压缩 Parquet 为读取 footer 始终使用可寻址磁盘暂存，不在无缓存路径时回退到整文件 BytesIO。
+[阶段①文件](configs/stages/01-normalize-partitioned.json)保存 data_mode、frame/sort 字节、merge fan-in、scratch 预算与任务窗口；逐项定义、范围、默认及影响见[参数页](parameters/01-normalize.md)。这不修改 Marin 256MiB 逻辑分区、128 空白、MinHash/containment 或 DF 阈值。压缩及容器输入仍按原件执行累计解码预算；普通 Parquet 的 row-group 任务仍需完整重放 locator 并通过发布校验。partitioned 的正文/证据验收批数再受 frame 字节与已声明 max_record_bytes 推导的行批约束；提高单原件总解码预算不会顺带放大验证批。压缩 Parquet 为读取 footer 始终使用可寻址磁盘暂存，不在无缓存路径时回退到整文件 BytesIO。
 
 `scale-plan` 报告所选 data_mode、原件体积、原 row-group 数、逻辑 P 和工程设置；它不启动作业或授予规模资格。`verification_io` 记录 SHA payload 读取量/耗时，不是设备实际吞吐。任务 scratch 不等于全运行磁盘配额，原生 GPU shuffle 临时文件仍须单独预算。不要关闭 SHA、排除表或逐文件标签换取速度。
 

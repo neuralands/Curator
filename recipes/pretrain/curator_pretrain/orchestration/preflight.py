@@ -156,11 +156,19 @@ def _input_specs(
     return list(sources.values()), []
 
 
-def _jsonl_metadata(source: dict[str, Any], path: Path, maximum: int) -> tuple[dict[str, Any], list[str]]:
+def _jsonl_metadata(
+    source: dict[str, Any], path: Path, maximum: int, *, enforce_file_budget: bool
+) -> tuple[dict[str, Any], list[str]]:
     count, warnings = 0, []
     has_text = has_id = has_object = False
     for _, payload, error in islice(
-        read_jsonl_records(path, {"file_order": 0, "name": path.name}, reader=source.get("reader")), maximum
+        read_jsonl_records(
+            path,
+            {"file_order": 0, "name": path.name},
+            reader=source.get("reader"),
+            enforce_file_budget=enforce_file_budget,
+        ),
+        maximum,
     ):
         count += 1
         if isinstance(payload, dict) and error is None:
@@ -176,11 +184,14 @@ def _jsonl_metadata(source: dict[str, Any], path: Path, maximum: int) -> tuple[d
     return {"rows": count, "rows_exact": rows_exact, "schema_check": "record_level_during_normalize"}, warnings
 
 
-def _parquet_metadata(source: dict[str, Any], path: Path) -> tuple[dict[str, Any], list[str]]:
+def _parquet_metadata(
+    source: dict[str, Any], path: Path, *, enforce_file_budget: bool
+) -> tuple[dict[str, Any], list[str]]:
     warnings = []
     with pq.ParquetFile(path) as parquet:
         reject_eval_reference(parquet)
-        check_parquet_budget(parquet, reader_policy(source.get("reader")))
+        if enforce_file_budget:
+            check_parquet_budget(parquet, reader_policy(source.get("reader")))
         text_field = source.get("text_field", "text")
         if text_field not in parquet.schema_arrow.names and needs_raw_text(source):
             msg = f"Missing text_field={text_field!r} in {path}; a mapping typo must not silently reject every row"
@@ -232,10 +243,12 @@ def _extraction_metadata(source: dict[str, Any], path: Path, maximum: int) -> tu
 
 
 def _inspect_source(  # noqa: C901
-    source: dict[str, Any], until: str, maximum_records: int, maximum_bytes: int, sample_records: int = 128
+    source: dict[str, Any], until: str, maximum_records: int, maximum_bytes: int, settings: dict
 ) -> tuple[dict[str, Any], list[str]]:
     files, warnings, rows = [], [], 0
     rows_exact = True
+    enforce_file_budget = settings["data_mode"] == "bounded"
+    sample_records = settings["preflight_sample_records_per_file"]
     if until != "ingest" and source.get("role", "training") != "training":
         msg = "Evaluation references must remain outside the training pipeline"
         raise ContractError(msg)
@@ -256,11 +269,16 @@ def _inspect_source(  # noqa: C901
             msg = f"Input {path} exceeds max_input_bytes={maximum_bytes}; do not parse it before planning its size"
             raise ContractError(msg)
         if raw_layout(path) == ("parquet", None):
-            metadata, notes = _parquet_metadata(source, path)
+            metadata, notes = _parquet_metadata(source, path, enforce_file_budget=enforce_file_budget)
         elif not rows_exact:
             continue
         elif raw_layout(path) == ("jsonl", None):
-            metadata, notes = _jsonl_metadata(source, path, max(0, min(sample_records, maximum_records - rows)))
+            metadata, notes = _jsonl_metadata(
+                source,
+                path,
+                max(0, min(sample_records, maximum_records - rows)),
+                enforce_file_budget=enforce_file_budget,
+            )
         else:
             metadata, notes = _extraction_metadata(source, path, max(0, min(sample_records, maximum_records - rows)))
         item.update(metadata)
@@ -379,7 +397,8 @@ def preflight(
     fixed = input_artifacts or []
     raw = raw_artifacts or []
     maximum, maximum_bytes = _bounds(config)
-    partitioned = config.get("execution", {}).get("data_mode") == "partitioned"
+    settings = partitioned_settings(config["execution"])
+    partitioned = settings["data_mode"] == "partitioned"
     required_gpu = until in {"dedup", "decontam"}
     try:
         _storage(Path(config["tracking_root"]).resolve())
@@ -400,13 +419,7 @@ def preflight(
                     sum(Path(name).stat().st_size for name in source["files"]),
                     profile["policy"]["normalize"]["target_partition_bytes"],
                 )
-            item, notes = _inspect_source(
-                source,
-                until,
-                maximum,
-                maximum_bytes,
-                partitioned_settings(config["execution"])["preflight_sample_records_per_file"],
-            )
+            item, notes = _inspect_source(source, until, maximum, maximum_bytes, settings)
             inspected.append(item)
             warnings.extend(notes)
             errors.extend(_normalization_limits(item, profile, until, maximum, partitioned=partitioned))
