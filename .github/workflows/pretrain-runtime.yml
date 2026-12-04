@@ -158,6 +158,7 @@ jobs:
                   "stage_parameters": {"normalize": str(RECIPE_DIR / "configs/stages/01-normalize-partitioned.json")},
                   "execution": {"backend": "xenna", "executor_config": {"execution_mode": "batch"}, "task_window": 2},
                   "sources": [{"source_id": "nemotron_code_v1/content", "revision": "synthetic-verification-only",
+                               "reader": {"max_record_bytes": 256, "max_decoded_bytes": 256},
                                "files": [str(source)], "data_types": ["code"], "language": "en"}],
               }
               path = root / "config.json"

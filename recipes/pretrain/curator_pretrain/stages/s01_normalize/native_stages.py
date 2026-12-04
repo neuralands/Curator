@@ -84,11 +84,11 @@ class SourceNormalizationReader(BaseFileReader):
         with pq.ParquetFile(path) as parquet:
             reject_eval_reference(parquet)
             checked = getattr(self, "_checked_budget_files", set())
-            if str(path) not in checked:
+            if not self.stream_file and str(path) not in checked:
                 check_parquet_budget(parquet, self.source["reader"])
                 checked.add(str(path))
                 self._checked_budget_files = checked
-            budget = ParquetRecordBudget(self.source["reader"])
+            budget = ParquetRecordBudget(self.source["reader"], enforce_file_budget=not self.stream_file)
             if not self.stream_file and parquet.metadata.num_rows > self.maximum_records:
                 msg = "Source partition exceeds the configured record limit; repartition the source first"
                 raise ContractError(msg)
@@ -138,7 +138,10 @@ class SourceNormalizationReader(BaseFileReader):
                 [item],
                 source=self.source,
                 options=ReaderOptions(
-                    self.context.attempt_root / "reader-cache", self.batch_rows, self.arrow_use_threads
+                    self.context.attempt_root / "reader-cache",
+                    self.batch_rows,
+                    self.arrow_use_threads,
+                    enforce_file_budget=not self.stream_file,
                 ),
             )
         )

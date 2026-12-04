@@ -86,6 +86,7 @@ class LocatorVerifier:
             batch_rows=io_parameters(self.snapshot)["parquet_batch_rows"],
             batch_decoded_bytes=partitioned_settings(config.get("execution", {}))["batch_decoded_bytes"],
             use_threads=config.get("execution", {}).get("arrow_use_threads", False),
+            enforce_file_budget=False,
         )
 
         for key, (ref, entry, policy) in self.files.items():

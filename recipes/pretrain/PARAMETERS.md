@@ -37,7 +37,7 @@
 
 ## 配置选择与来源差异
 
-大规模处理的粒度、资源定义和测量规则见 [SCALING.md](SCALING.md)。`execution.parquet_batch_rows` 是 normalize 请求的最大批行数，正整数，默认1024；实际还受 `max(1, floor(reader.max_decoded_bytes / reader.max_record_bytes))` 限制，再受 frame 的字节预算约束，默认最多8行。partitioned 的提交验证也采用相同的记录/字节推导；提高单文件总量不会放大验证批。逐行 payload 和累计解码预算继续执行；行数仍不是 RSS 上限。`execution.arrow_use_threads` 控制主线文件 Reader 的 Arrow 解码线程，布尔值，默认false，避免外层文件 worker 与内层解码线程相乘。`execution.ray_state_api_limit` 是 Ray dashboard 与 data source 接受的 State API 最大请求行数，整数且至少40000，默认40000；固定 Xenna 0.2.0 会请求40000行。主线创建自有服务前设置对应 Ray 环境变量并检查 API；现有集群由 owner 在启动前配置，客户端设置不会修复已运行的低上限服务。`scale-plan --footer-workers` 是只读规划的并发 footer 读取数，1–32，默认4。`scale-plan --file-details` 是每来源按路径保留的文件明细数，0–1000，默认32；只截断展示，全量汇总继续覆盖所有文件。footer 待处理队列最多为并发数的两倍。这些是工程参数，不替换 Marin 语义参数。
+大规模处理的粒度、资源定义和测量规则见 [SCALING.md](SCALING.md)。`execution.parquet_batch_rows` 是 normalize 请求的最大批行数，正整数，默认1024；实际还受 `max(1, floor(reader.max_decoded_bytes / reader.max_record_bytes))` 限制，再受 frame 的字节预算约束，默认最多8行。partitioned 的提交验证也采用相同的记录/字节推导；提高单文件总量不会放大验证批。partitioned 的普通 Parquet/JSONL 保留单记录预算，其他路径继续执行累计解码预算；行数仍不是 RSS 上限。`execution.arrow_use_threads` 控制主线文件 Reader 的 Arrow 解码线程，布尔值，默认false，避免外层文件 worker 与内层解码线程相乘。`execution.ray_state_api_limit` 是 Ray dashboard 与 data source 接受的 State API 最大请求行数，整数且至少40000，默认40000；固定 Xenna 0.2.0 会请求40000行。主线创建自有服务前设置对应 Ray 环境变量并检查 API；现有集群由 owner 在启动前配置，客户端设置不会修复已运行的低上限服务。`scale-plan --footer-workers` 是只读规划的并发 footer 读取数，1–32，默认4。`scale-plan --file-details` 是每来源按路径保留的文件明细数，0–1000，默认32；只截断展示，全量汇总继续覆盖所有文件。footer 待处理队列最多为并发数的两倍。这些是工程参数，不替换 Marin 语义参数。
 
 | 参数 | 定义、取值与使用规则 |
 | --- | --- |
