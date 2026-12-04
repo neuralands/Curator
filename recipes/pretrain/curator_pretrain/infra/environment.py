@@ -103,6 +103,11 @@ def marin_baseline_report(recipe: Path, packages: dict[str, str] | None = None) 
     for group in ("marin_permitted_updates", "nemo_extension_compatibility"):
         expected.update({name: value["specifier"] for name, value in baseline.get(group, {}).items()})
     errors = []
+    errors.extend(
+        f"Vendored Marin binding differs from the frozen source: {relative}"
+        for relative, expected_sha in baseline.get("vendored_source_files", {}).items()
+        if not (here / relative).is_file() or file_sha256(here / relative) != expected_sha
+    )
     for name, specifier in expected.items():
         for package in locked.get(canonicalize_name(name), []):
             if package["version"] not in SpecifierSet(specifier):

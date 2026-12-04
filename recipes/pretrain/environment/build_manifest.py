@@ -9,6 +9,7 @@ import json
 import os
 import platform
 import subprocess
+import urllib.request
 from pathlib import Path
 
 import dupekit
@@ -16,6 +17,18 @@ import dupekit
 from curator_pretrain.core.contracts import file_sha256
 from curator_pretrain.infra.environment import marin_baseline_report, wheel_identity
 from curator_pretrain.stages.s02_curation.dedup import _check_native
+
+
+def _retain_native_wheel(output: Path, source: dict) -> None:
+    wheel = source["official_native_wheel"]
+    destination = output / wheel["url"].rsplit("/", 1)[-1]
+    output.mkdir(parents=True, exist_ok=True)
+    if not destination.exists():
+        with urllib.request.urlopen(wheel["url"], timeout=60) as response, destination.open("xb") as stream:  # noqa: S310
+            stream.write(response.read())
+    if file_sha256(destination) != wheel["sha256"]:
+        msg = "Retained native wheel differs from the verified official artifact"
+        raise ValueError(msg)
 
 
 def main() -> None:
@@ -29,16 +42,13 @@ def main() -> None:
     if platform.python_version() != specification["python"] or platform.machine() != "x86_64":
         msg = "Runtime Python or architecture differs from the pinned image specification"
         raise ValueError(msg)
-    native = repository.parent / "curator-pretrain-native/marin"
-    source = json.loads((native / "source-identity.json").read_text())
-    if any(file_sha256(native / name) != sha for name, sha in source["build_source_files"].items()):
-        msg = "Building the native wheel changed pinned sources or Cargo dependency identities"
-        raise ValueError(msg)
+    source = json.loads((here / "native-wheel.json").read_text())
     _check_native(dupekit)
     packages = {p.metadata["Name"]: p.version for p in importlib.metadata.distributions()}
     baseline = marin_baseline_report(here.parent, packages)
     if baseline["errors"]:
         raise ValueError("; ".join(baseline["errors"]))
+    _retain_native_wheel(args.output.parent / "wheels", source)
     wheels = sorted((args.output.parent / "wheels").glob("*.whl"))
     expected_wheels = {"marin_dupekit", "marin_dupekit_native"}
     if len(wheels) != len(expected_wheels) or {p.name.split("-")[0] for p in wheels} != expected_wheels:
@@ -59,7 +69,7 @@ def main() -> None:
         "debian_suite": os.environ.get("CURATOR_BUILD_DEBIAN_SUITE", "bookworm"),
         "build_tools": {
             tool: subprocess.check_output([tool, "--version"], text=True).strip()  # noqa: S603
-            for tool in ("uv", "rustc", "cargo")
+            for tool in ("uv",)
         },
         "native_source": source,
         "native_wheels": [wheel_identity(p) for p in wheels],

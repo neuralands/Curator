@@ -10,7 +10,7 @@
   "native_packaging": {
     "native_build_version": "0.1.14.dev44059082845",
     "python_wrapper_version": "0.1.2",
-    "reason": "Only native packaging is stamped to satisfy the fixed source native floor; algorithm sources are unchanged."
+    "reason": "The vendored Python wrapper is byte-identical to fixed Marin. The official native release sdist matches every fixed Rust source plus the stamped Cargo metadata; the default runtime reuses the checksum-pinned official wheel."
   },
   "nemo_extension_compatibility": {
     "cuda-bindings": {
@@ -226,10 +226,23 @@
     "zstandard": "0.25.0"
   },
   "sources": {
+    "marin-dupekit-native": {
+      "sha256": "6324205e4408c499550bdefdc49e4a6911d1e6eefe8042d764d90753c87b0edd",
+      "url": "https://files.pythonhosted.org/packages/3d/cc/b6e03e90b5d6fe5b37749d906e2f86e92cb45c47b04c3a0e8f2c77c41433/marin_dupekit_native-0.1.14.dev44059082845-cp312-abi3-manylinux_2_28_x86_64.whl",
+      "version": "0.1.14.dev44059082845"
+    },
     "resiliparse": {
       "sha256": "5ad7f2358d303febb04d3e09bec781d6bc73aa365e2596071ab22c77d27fcdad",
       "url": "https://marin.community/chatnoir-resiliparse/wheels/resiliparse-0.17.2-cp312-cp312-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl",
       "version": "0.17.2"
     }
+  },
+  "vendored_source_files": {
+    "native-wheel.json": "ce1d4fb3561eae4f28d777d6b88e1343205d0d59c0dea34c172db729575feb12",
+    "vendor/dupekit/LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+    "vendor/dupekit/README.md": "3266bca8b560d84669a7e85c6a63fb292f1fbaa1780da928dbadf857ad32873e",
+    "vendor/dupekit/pyproject.toml": "9aad3b5b9b656c023208bcf723c54d1f2640eb7f7e813114ac030fbb3b6fdd89",
+    "vendor/dupekit/src/dupekit/__init__.py": "1d374f582a17045b65464450821934bd6f5555204640d87f755cf55a9edde19b",
+    "vendor/dupekit/src/dupekit/__init__.pyi": "1c6c25109bf6a61234506897b0b2f5a5083c0a7145cdb7279ba59e52ab8a22a4"
   }
 }

@@ -15,6 +15,9 @@
 default_language_version:
   python: python3
 
+# Frozen upstream bindings retain their original bytes; runtime checks verify SHA.
+exclude: ^recipes/pretrain/environment/vendor/
+
 ci:
   autofix_prs: false
   autoupdate_commit_msg: '[pre-commit.ci] pre-commit suggestions'

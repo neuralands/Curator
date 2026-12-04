@@ -4,16 +4,18 @@
   "python": "3.12.16",
   "python_image": "python:3.12.16-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64",
   "debian_snapshot": "20261203T000000Z",
-  "cargo_build_jobs": 2,
   "source_date_epoch": 946684800,
   "uv_version": "0.13.0",
   "uv_wheel": {
     "url": "https://files.pythonhosted.org/packages/c3/75/1901383808ba0d421f32060ba0e9884169b685a722e1af5d87fdd4225ba6/uv-0.13.0-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
     "sha256": "52c7da0fd9056d9551124777ec77de53f0df7017daf8f98a19e947b7837416ed"
   },
-  "rust_version": "1.94.0",
-  "rust_archive": {
-    "url": "https://static.rust-lang.org/dist/rust-1.94.0-x86_64-unknown-linux-gnu.tar.xz",
-    "sha256": "e8fa4185f3ef6ae32725ff638b1ecdbff28f5d651dc0b3111e2539350d03b15a"
+  "native_rebuild": {
+    "rust_version": "1.94.0",
+    "rust_archive": {
+      "url": "https://static.rust-lang.org/dist/rust-1.94.0-x86_64-unknown-linux-gnu.tar.xz",
+      "sha256": "e8fa4185f3ef6ae32725ff638b1ecdbff28f5d651dc0b3111e2539350d03b15a"
+    },
+    "cargo_build_jobs": 2
   }
 }

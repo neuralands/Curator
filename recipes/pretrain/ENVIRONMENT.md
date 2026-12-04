@@ -2,7 +2,7 @@
 
 **Marin 的固定源码、处理语义和数据依赖优先，NeMo 适配这些版本。** 不通过忽略包上限或强制安装来声称兼容。当前范围为 L0–L2；训练、vLLM、音视频推理和整个 Marin workspace 的可选环境不加入这一数据运行组。
 
-依赖入口是 [environment/pyproject.toml](environment/pyproject.toml)，解析结果是 [environment/uv.lock](environment/uv.lock)，逐项 Marin 基线与明确偏差是 [marin-baseline.json](environment/marin-baseline.json)。参考提交固定 `e19b29901a8da95c5898d38973448ecf61509fa2`。`cpu` 与 `cuda13` 使用同一联合锁和公共数据栈；GPU 组增加原生去重组件。
+依赖入口是 [environment/pyproject.toml](environment/pyproject.toml)，解析结果是 [environment/uv.lock](environment/uv.lock)，逐项 Marin 基线与明确偏差是 [marin-baseline.json](environment/marin-baseline.json)。参考提交固定 `e19b29901a8da95c5898d38973448ecf61509fa2`。默认`cuda13`是完整L0–L2运行组，同时执行CPU阶段和GPU去重；`cpu`只供无卡组件检查，两者使用同一联合锁和公共数据栈。
 
 ## 当前验收状态
 
@@ -38,22 +38,26 @@
 
 ## 源码准备和安装
 
-先准备固定 Marin 原生源码，再使用独立的预训练环境；不要先同步根 `all` 再追加安装，它会引入其他功能族的推理约束。
+默认安装直接复用[逐文件核验的官方 native wheel](environment/native-wheel.json)及仓库内未改写的 Marin Python 绑定，不需要每位使用者重新编译 Rust。在检出的Curator根目录执行下列命令，使用一个新的个人运行目录。使用独立的预训练环境；不要先同步根 `all` 再追加安装，它会引入其他功能族的推理约束。
 
 ```bash
-python recipes/pretrain/environment/prepare_native.py
+export CURATOR_RUNTIME_ROOT="/mnt/shared/user/<用户名>/curator-runtime"
+export UV_PROJECT_ENVIRONMENT="$CURATOR_RUNTIME_ROOT/venv"
+export UV_CACHE_DIR="$CURATOR_RUNTIME_ROOT/uv-cache"
 NO_VCS_VERSION=1 uv lock --project recipes/pretrain/environment --check
 NO_VCS_VERSION=1 uv sync --project recipes/pretrain/environment --frozen --no-default-groups --only-group build
 NO_VCS_VERSION=1 uv sync --project recipes/pretrain/environment --frozen --no-default-groups --group build --group cuda13 --no-build-isolation
 ```
 
-准备器只写 checkout 外新建的 `../curator-pretrain-native/marin`，不覆盖已存在目录。归档 URL/SHA 位于 [native-source.json](environment/native-source.json)。保留 Marin Python wrapper 原始 `0.1.2`；仅 native 构建元数据按 Marin release helper 固定为 `0.1.14.dev44059082845`，满足源码声明的 nightly floor。算法源码和 Cargo 依赖版本不变，变化前后 SHA 记录在 `source-identity.json`。
+Python wrapper 来自固定 Marin `lib/dupekit`，保留原始0.1.2及全部字节，校验列在[Marin基线](environment/marin-baseline.json)。Native固定0.1.14.dev44059082845的官方wheel及SHA。官方sdist的7个Rust文件、版本标记后的Cargo.toml和Cargo.lock与固定源码逐字节一致；[native-wheel.json](environment/native-wheel.json)记录对照与PyPI官方发布记录。安装后还必须运行既有native golden vectors和实际算子验证，不把源码对照当运行通过。
+
+仅重建原生内核时，才运行 `python recipes/pretrain/environment/prepare_native.py`，它只写checkout外新建的`../curator-pretrain-native/marin`，不覆盖旧目录，并核对归档SHA。Rust1.94.0与`native_rebuild`工具组仅用于这一显式维护路线。
 
 `NO_VCS_VERSION=1` 仅固定发行包 metadata，Git commit 和源码 SHA 仍单独追踪。上例安装统一 L0–L2 GPU 运行组；CPU 组件也使用同一份数据依赖。仅做 CPU 检查时把第二条安装命令的 `--group cuda13` 换成 `--group cpu`。`build` 是构建工具组，`notebook` 是可选 Jupyter 入口。组名不是硬件验收标记。不要改变来源 profile 或去重参数来绕开 GPU 缺失。
 
 ## 镜像构建与平台发布
 
-[Dockerfile](environment/Dockerfile) 使用一个固定 Python 基础镜像，按 SHA 获取 uv wheel 和 Rust 工具链，避免构建必须另外拉取 GHCR uv/Rust 基础镜像。工具版本、归档 SHA 和冻结 Debian 快照见 [image-spec.json](environment/image-spec.json)。`cargo_build_jobs=2` 是 Rust 编译并发数；`source_date_epoch=946684800` 用于规范化归档时间，不代表数据或代码创建时间。
+[Dockerfile](environment/Dockerfile) 使用一个固定 Python 基础镜像，按 SHA 获取 uv wheel，默认复用已经核验的 Marin native wheel，避免构建必须另外拉取 GHCR uv/Rust 基础镜像。工具版本、归档 SHA 和冻结 Debian 快照见 [image-spec.json](environment/image-spec.json)。`cargo_build_jobs=2` 是 Rust 编译并发数；`source_date_epoch=946684800` 用于规范化归档时间，不代表数据或代码创建时间。
 
 ```bash
 python recipes/pretrain/environment/render_dockerfile.py --revision <40位commit> --profile cpu --output /absolute/output/cpu.Dockerfile
@@ -64,7 +68,7 @@ crater image build dockerfile --file /absolute/output/cpu.Dockerfile --name <ima
 
 若平台不能读取默认官方基础镜像，可用 `--python-image <平台可读的镜像@sha256:...>`，并用 `--debian-suite bookworm|trixie` 指定该镜像的真实 Debian 系列。覆盖必须固定 digest；构建会检查 Python3.12.16、amd64 和操作系统系列，并记录实际声明的 base。不能把 bookworm 的系统源配置混装到 trixie。镜像成品 digest 由平台返回，镜像内的声明不是发布证据。
 
-构建顺序是：固定系统工具 → 准备固定源码 → 联合锁安装 → 构建并实际安装原生 wheel → `uv pip check` → Marin 基线和内核检查 → 写 build manifest。镜像不包含语料、模型权重或处理结果。构建失败时读取实际日志；无日志权限应保留阻塞原因，不重复提交相同失败任务。
+构建顺序是：固定系统工具 → 校验冻结的绑定源码和官方native wheel → 联合锁安装 → `uv pip check` → Marin 基线和内核检查 → 写 build manifest。镜像不包含语料、模型权重或处理结果。构建失败时读取实际日志；无日志权限应保留阻塞原因，不重复提交相同失败任务。
 
 ## 贡献者运行规则
 
@@ -84,7 +88,7 @@ PR 应交付依赖解析、干净 Linux 安装、`uv pip check`、基线偏差�
 
 ## 不等待新镜像，直接在 Crater 验证
 
-先使用已能启动的 Python3.12/PyTorch 开发镜像，具备 gcc/g++、Git；不要选择只有 Python 的 slim 镜像来编译 native 内核。UV0.13.0 和 Rust1.94.0 为本轮构建工具。只在个人 shared 新建源码、缓存、环境和报告目录，设置 `UV_PROJECT_ENVIRONMENT` 与 `UV_CACHE_DIR` 指向这些目录，不改现有下载或训练环境。然后按上面的顺序准备 native 源码、先装 build 组、再安装完整运行组。
+先使用已能启动的 Python3.12/PyTorch 开发镜像，具备 gcc/g++、Git；不要选择只有 Python 的 slim 镜像来编译 native 内核。UV0.13.0为运行环境管理工具；默认安装无需Rust。只在个人 shared 新建源码、缓存、环境和报告目录，设置 `UV_PROJECT_ENVIRONMENT` 与 `UV_CACHE_DIR` 指向这些目录，不改现有下载或训练环境。然后按上面的顺序先装 build 组、再安装完整运行组。
 
 实际验收依次为：`environment-report --check-dependencies` 检查已安装版本及来源 → NeMo CPU Reader/Modify/Score/Filter/Parquet Writer 和 Ray/Xenna worker → 一卡原生 Exact、MPF/RMM 分区及 fuzzy 所用 GPU 组件。公共 CPU 用例复用 [现有 workflow](../../.github/workflows/pretrain-runtime.yml)；中间验证脚本和样例只写仓库外。单纯 `import` 或安装成功不能代替实际算子执行。
 

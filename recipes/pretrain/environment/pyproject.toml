@@ -45,14 +45,15 @@ cuda13 = [
     "cupy-cuda13x[ctk]",
     "cuda-toolkit==13.2.1",
 ]
-build = ["maturin==1.16.0", "hatchling==1.33.0", "setuptools==84.1.0", "wheel>=0.46.2"]
+build = ["hatchling==1.33.0", "setuptools==84.1.0", "wheel>=0.46.2"]
+native_rebuild = ["maturin==1.16.0"]
 notebook = ["jupyterlab==4.6.4", "ipykernel==7.1.0"]
 
 [tool.uv]
 required-version = "==0.13.0"
 no-sources-package = ["torch"]
 package = false
-default-groups = ["cpu"]
+default-groups = ["cuda13"]
 conflicts = [[{ group = "cpu" }, { group = "cuda13" }]]
 environments = ["sys_platform == 'linux' and platform_machine == 'x86_64'"]
 constraint-dependencies = [
@@ -259,5 +260,5 @@ constraint-dependencies = [
 nemo-curator = { path = "../../..", editable = true }
 curator-pretrain = { path = "..", editable = true }
 resiliparse = { url = "https://marin.community/chatnoir-resiliparse/wheels/resiliparse-0.17.2-cp312-cp312-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl" }
-marin-dupekit = { path = "../../../../curator-pretrain-native/marin/lib/dupekit" }
-marin-dupekit-native = { path = "../../../../curator-pretrain-native/marin/lib/dupekit/rust" }
+marin-dupekit = { path = "vendor/dupekit" }
+marin-dupekit-native = { url = "https://files.pythonhosted.org/packages/3d/cc/b6e03e90b5d6fe5b37749d906e2f86e92cb45c47b04c3a0e8f2c77c41433/marin_dupekit_native-0.1.14.dev44059082845-cp312-abi3-manylinux_2_28_x86_64.whl" }

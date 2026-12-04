@@ -443,6 +443,7 @@ nixl-cu13 = { index = "pypi" }
 source = ["nemo_curator", "/opt/Curator/nemo_curator", "/home/runner/work/Curator/Curator/nemo_curator"]
 
 [tool.ruff]
+extend-exclude = ["recipes/pretrain/environment/vendor/"]
 line-length = 119
 [tool.ruff.lint]
 select = ["ALL"]
