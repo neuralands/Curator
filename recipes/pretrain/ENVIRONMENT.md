@@ -55,6 +55,8 @@ Python wrapper 来自固定 Marin `lib/dupekit`，保留原始0.1.2及全部字�
 
 网络受限时，临时下载可以使用基线中明确列出的 `mirror_urls`；版本、文件名和原始SHA-256必须保持一致，记录实际URL及校验结果。正式锁继续保留官方来源，环境检查仅接受已声明镜像与相同哈希；任意下载地址、其他构建或缺失哈希均不通过。
 
+部分uv安装会把PEP610的`archive_info`留空。此时必须逐项核对基线`installed_files`列出的真实安装文件SHA，而不是放行空字段；这些文件指纹从整包SHA已验证的官方wheel生成，包括二进制、包代码和发布元数据，排除安装器生成的RECORD。
+
 仅重建原生内核时，才运行 `python recipes/pretrain/environment/prepare_native.py`，它只写checkout外新建的`../curator-pretrain-native/marin`，不覆盖旧目录，并核对归档SHA。Rust1.94.0与`native_rebuild`工具组仅用于这一显式维护路线。
 
 `NO_VCS_VERSION=1` 仅固定发行包 metadata，Git commit 和源码 SHA 仍单独追踪。上例安装统一 L0–L2 GPU 运行组；CPU 组件也使用同一份数据依赖。仅做 CPU 检查时把第二条安装命令的 `--group cuda13` 换成 `--group cpu`。`build` 是构建工具组，`notebook` 是可选 Jupyter 入口。组名不是硬件验收标记。不要改变来源 profile 或去重参数来绕开 GPU 缺失。

@@ -241,6 +241,13 @@
   },
   "sources": {
     "marin-dupekit-native": {
+      "installed_files": {
+        "dupekit_native/__init__.py": "6529b3304d09393e2af3fe4f180c48603a0d3048d5e969672991b566fde15538",
+        "dupekit_native/dupekit_native.abi3.so": "24a01c044deedc1efda96809e2ad80217f2c082541d8dc03adc2f6cd087e624f",
+        "marin_dupekit_native-0.1.14.dev44059082845.dist-info/METADATA": "513000bfe20389259bfbf91b4ae07479bcc3aeaa51c02063083e836df55c46f1",
+        "marin_dupekit_native-0.1.14.dev44059082845.dist-info/WHEEL": "adf557ca73031d306a25103bf255368f4fb776cc3b30f861cca8ed063c97069a",
+        "marin_dupekit_native-0.1.14.dev44059082845.dist-info/sboms/dupekit-native.cyclonedx.json": "b3cc1ea13830c20651aa9e1308606c7c1a266755617ed00b4725884b0898fc0b"
+      },
       "mirror_urls": [
         "https://mirrors.aliyun.com/pypi/packages/3d/cc/b6e03e90b5d6fe5b37749d906e2f86e92cb45c47b04c3a0e8f2c77c41433/marin_dupekit_native-0.1.14.dev44059082845-cp312-abi3-manylinux_2_28_x86_64.whl",
         "https://pypi.tuna.tsinghua.edu.cn/packages/3d/cc/b6e03e90b5d6fe5b37749d906e2f86e92cb45c47b04c3a0e8f2c77c41433/marin_dupekit_native-0.1.14.dev44059082845-cp312-abi3-manylinux_2_28_x86_64.whl"
@@ -250,6 +257,21 @@
       "version": "0.1.14.dev44059082845"
     },
     "resiliparse": {
+      "installed_files": {
+        "resiliparse-0.17.2.dist-info/METADATA": "bc4af95b43221cd500ca6e0804410a5577586307a0ef2cc24228dbec3f999f7f",
+        "resiliparse-0.17.2.dist-info/WHEEL": "0818219c921461aa11282ee7d94b546a170bb00c0df4cac5281e0fcf77ac6399",
+        "resiliparse-0.17.2.dist-info/top_level.txt": "040b0d2b959f75f9da328aee74cb67f2e9d106b3df0c3a76e8984404290cbe5a",
+        "resiliparse.libs/liblexbor-91bbe182.so.2.4.0": "d36f93e0125f5a89bac86bf904e9c4b15aff29b5fe798c2a87c454c6f3ded6a4",
+        "resiliparse.libs/libre2-1d3c8a67.so.11.0.0": "6738a8d86e14db56f22d4b80838bf39d9daf4c1f5db22cabefb52dd71f2e89dc",
+        "resiliparse.libs/libuchardet-23296db6.so.0.0.8": "e56f73290cf79cc4f7a97c6b75855929e767800a55d2e5fec50ef9efe10421a4",
+        "resiliparse/__init__.py": "6ad1a6a59a008088dae87756e120d144990aaf5e3766e726e99834f96d4e75c1",
+        "resiliparse/extract/__init__.py": "6ad1a6a59a008088dae87756e120d144990aaf5e3766e726e99834f96d4e75c1",
+        "resiliparse/extract/html2text.cpython-312-x86_64-linux-gnu.so": "bcad4d46a4b1ffa25cfd84344d2f3e80a0eadba15e767b424acfad14d88f2998",
+        "resiliparse/parse/__init__.py": "884f1a61421c26d1ea1b0d6ba655b63118c16af191d63372c3ab533c6335ec60",
+        "resiliparse/parse/encoding.cpython-312-x86_64-linux-gnu.so": "54d36f47d7228ea9c146ed92d93c08c79f64ce932ecd35c31bc6c529c393c4b5",
+        "resiliparse/parse/html.cpython-312-x86_64-linux-gnu.so": "9cf799a77cc2b8b6961be944ec667f9b9011c0f9f8b39bc884c00b875efc5e61",
+        "resiliparse/process_guard.cpython-312-x86_64-linux-gnu.so": "cec2e9b6ca765ef5211a088298ceea20e3ed22335a7461d265d4dad3c692dbb3"
+      },
       "sha256": "5ad7f2358d303febb04d3e09bec781d6bc73aa365e2596071ab22c77d27fcdad",
       "url": "https://marin.community/chatnoir-resiliparse/wheels/resiliparse-0.17.2-cp312-cp312-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl",
       "version": "0.17.2"

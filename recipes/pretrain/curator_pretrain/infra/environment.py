@@ -62,6 +62,24 @@ def environment_identity(recipe: Path) -> dict:
     }
 
 
+def _verified_installed_wheel(name: str, source: dict) -> bool:
+    distribution = importlib.metadata.distribution(name)
+    direct = distribution.read_text("direct_url.json")
+    identity = json.loads(direct) if direct else {}
+    archive = identity.get("archive_info", {})
+    sha = archive.get("hashes", {}).get("sha256") or archive.get("hash", "").removeprefix("sha256=")
+    if identity.get("url") not in {source["url"], *source.get("mirror_urls", [])} or (sha and sha != source["sha256"]):
+        return False
+    payloads = source.get("installed_files", {})
+    if not payloads:
+        return sha == source["sha256"]
+    # uv may omit archive_info hashes; compare actual files to the fixed wheel.
+    return all(
+        (path := Path(distribution.locate_file(relative))).is_file() and file_sha256(path) == expected_sha
+        for relative, expected_sha in payloads.items()
+    )
+
+
 def _installed_baseline_errors(here: Path, baseline: dict, expected: dict, packages: dict[str, str]) -> list[str]:
     observed = {canonicalize_name(name): value for name, value in packages.items()}
     project = tomllib.loads((here / "pyproject.toml").read_text())["project"]
@@ -79,15 +97,7 @@ def _installed_baseline_errors(here: Path, baseline: dict, expected: dict, packa
         if version is not None and version not in SpecifierSet(specifier):
             errors.append(f"Installed package differs from Marin policy: {name}={version}, requires {specifier}")
     for name, source in baseline["sources"].items():
-        if canonicalize_name(name) not in observed:
-            continue
-        direct = importlib.metadata.distribution(name).read_text("direct_url.json")
-        identity = json.loads(direct) if direct else {}
-        archive = identity.get("archive_info", {})
-        hashes = archive.get("hashes", {})
-        sha = hashes.get("sha256") or archive.get("hash", "").removeprefix("sha256=")
-        allowed_urls = {source["url"], *source.get("mirror_urls", [])}
-        if identity.get("url") not in allowed_urls or sha != source["sha256"]:
+        if canonicalize_name(name) in observed and not _verified_installed_wheel(name, source):
             errors.append(f"Installed {name} is not the verified Marin wheel; reinstall from the frozen runtime lock")
     return errors
 
