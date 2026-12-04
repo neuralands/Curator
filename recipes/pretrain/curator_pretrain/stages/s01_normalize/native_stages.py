@@ -47,9 +47,14 @@ class MarinNormalizationOrderStage(ProcessingStage[DocumentBatch, DocumentBatch]
         return ["data"], []
 
     def process(self, batch: DocumentBatch) -> DocumentBatch:
+        table = _physical_table(batch)
+        for name in {"text", "source_payload_json"} & set(table.column_names):
+            table = table.set_column(
+                table.schema.get_field_index(name), name, table[name].cast(RECORD_COLUMN_TYPES[name])
+            )
         return DocumentBatch(
             dataset_name=batch.dataset_name,
-            data=_physical_table(batch).sort_by([("id", "ascending"), ("trace_record_id", "ascending")]),
+            data=table.sort_by([("id", "ascending"), ("trace_record_id", "ascending")]),
             _metadata=batch._metadata,
             _stage_perf=batch._stage_perf,
         )

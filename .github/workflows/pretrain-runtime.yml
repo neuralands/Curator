@@ -173,6 +173,9 @@ jobs:
               files = sorted((store.root / ref.relative_path / "data").glob("*.parquet"))
               assert len(files) == 2
               assert sorted(pq.ParquetFile(path).metadata.num_rows for path in files) == [0, 2]
+              for file in files:
+                  schema = pq.read_schema(file)
+                  assert schema.field("text").type == schema.field("source_payload_json").type == pa.large_string()
               rows = list(store.iter_rows(ref))
               assert {row["source_id"] for row in rows} == {"a", "b"}
               assert all(row["level"] == "L1" and row["language"] == "en" for row in rows)

@@ -155,6 +155,7 @@ def write_native_fragment(
             or pa.types.is_null(table[name].type)
             or name.startswith("trace_rule_")
             or name in SUBLABEL_FIELDS
+            or name in {"text", "source_payload_json"}
         ):
             table = table.set_column(table.schema.get_field_index(name), name, pc.cast(table[name], types[name]))
     if context.channel == "data":

@@ -49,12 +49,10 @@ RECORD_COLUMN_TYPES = {
     for name in sorted(
         PROTECTED_COLUMNS
         | {
-            "text",
             "trace_source_record_id",
             "trace_source_revision",
             "trace_source_locator",
             "trace_reader_policy_sha256",
-            "source_payload_json",
             "language",
             "id",
             "trace_processing_profile",
@@ -66,6 +64,8 @@ RECORD_COLUMN_TYPES["data_types"] = pa.list_(pa.string())
 RECORD_COLUMN_TYPES["trace_keep_fuzzy_duplicates"] = pa.bool_()
 RECORD_COLUMN_TYPES.update(
     {
+        "text": pa.large_string(),
+        "source_payload_json": pa.large_string(),
         "sublabels": pa.list_(pa.string()),
         "sublabel_evidence": pa.list_(pa.struct([(name, pa.string()) for name in EVIDENCE_FIELDS])),
         "sublabel_schema_version": pa.string(),

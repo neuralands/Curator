@@ -14,6 +14,7 @@ from nemo_curator.stages.base import ProcessingStage
 from nemo_curator.stages.text.io.writer.parquet import ParquetWriter
 from nemo_curator.tasks import FileGroupTask
 
+from curator_pretrain.core.artifacts import RECORD_COLUMN_TYPES
 from curator_pretrain.core.contracts import ContractError
 from curator_pretrain.core.normalization import content_partition
 from curator_pretrain.infra.external_sort import sorted_rows, table_batches
@@ -45,6 +46,13 @@ class SourceLayoutStage(ProcessingStage[FileGroupTask, FileGroupTask]):
         schemas = [pq.ParquetFile(path).schema_arrow.remove_metadata() for path in paths]
         schema = pa.unify_schemas(schemas, promote_options="permissive")
         fields = {field.name: field for field in schema}
+        fields.update(
+            {
+                name: fields[name].with_type(RECORD_COLUMN_TYPES[name])
+                for name in ("text", "source_payload_json")
+                if name in fields
+            }
+        )
         fields.update(
             {
                 "trace_normalize_partition": pa.field("trace_normalize_partition", pa.int64()),
