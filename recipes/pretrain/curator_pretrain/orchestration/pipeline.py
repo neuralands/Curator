@@ -144,11 +144,15 @@ class MainPipeline(NativePipelineIO, NormalizeOperations, CurationOperations, Do
 
         from curator_pretrain.orchestration.pipeline_graph import MainGraph
 
-        if until not in {"ingest", "normalize", "clean", "dedup", "decontam"}:
-            msg = "The NeMo composition supports ingest/normalize/clean/dedup/decontam"
+        if until not in {"ingest", "normalize", "clean", "exact", "dedup", "decontam"}:
+            msg = "The NeMo composition supports ingest/normalize/clean/exact/dedup/decontam"
             raise ContractError(msg)
         reached_slots = (
-            {"dedup", "decontamination"} if until == "decontam" else {"dedup"} if until == "dedup" else set()
+            {"dedup", "decontamination"}
+            if until == "decontam"
+            else {"dedup"}
+            if until in {"exact", "dedup"}
+            else set()
         )
         if any(self.components[slot] for slot in reached_slots):
             msg = "This global-workflow extension slot is registration-only; a selected replacement cannot be silently replaced by the builtin workflow"
@@ -185,6 +189,7 @@ class MainPipeline(NativePipelineIO, NormalizeOperations, CurationOperations, Do
             "next_stage": {
                 "normalize": "clean",
                 "clean": "dedup",
+                "exact": "dedup",
                 "dedup": "decontam",
                 "decontam": "quality_scoring_and_domains",
             }[until],

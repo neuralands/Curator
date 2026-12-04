@@ -1,7 +1,7 @@
 {
   "dedup": {
     "extras": ["deduplication_cuda13", "text_cpu"],
-    "paths": ["tests/stages/deduplication", "tests/core/test_cudf_placeholder.py"]
+    "paths": ["tests/stages/deduplication", "tests/core/test_cudf_placeholder.py", "recipes/pretrain/tests/test_marin_nemo.py"]
   },
   "text": {
     "extras": ["text_cuda13", "lance"],

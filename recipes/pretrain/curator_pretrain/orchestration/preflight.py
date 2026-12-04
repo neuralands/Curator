@@ -33,7 +33,7 @@ from curator_pretrain.stages.s01_normalize.source_readers import (
     reject_eval_reference,
 )
 
-STOPS = ("ingest", "normalize", "clean", "dedup", "decontam")
+STOPS = ("ingest", "normalize", "clean", "exact", "dedup", "decontam")
 
 
 def _versions(required_gpu: bool, fuzzy: bool) -> list[str]:
@@ -330,9 +330,11 @@ def _normalization_limits(
 
 
 def _reference(config: dict[str, Any], until: str, catalog: dict[str, Any]) -> dict[str, Any] | None:
-    if until not in {"dedup", "decontam"}:
+    if until not in {"exact", "dedup", "decontam"}:
         return None
     identity = config.get("dedup", {}).get("reference_pool_artifact_id")
+    if until == "exact" and not identity:
+        return None
     if not identity:
         msg = "This boundary requires an explicit original reference Pool artifact"
         raise ContractError(msg)
@@ -399,7 +401,7 @@ def preflight(
     maximum, maximum_bytes = _bounds(config)
     settings = partitioned_settings(config["execution"])
     partitioned = settings["data_mode"] == "partitioned"
-    required_gpu = until in {"dedup", "decontam"}
+    required_gpu = until in {"exact", "dedup", "decontam"}
     try:
         _storage(Path(config["tracking_root"]).resolve())
         catalog = component_catalog(config, RECIPE_DIR)

@@ -99,7 +99,7 @@ class CurationOperations:
             reason_field="trace_selection_reason" if rules else None,
         )
 
-    def _exact(self, parent: ArtifactRef, namespace: str) -> ArtifactRef:
+    def _exact(self, parent: ArtifactRef, namespace: str, *, normalized_order: bool = False) -> ArtifactRef:
         from curator_pretrain.stages.s02_curation.marin_nemo import exact_attributes
 
         def apply(snapshot: Snapshot) -> dict[str, Any]:
@@ -120,7 +120,7 @@ class CurationOperations:
                     quota_bytes=settings["spill_quota_bytes"],
                 )
                 try:
-                    index.prepare(self.store, parent, normalized=False)
+                    index.prepare(self.store, parent, normalized=normalized_order)
                     native_exact(
                         index,
                         target_bytes=settings["batch_decoded_bytes"],
@@ -133,7 +133,9 @@ class CurationOperations:
                     index.close()
             else:
                 rows = self.store.read_rows(parent)
-                attributes = exact_attributes(rows, snapshot.work.parent / "scratch" / "native-exact")
+                attributes = exact_attributes(
+                    rows, snapshot.work.parent / "scratch" / "native-exact", normalized_order=normalized_order
+                )
                 for value in attributes:
                     value.update(
                         {
@@ -156,7 +158,9 @@ class CurationOperations:
             namespace,
             {
                 "hash": "xxh3_128",
-                "canonical_order": ["source_id", "file_order", "row_group", "row_index", "trace_record_id"],
+                "canonical_order": ["source_id", "normalized_partition", "normalized_position", "trace_record_id"]
+                if normalized_order
+                else ["source_id", "file_order", "row_group", "row_index", "trace_record_id"],
             },
             (parent,),
             apply,

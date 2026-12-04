@@ -118,11 +118,16 @@ class MainGraph:
 
     def _global_nodes(self) -> None:
         parents = tuple(self.targets)
-        if self.until in {"dedup", "decontam"}:
+        if self.until in {"dedup", "decontam"} or (
+            self.until == "exact" and self.pipeline.config.get("dedup", {}).get("reference_pool_artifact_id")
+        ):
             self.nodes.append(Node("reference_pool", (), self._reference))
             parents += ("reference_pool",)
         self.nodes.append(Node("merge", parents, self._merge))
         self.targets = ["merge"]
+        if self.until == "exact":
+            self.nodes.append(Node("exact", ("merge",), self._exact))
+            self.targets = ["exact"]
         if self.until in {"dedup", "decontam"}:
             self.nodes.append(Node("dedup", ("merge", "reference_pool"), self._dedup))
             self.targets = ["dedup"]
@@ -149,6 +154,21 @@ class MainGraph:
     def _dedup(self, inputs: dict) -> ArtifactRef:
         return self.pipeline._dedup(inputs["merge"], inputs["reference_pool"])
 
+    def _exact(self, inputs: dict) -> ArtifactRef:
+        marked = self.pipeline._exact(inputs["merge"], "nemo_global_exact", normalized_order=True)
+        return self.pipeline._select(
+            "nemo_global_exact_select",
+            marked,
+            {"dedup_mode": "exact"},
+            {
+                "exact_deduplication_status": "completed",
+                "deduplication_status": "exact_only",
+                "decontamination_status": "eval_pending",
+                "exact_evidence_artifact_id": marked.artifact_id,
+            },
+            reason_field="trace_selection_reason",
+        )
+
     def _decontam(self, inputs: dict) -> ArtifactRef:
         return self.pipeline._decontam(inputs["dedup"], inputs["merge"], inputs["reference_pool"])
 
@@ -166,6 +186,7 @@ class MainGraph:
                 "ingest": "stopped_after_ingest",
                 "normalize": "stopped_after_normalize",
                 "clean": "stopped_after_clean",
+                "exact": "stopped_after_exact",
                 "dedup": "dedup_completed_eval_pending",
                 "decontam": "l2_completed_quality_and_clustering_pending",
             }[self.until]

@@ -39,6 +39,8 @@ NeMo 已有读取、执行、过滤、写出和去重分组框架，没有另造
 
 `scale-plan` 报告所选 data_mode、原件体积、原 row-group 数、逻辑 P 和工程设置；它不启动作业或授予规模资格。`verification_io` 记录 SHA payload 读取量/耗时，不是设备实际吞吐。任务 scratch 不等于全运行磁盘配额，原生 GPU shuffle 临时文件仍须单独预算。不要关闭 SHA、排除表或逐文件标签换取速度。
 
+用 `run --until exact` 对清洗合流结果做跨文件 exact，可纳入已配置的参考 Pool，结果仍为 L1。大来源使用 partitioned 路线与磁盘索引，此停止点需要 CUDA。
+
 ## Normalize 的兼容性修正
 
 0.7.1 的 raw Parquet normalize 按固定 Marin/Zephyr Reader 读取全部物理列，包括 Pandas 元数据标成索引的列。旧路径经过 `pd.concat(ignore_index=True)` 会丢掉这些索引列；这不是应当保留的 Marin 规则。新批读与 pinned `iter_parquet_row_groups` 的实际记录值对照，普通列同时与旧 Reader 对照。`bare/drop_fields` 等 profile 仍决定后续字段映射；原始 L0 不改写。

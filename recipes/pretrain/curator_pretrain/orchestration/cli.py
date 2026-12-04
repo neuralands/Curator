@@ -56,7 +56,9 @@ def _handoff_parsers(commands: argparse._SubParsersAction) -> None:
     execute = commands.add_parser("run-update", help="Execute the frozen current source set using verified step reuse")
     execute.add_argument("--config", type=Path, required=True)
     execute.add_argument("--previous-plan", type=Path)
-    execute.add_argument("--until", choices=["ingest", "normalize", "clean", "dedup", "decontam"], default="clean")
+    execute.add_argument(
+        "--until", choices=["ingest", "normalize", "clean", "exact", "dedup", "decontam"], default="clean"
+    )
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -78,7 +80,9 @@ def _parser() -> argparse.ArgumentParser:
         help="Check actual input files, schema, limits, policies and runtime requirements without launching jobs",
     )
     precheck.add_argument("--config", type=Path, required=True)
-    precheck.add_argument("--until", choices=["ingest", "normalize", "clean", "dedup", "decontam"], default="clean")
+    precheck.add_argument(
+        "--until", choices=["ingest", "normalize", "clean", "exact", "dedup", "decontam"], default="clean"
+    )
     precheck.add_argument("--from-l0", action="append", default=[])
     precheck.add_argument("--from-l1", action="append", default=[])
     precheck.add_argument(
@@ -102,7 +106,9 @@ def _parser() -> argparse.ArgumentParser:
     )
     run = commands.add_parser("run", help="Execute the NeMo-native L0/L1/dedup/decontam composition on Linux")
     run.add_argument("--config", type=Path, required=True)
-    run.add_argument("--until", choices=["ingest", "normalize", "clean", "dedup", "decontam"], default="clean")
+    run.add_argument(
+        "--until", choices=["ingest", "normalize", "clean", "exact", "dedup", "decontam"], default="clean"
+    )
     run.add_argument("--from-l0", action="append", default=[], help="Normalize an existing raw L0 in a new run")
     run.add_argument("--resume-run-id")
     run.add_argument("--cache-mode", choices=["verified", "refresh", "off"])
