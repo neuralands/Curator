@@ -86,7 +86,8 @@ def _installed_baseline_errors(here: Path, baseline: dict, expected: dict, packa
         archive = identity.get("archive_info", {})
         hashes = archive.get("hashes", {})
         sha = hashes.get("sha256") or archive.get("hash", "").removeprefix("sha256=")
-        if identity.get("url") != source["url"] or sha != source["sha256"]:
+        allowed_urls = {source["url"], *source.get("mirror_urls", [])}
+        if identity.get("url") not in allowed_urls or sha != source["sha256"]:
             errors.append(f"Installed {name} is not the verified Marin wheel; reinstall from the frozen runtime lock")
     return errors
 
