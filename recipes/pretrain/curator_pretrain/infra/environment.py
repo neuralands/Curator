@@ -109,6 +109,24 @@ def _nvidia_binary_errors(locked: dict[str, list[dict]], baseline: dict) -> list
     return errors
 
 
+def _editable_source_errors(here: Path, locked: dict[str, list[dict]], observed: dict[str, str]) -> list[str]:
+    errors = []
+    for name, entries in locked.items():
+        for entry in entries:
+            if "version" in entry or name not in observed:
+                continue
+            relative = entry.get("source", {}).get("editable")
+            direct = importlib.metadata.distribution(name).read_text("direct_url.json")
+            identity = json.loads(direct) if direct else {}
+            if (
+                not relative
+                or identity.get("url") != (here / relative).resolve().as_uri()
+                or identity.get("dir_info", {}).get("editable") is not True
+            ):
+                errors.append(f"Unversioned package must resolve to the locked editable source: {name}")
+    return errors
+
+
 def marin_baseline_report(recipe: Path, packages: dict[str, str] | None = None) -> dict:
     """Check the lock and observed packages against the fixed Marin data baseline."""
     here = recipe / "environment"
@@ -143,10 +161,13 @@ def marin_baseline_report(recipe: Path, packages: dict[str, str] | None = None) 
     if packages is not None:
         errors.extend(_installed_baseline_errors(here, baseline, expected, packages))
         observed = {canonicalize_name(name): value for name, value in packages.items()}
+        errors.extend(_editable_source_errors(here, locked, observed))
         errors.extend(
             f"Installed {name}={observed[name]} differs from the frozen runtime lock"
             for name, entries in locked.items()
-            if name in observed and observed[name] not in {entry["version"] for entry in entries}
+            if name in observed
+            and any("version" in entry for entry in entries)
+            and observed[name] not in {entry["version"] for entry in entries if "version" in entry}
         )
     return {
         "status": "failed" if errors else "passed",
