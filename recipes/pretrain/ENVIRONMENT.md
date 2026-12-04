@@ -27,6 +27,7 @@
 | regex / xxhash / msgspec | 固定 Marin `2026.1.14 / 3.6.0 / 0.20.0`；避免匹配和路由库静默漂移 |
 | Resiliparse | 固定 Marin 自定义索引的 `0.17.2` wheel，使用 HTTPS URL 和 SHA-256；同名 PyPI 包不能替代 |
 | Ray Data | NeMo 最低版本放宽至 `2.55.1`，运行组明确固定该版本，其原始 metadata 允许 Pandas 2.2.2；实际 backend 必须重新验证 |
+| Xenna State API | 主线为 Xenna 自建 Ray 时启用 dashboard 的 StateHead API；Ray2.55在关闭dashboard时只加载UsageStatsHead。已有外部集群仍由其所有者配置，主线只验证，不修改外部集群 |
 | RAPIDS | 预训练 GPU 组选择 `26.6.*`；26.8 要求 Pandas 3。NeMo 薄兼容层调用26.6已有 MPF partition/spill/RMM 接口，保留26.8原路径，不重写 GPU shuffle 算法 |
 | cuGraph 二进制来源 | `libcugraph-cu13` 和 `pylibcugraph-cu13` 显式绑定 NVIDIA 官方索引，锁定26.6.0实际wheel及SHA。PyPI同版本的sdist是下载占位包，不能当作实际算子；基线检查拒绝退回该占位包 |
 | Hydra / OmegaConf / ANTLR | `1.4.0.dev1 / 2.4.0.dev4 / 4.11.0`；按真实依赖范围求交，避免旧 Hydra 强制 ANTLR4.9 |

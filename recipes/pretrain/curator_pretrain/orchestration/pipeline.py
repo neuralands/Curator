@@ -161,7 +161,8 @@ class MainPipeline(NativePipelineIO, NormalizeOperations, CurationOperations, Do
         from curator_pretrain.infra.runtime import prepare_ray_state
 
         prepare_ray_state(self.ray_state_controls)
-        with RayClient(include_dashboard=False):
+        # Ray 2.55 disables StateHead with the dashboard; Xenna needs its API.
+        with RayClient(include_dashboard=self.backend == "xenna"):
             if self.backend == "xenna":
                 from ray.util.state import list_actors
                 from ray.util.state.exception import RayStateApiException
