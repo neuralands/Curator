@@ -47,6 +47,7 @@ def render(  # noqa: PLR0913
     domestic_mirrors: bool = False,
     tuna_mirrors: bool = False,
     crater_egress_proxy: bool = False,
+    apt_force_ipv4: bool = False,
 ) -> str:
     if not re.fullmatch(r"[0-9a-f]{40}", revision) or profile not in {"cpu", "cuda13"}:
         msg = "A build requires a full Git SHA and the cpu or cuda13 profile"
@@ -71,6 +72,8 @@ def render(  # noqa: PLR0913
     template = _with_mirror_transport(template, domestic_mirrors, tuna_mirrors)
     if crater_egress_proxy:
         template = _with_crater_proxy(template, crater_mirror)
+    if apt_force_ipv4:
+        template = template.replace("apt-get ", "apt-get -o Acquire::ForceIPv4=true ")
     template = template.replace("ARG DEBIAN_SUITE=bookworm\n", "ARG DEBIAN_SUITE=" + debian_suite + "\n", 1)
     return template.replace("ARG CURATOR_REVISION\n", f"ARG CURATOR_REVISION={revision}\n", 1).replace(
         "ARG RUNTIME_PROFILE=cuda13\n", f"ARG RUNTIME_PROFILE={profile}\n", 1
@@ -100,6 +103,11 @@ def main() -> None:
         help="Use TUNA Debian/PyPI and the exact Marin wheel from its official GitHub branch; no Aliyun downloads",
     )
     parser.add_argument(
+        "--apt-force-ipv4",
+        action="store_true",
+        help="Restrict build-time APT downloads to IPv4 when the build network has no IPv6 route",
+    )
+    parser.add_argument(
         "--crater-egress-proxy",
         action="store_true",
         help="Use the platform-provided local HTTP proxy during build RUN commands only",
@@ -117,6 +125,7 @@ def main() -> None:
                 domestic_mirrors=args.domestic_mirrors,
                 tuna_mirrors=args.tuna_mirrors,
                 crater_egress_proxy=args.crater_egress_proxy,
+                apt_force_ipv4=args.apt_force_ipv4,
             )
         )
 
