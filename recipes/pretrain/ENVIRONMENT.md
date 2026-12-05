@@ -92,6 +92,8 @@ Crater 可加 `--crater-mirror --domestic-mirrors` 生成平台构建文件。`c
 
 若 APT 日志显示连接 IPv6 地址时 `Network is unreachable`，可加 `--apt-force-ipv4`。该布尔选项默认关闭；开启后只对两个构建阶段的 APT 下载设置 `Acquire::ForceIPv4=true`，不修改宿主机 DNS、代理例外或 IPv6 配置，也不取消 TLS 与仓库签名校验。DNS 仍需提供可达的 IPv4 地址。
 
+源码获取只 fetch 指定的完整提交，`depth=1` 表示不下载其祖先历史；使用 HTTP/1.1 并最多尝试两次，以减少代理连接的中断影响。成功后验证实际 Git HEAD 等于请求 SHA；TLS 和提交校验继续执行。两次仍失败时停止本次构建，不在失败目录发布镜像。
+
 仅设置 `PIP_INDEX_URL` 不会替换 `uv.lock` 中已冻结的文件地址。固定的 uv0.13.0 尚不支持新版 proxy-index；[install_runtime.py](environment/install_runtime.py) 因此只在安装期间映射 PyPI 下载 URL，保持版本与 SHA-256 不变，结束或失败时恢复 canonical lock 和项目配置。先安装 build 组，再安装运行组和可选 notebook 组；不绕过源码包的构建依赖。`transport.json` 记录 canonical／实际下载锁的 SHA、URL 映射、已完成命令和恢复状态。原生 wheel 另按官方 SHA 核对，下载来源写入独立记录。
 
 国内 Debian 模式使用所选同一 suite 的在线镜像，不能将其宣称为 `image-spec.json` 中的日期快照。实际系统包清单进入构建产物，最终可复现引用以发布后的镜像 digest 为准；Marin 基线和 Python 联合锁不因下载源改变。

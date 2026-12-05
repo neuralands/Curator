@@ -34,9 +34,11 @@ RUN python -m pip install --no-cache-dir \
     "uv @ ${PYPI_ARTIFACT_BASE}/c3/75/1901383808ba0d421f32060ba0e9884169b685a722e1af5d87fdd4225ba6/uv-0.13.0-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl#sha256=52c7da0fd9056d9551124777ec77de53f0df7017daf8f98a19e947b7837416ed"
 RUN test -n "$CURATOR_REVISION" && \
     case "$RUNTIME_PROFILE" in cpu|cuda13) ;; *) exit 2;; esac && \
-    GIT_LFS_SKIP_SMUDGE=1 git clone --filter=blob:none --no-checkout https://github.com/neuralands/Curator.git /opt/Curator && \
-    git -C /opt/Curator fetch --depth=1 origin "$CURATOR_REVISION" && \
-    git -C /opt/Curator checkout --detach "$CURATOR_REVISION" && \
+    git init /opt/Curator && \
+    git -C /opt/Curator remote add origin https://github.com/neuralands/Curator.git && \
+    (git -c http.version=HTTP/1.1 -C /opt/Curator fetch --no-tags --depth=1 origin "$CURATOR_REVISION" || \
+     git -c http.version=HTTP/1.1 -C /opt/Curator fetch --no-tags --depth=1 origin "$CURATOR_REVISION") && \
+    GIT_LFS_SKIP_SMUDGE=1 git -C /opt/Curator checkout --detach FETCH_HEAD && \
     test "$(git -C /opt/Curator rev-parse HEAD)" = "$CURATOR_REVISION"
 WORKDIR /opt/Curator/recipes/pretrain/environment
 RUN python install_runtime.py --profile "$RUNTIME_PROFILE" && \
