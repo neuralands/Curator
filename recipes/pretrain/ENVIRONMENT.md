@@ -1,81 +1,168 @@
-# L0–L2 统一运行环境：Marin 优先的依赖与镜像
+# L0–L2 统一运行环境：Marin 优先
 
-**CPU 和 GPU 使用同一份联合锁、固定源码及发布批次。** 依赖入口是 [environment/pyproject.toml](environment/pyproject.toml)，完整结果在 [environment/uv.lock](environment/uv.lock)。`cpu` 与 `cuda13` 两个互斥运行组明确保存实际差异；不能靠覆盖包的上限，把两组拼成一个不兼容环境。
+**Marin 的固定源码、处理语义和数据依赖优先，NeMo 适配这些版本。** 不通过忽略包上限或强制安装来声称兼容。当前范围为 L0–L2；训练、vLLM、音视频推理和整个 Marin workspace 的可选环境不加入这一数据运行组。
 
-两个目标均已通过 Linux CI 的干净构建、原生 wheel 构建与实际安装依赖检查；CPU 另通过原生 Reader/Pipeline/worker 验证。**构建、CPU 执行、真实 GPU 算子和发布是分别验收的边界。** 没有发布 digest 的候选不能当作已可选的团队环境。L3 模型、embedding、Data Mix 和训练环境不属于本轮已支持范围。
+依赖入口是 [environment/pyproject.toml](environment/pyproject.toml)，解析结果是 [environment/uv.lock](environment/uv.lock)，逐项 Marin 基线与明确偏差是 [marin-baseline.json](environment/marin-baseline.json)。参考提交固定 `e19b29901a8da95c5898d38973448ecf61509fa2`。默认`cuda13`是完整L0–L2运行组，同时执行CPU阶段和GPU去重；`cpu`只供无卡组件检查，两者使用同一联合锁和公共数据栈。
 
-| 目标 | 用途 | 发布状态 |
+## 当前验收状态
+
+**2026-12-05：统一源码环境已安装并通过实际 Crater CPU/GPU 验收；完整镜像尚未构建发布。** 验收代码固定为 `c46818af6a0970eafaef4686acf88de05ff341b1`，预训练联合锁 SHA-256 为 `fe6b58519babb0e1bda6326dd99fd33a706690e9544d3499f5e89710d2852800`。272项锁解析条目中，本次 `build+cuda13` 实际安装212包；两者不是同一个计数。
+
+测试使用个人隔离 virtualenv、Linux x86_64、Python3.12.3、H100和宿主驱动590.48.01；CUDA driver API为13.1，实际用户态runtime为13.2。基础镜像原有Python包不进入该环境。专属作业 `sg-yibo-xu-261205-71599` 的依赖报告、CPU主线和最终GPU流程均返回0，测试后自然退出。
+
+| 实际检查 | 结果及范围 |
+| --- | --- |
+| 安装、版本和来源 | `uv pip check` 检查212包通过；Marin基线、冻结锁、自定义wheel及18个真实安装文件SHA检查通过，无错误 |
+| Marin native 内核 | 实际XXH3-64/128、Unicode CleanText、MinHash和26-band LSH固定向量通过；不修改固定Marin源码 |
+| NeMo CPU worker | 实际JSONL/Parquet Reader、Modify、Score、Filter、Parquet Writer、独立Ray worker和异常回传通过 |
+| CPU主流程 | 在同一运行环境完成Normalize/Clean、P=2与空片、sublabel/逐文件标签、复用、属性join及错序拒绝、完整fragment恢复、外部归并与配额、失败前缀证据；322.03秒，退出0 |
+| GPU Exact | 原生Exact两种async/pool内存模式均通过输出断言；预计算XXH3键、代表优先级及Parquet输出符合样例预期 |
+| GPU Fuzzy执行链 | 实际MinHash、LSH、MPF/RMM、RAFT、cuGraph连通分量和重复记录识别通过；最终独立流程127.70秒，退出0，Ray关闭正常 |
+
+CPU主流程沿用Marin Code来源的源内exact例外。GPU Fuzzy样例验证运行库与原生执行器互通，**不证明NeMo原生MinHash与Marin签名字节相同**；正式Marin路线仍使用既有Marin特征适配。小样例覆盖内存接口，不等于强制显存溢出压力测试。完整参考Pool/Eval、生产L2、真实来源覆盖、TB/多节点规模及L3另验。
+
+报告与原始日志保留在个人运行目录 `/mnt/shared/user/yibo.xu/curator-marin-runtime-20261204/`，汇总文件为 `exclusive-final-acceptance.json`。镜像Dockerfile固定Python3.12.16，其干净构建与发布仍须另验；本次Python3.12.3源码环境通过不替代镜像digest。构建#17及其日志40301、GitHub Actions禁用是历史发布限制，本次验收通过专属CLI作业完成。
+
+| 目标 | 执行范围 | 额外验收 |
 | --- | --- | --- |
-| CPU / `cpu` | L0、CPU Reader/来源构造、规则处理、追踪、适用的去污内核与参考计算 | 当前候选安装214包，依赖、原生 JSONL/Parquet、Xenna worker/异常回传和下述主线回归通过；真实来源和发布另验 |
-| GPU / `cuda13` | 上述能力及 NeMo 原生源内 exact、跨源 exact/fuzzy、图连通分量 | 当前候选安装284包，干净构建和依赖检查已有证据；真实 GPU 算子、驱动/ABI 与发布仍待验收 |
+| `cpu` | L0、Reader、来源转换、规则处理、标签、追踪和适用的去污内核 | 实际 NeMo Reader/Modify/Score/Filter/Writer、Xenna/Ray worker 与异常回传 |
+| `cuda13` | 上述能力，加 NeMo 源内 exact、跨源 exact/fuzzy、shuffle 和连通分量 | 实际 GPU 读写、分区、spilling、exact、LSH/图计算、containment 与输出选择 |
 
-已验证的构建源码为 `3ab067e6fb774d471ee57a23ab9a5589fd2260e9`，联合锁 SHA-256 为 `aaf09f306df8e1b5cef80e6b5475e18f103887ebbfb50bf94f90f04773cf9dd5`。[完整 CI](https://github.com/neuralands/Curator/actions/runs/47156279970)含 CPU/GPU 两份紧凑报告与独立镜像归档；该批次归档保留至2026-12-10，报告保留至2026-12-17。两种目标构建的 pinned Marin Python/native wheel 字节 SHA 完全一致。CI 产物是候选交付，不是已经发布的 registry 引用；正式发布后另登记 digest、真实 GPU 验收及适用范围。
+**构建、CPU 执行、真实 GPU 算子和 registry 发布分别验收。** 旧 `0.15` 候选的 CPU214/GPU284 安装和公共 CPU 回归属于历史证据；其 Pandas 2.2.3/3.0.3、Ray 2.60.1 和 PyPI Resiliparse 2.1.0 不符合本轮更严格的基线，不作为新环境的通过声明。历史运行见 [Marin 对齐记录](MARIN_ALIGNMENT.md)。
 
-当前 **0.15 候选**增加 Marin 分区键所需 `msgspec=0.20.0` 并更新 recipe；联合锁共286项解析条目，SHA-256 为 `238de8f78096ea6a16d05a0dda26a58c3c1867fcb556e58bb4b4085194b58964`。解析条目数不是每个运行组实际安装数。fsspec 直接依赖声明已补齐，已选包版本不变。源码 `6ce0b4364f36d63af6570e01d3cdc9d8bf254a47` 的 [完整 CI](https://github.com/neuralands/Curator/actions/runs/47200705386)通过两组干净构建/依赖检查，以及真实 NeMo CPU 主线：P=2/空片、Normalize/Clean 目标状态、子标签/逐文件标签、跨 run 复用、文件属性关联及错序拒绝、完整通道恢复、外部 merge/spill 配额和读取中途失败的前缀保留。该批 CPU214/GPU284 包，原生 wheel SHA 相同；合成样例不授予正式 L2。
+## 版本选择与冲突处理
 
-CI 对 `cpu/cuda13` 两组执行相同公共 CPU 路线，输出 `common_semantics_sha256`；汇总时核对正文、内容 ID、来源业务 ID、语言、类型和子标签的摘要一致，并检查 Clean 后仍一致。它验证两组必要 Pandas 差异下的公共路径，**不执行 GPU 算子**。最终记录应引用实际报告的源码和运行组，不能因名称是 cuda13 就标成 GPU 已验收。
+| 共有依赖或边界 | 本轮处理与定义 |
+| --- | --- |
+| Pandas | CPU/GPU 均固定 Marin `2.2.2`；不再分别使用 2.2.3 和 3.0.3 |
+| NumPy / PyArrow | 固定 `2.3.5 / 23.0.1`；Arrow 物理列和 large_string 契约不变 |
+| datasets / fsspec / s3fs | 固定 `5.0.1 / 2026.6.0 / 2026.6.0`；S3 认证及远端 I/O 另外验收 |
+| regex / xxhash / msgspec | 固定 Marin `2026.1.14 / 3.6.0 / 0.20.0`；避免匹配和路由库静默漂移 |
+| Resiliparse | 固定 Marin 自定义索引的 `0.17.2` wheel，使用 HTTPS URL 和 SHA-256；同名 PyPI 包不能替代 |
+| Ray Data | NeMo 最低版本放宽至 `2.55.1`，运行组明确固定该版本，其原始 metadata 允许 Pandas 2.2.2；实际 backend 必须重新验证 |
+| Xenna State API | 主线为 Xenna 自建 Ray 时启用 dashboard 的 StateHead API；Ray2.55在关闭dashboard时只加载UsageStatsHead。已有外部集群仍由其所有者配置，主线只验证，不修改外部集群 |
+| Ray 生命周期 | 仅关闭自己创建的head；先用`ray.shutdown()`断开driver，再停止其GCS，避免算子成功后driver以非零退出。借用的外部head不停止 |
+| RAPIDS | 预训练 GPU 组选择 `26.6.*`；26.8 要求 Pandas 3。NeMo 薄兼容层调用26.6已有 MPF partition/spill/RMM 接口，保留26.8原路径，不重写 GPU shuffle 算法 |
+| cuGraph 二进制来源 | `libcugraph-cu13` 和 `pylibcugraph-cu13` 显式绑定 NVIDIA 官方索引，锁定26.6.0实际wheel及SHA。PyPI同版本的sdist是下载占位包，不能当作实际算子；基线检查拒绝退回该占位包 |
+| Hydra / OmegaConf / ANTLR | `1.4.0.dev1 / 2.4.0.dev4 / 4.11.0`；按真实依赖范围求交，避免旧 Hydra 强制 ANTLR4.9 |
+| Numba / CUDA toolkit | 固定 Marin `0.63.1 / 13.2.1`；GPU 用户态库按同一锁安装，宿主驱动单独检查 |
+| Torch / transformers | 保留 Marin CPU Torch `2.13.0` 官方 wheel＋SHA 和 transformers `5.12.1`；GPU 去重依靠 RAPIDS，不额外引入 Torch CUDA 推理栈 |
+| Click 的明确偏差 | Marin 锁为8.3.1，其配置允许≥8.3.1；huggingface-hub1.21要求≥8.4。按两个原始范围的交集解析，记录在基线的 `marin_permitted_updates`，不覆盖包 metadata |
+| CUDA Python 绑定的范围 | `cuda-core>=0.5.1,<1.0`、`cuda-bindings>=13.0.1,<13.3` 供 NeMo/RAPIDS26.6使用。Marin L0–L2没有这两项直接要求；它们不同于完整 workspace 的推理/训练锁值，记录于 `nemo_extension_compatibility`。不宣称本镜像可运行该 workspace 的全部 GPU 推理功能 |
 
-历史 [447f164 CI](https://github.com/neuralands/Curator/actions/runs/47186022475)的构建、Normalize/P=2/空片、标签及复用证据继续保留；**其中 Clean 的通过标记无效**：旧断言只检查返回行数，未检查 `target_satisfied`，误用了失败后保留的上游产物。6ce0b43 已修复流式任务 ID 并通过目标状态检查；历史标记不能作为 Clean 验收。真实 GPU 未获资源、私有发布凭据接口返回 HTTP 500，二者均未验收，不登记虚构 digest。
+基线中的 `shared_versions` 是两套依赖交集中的固定版本；只约束实际被选中的包，不为满足清单而安装未使用的 notebook/eval 模块。其他明确兼容范围同样写入锁，结果可复现。`marin_baseline_report` 同时检查锁、已安装版本与自定义 wheel 的 URL/SHA；`environment-report` 和正式预检均消费该政策。未声明的新偏差必须提交 PR，并带安装和运行证据。
 
-## 哪些版本跟随 Marin，哪些确实不能同装
+## 源码准备和安装
 
-算法固定 Marin `e19b29901a8da95c5898d38973448ecf61509fa2`；保留其 NumPy 2.3.5、PyArrow 23.0.1、datasets 5.0.1、fsspec 2026.6.0、GPU Numba 0.63.1、CPU Torch 2.13.0、setuptools 84.1.0、transformers 5.12.1 等实际数据栈版本。NeMo、recipe 和原生内核一起解析。锁不继承通用推理镜像的约束 override；不安装整个 Marin 的训练/eval workspace，也不把它们的可选依赖当作 L0–L2 的必需条件。
-
-| 实际约束 | 本环境处理 | 必须验证的边界 |
-| --- | --- | --- |
-| datasets 5.0.1 要求 fsspec ≤2026.6.0；旧 s3fs 2025.12.0 固定 fsspec 2025.12.0 | 按 Marin 选 fsspec 2026.6.0，配 s3fs 2026.6.0，其原始范围为 ≥2026.6.0、<2026.6.1 | 安装依赖检查；S3 远端凭据/I/O 另验，不能用本地 Parquet 冒充 S3 验收 |
-| RAPIDS 26.8 要求 Numba <0.65，vLLM 0.22 要求 0.65 | GPU 使用 Marin Numba 0.63.1；本轮不选择 vLLM | 实际 JIT、GPU exact/fuzzy；不能忽略上限 |
-| Torch 2.11 要求 setuptools <82；Marin 使用 setuptools 84.1.0 | 采用 Marin CPU Torch 2.13.0，其原始要求为 setuptools ≥77.0.3，保留 84.1.0 | CPU Torch 导入和所用 NeMo 路径；这不是 Torch CUDA 推理环境 |
-| Marin 锁中 Pandas 2.2.2；Ray Data 2.60.1 要求 ≥2.2.3 | CPU 使用最小兼容补丁 2.2.3；Ray/Xenna 使用已运行过项目 CPU 验证的 2.60.1/0.2.0 | 与固定 Marin 的正文、字段、保留/排除和 Parquet 读写对照；2.2.2 不能强制同装 |
-| 当前 NeMo shuffler 必需的 cudf-streaming 只有26.8系列；配套 cuDF 要求 Pandas ≥3.0、<3.0.4a0 | GPU 组明确用 Pandas 3.0.3；CPU/GPU 的交接仍是同一 Parquet/ArtifactRef 契约 | 共同操作输出对照、真实 shuffle/去重/溯源；不盲降 RAPIDS 或改写 NeMo shuffle 框架 |
-| NeMo 通用安装把 Torch 指向 cu130 | 该独立环境用官方 CPU wheel 的 URL＋SHA，`no-sources-package=["torch"]` 仅关闭该包的继承源路由 | 保持原始版本要求；这不是 dependency override。其他功能族的源配置不变 |
-
-GPU 的 CUDA 用户态集合固定 `cuda-toolkit=13.3.1`，RAPIDS 仍使用该 checkout 的 `deduplication_cuda13`。Torch 保持 CPU 版：当前 GPU 去重由 cuDF/MPF/cuGraph 执行，避免引入另一套 Torch CUDA 库。宿主驱动不能由镜像安装；需要在真实设备上核验，不能把成功解析当作驱动/ABI 验收。
-
-## 构建与原生内核身份
-
-[image-spec.json](environment/image-spec.json) 固定 Linux amd64、Python 3.12.16、Python/Rust/uv 三个基础镜像的官方 digest、Rust 1.94.0 和 uv 0.13.0。Debian 系统包从 `20261203T000000Z` 的冻结快照安装。`cargo_build_jobs=2` 是 Rust 编译并发任务数；`source_date_epoch=946684800` 只规范化包归档时间戳，不代表数据或代码创建时间，也不改变处理语义。
-
-先用标准库准备原生源码，再生成或检查锁：
+默认安装直接复用[逐文件核验的官方 native wheel](environment/native-wheel.json)及仓库内未改写的 Marin Python 绑定，不需要每位使用者重新编译 Rust。在检出的Curator根目录执行下列命令，使用一个新的个人运行目录。使用独立的预训练环境；不要先同步根 `all` 再追加安装，它会引入其他功能族的推理约束。
 
 ```bash
-python recipes/pretrain/environment/prepare_native.py
+export CURATOR_RUNTIME_ROOT="/mnt/shared/user/<用户名>/curator-runtime"
+export UV_PROJECT_ENVIRONMENT="$CURATOR_RUNTIME_ROOT/venv"
+export UV_CACHE_DIR="$CURATOR_RUNTIME_ROOT/uv-cache"
 NO_VCS_VERSION=1 uv lock --project recipes/pretrain/environment --check
+NO_VCS_VERSION=1 uv sync --project recipes/pretrain/environment --frozen --no-default-groups --only-group build
+NO_VCS_VERSION=1 uv sync --project recipes/pretrain/environment --frozen --no-default-groups --group build --group cuda13 --no-build-isolation
 ```
 
-准备器仅在 checkout 外的 `../curator-pretrain-native/marin` 新目录工作；目录存在时拒绝覆盖。固定源码归档 SHA 在 [native-source.json](environment/native-source.json)。为满足该提交声明的 native nightly floor，调用 Marin 自带 release helper，把 Python/Rust 的构建版本统一标为 `0.1.14.dev44059082845`，同步 Cargo.lock 的根包版本，并将 native pyproject 的动态版本冻结为相同静态值，保证 `uv lock --check` 可复核。仅四个打包文件的版本声明改变，算法源码及 Cargo 依赖版本不变。`source-identity.json` 保存全部来源与变更前后 SHA，不用同名公共包替代 pinned kernel。
+Python wrapper 来自固定 Marin `lib/dupekit`，保留原始0.1.2及全部字节，校验列在[Marin基线](environment/marin-baseline.json)。Native固定0.1.14.dev44059082845的官方wheel及SHA。官方sdist的7个Rust文件、版本标记后的Cargo.toml和Cargo.lock与固定源码逐字节一致；[native-wheel.json](environment/native-wheel.json)记录对照与PyPI官方发布记录。安装后还必须运行既有native golden vectors和实际算子验证，不把源码对照当运行通过。
 
-[Dockerfile](environment/Dockerfile) 先按锁装构建工具，再按同一锁安装 NeMo editable checkout、recipe 和原生依赖。随后生成原生 wheel 并记录 SHA；仅将这对已解析、同版本的本地产物重新安装为实际运行二进制，`--no-deps` 不用于解决版本冲突。最终必须通过 `uv pip check` 和既有 native hash/CleanText/MinHash/band 对照。镜像不包含模型权重、语料或处理输出。
+网络受限时，临时下载可以使用基线中明确列出的 `mirror_urls`；版本、文件名和原始SHA-256必须保持一致，记录实际URL及校验结果。正式锁继续保留官方来源；任意下载地址、其他构建或缺少基线整包SHA均不通过。安装器是否记录PEP610归档哈希按下一段单独验证。
 
-运行组选择：默认 `uv sync --project recipes/pretrain/environment` 为 CPU；GPU 使用 `--no-default-groups --group cuda13`。镜像另选固定 `build/notebook` 组，用于原生构建与 Crater Jupyter 入口，不选择 `all` 或全部开发/测试组。`NO_VCS_VERSION=1` 让发行包版本稳定；真实 Git commit、工作区差异和源码 SHA 仍单独记录，不隐藏实现身份。
+部分uv安装会把PEP610的`archive_info`留空。此时必须逐项核对基线`installed_files`列出的真实安装文件SHA，而不是放行空字段；这些文件指纹从整包SHA已验证的官方wheel生成，包括二进制、包代码和发布元数据，排除安装器生成的RECORD。
 
-无本地 Docker 时可由 Crater 构建。先把改动推送到目标仓库，使用完整40位 commit 渲染：
+仅重建原生内核时，才运行 `python recipes/pretrain/environment/prepare_native.py`，它只写checkout外新建的`../curator-pretrain-native/marin`，不覆盖旧目录，并核对归档SHA。Rust1.94.0与`native_rebuild`工具组仅用于这一显式维护路线。
+
+`NO_VCS_VERSION=1` 仅固定发行包 metadata，Git commit 和源码 SHA 仍单独追踪。上例安装统一 L0–L2 GPU 运行组；CPU 组件也使用同一份数据依赖。仅做 CPU 检查时把第二条安装命令的 `--group cuda13` 换成 `--group cpu`。`build` 是构建工具组，`notebook` 是可选 Jupyter 入口。组名不是硬件验收标记。不要改变来源 profile 或去重参数来绕开 GPU 缺失。
+
+## 镜像构建与平台发布
+
+[Dockerfile](environment/Dockerfile) 使用一个固定 Python 基础镜像，按 SHA 获取 uv wheel，默认复用已经核验的 Marin native wheel，避免构建必须另外拉取 GHCR uv/Rust 基础镜像。工具版本、归档 SHA 和冻结 Debian 快照见 [image-spec.json](environment/image-spec.json)。`cargo_build_jobs=2` 是 Rust 编译并发数；`source_date_epoch=946684800` 用于规范化归档时间，不代表数据或代码创建时间。
 
 ```bash
-python recipes/pretrain/environment/render_dockerfile.py --revision <commit> --profile cpu --output /absolute/output/cpu.Dockerfile
-crater image build dockerfile --file /absolute/output/cpu.Dockerfile --name <new-image-name> --tag <candidate-tag> --archs linux/amd64
+python recipes/pretrain/environment/render_dockerfile.py --revision <40位commit> --profile cuda13 --output /absolute/output/l012.Dockerfile
+crater image build dockerfile --file /absolute/output/l012.Dockerfile --name <image-name> --tag <new-tag> --archs linux/amd64
 ```
 
-`--profile` 是 cpu/cuda13 的运行组；`--revision` 固定实际源码；`--output` 必须是仓库外的新文件；name/tag 是本次新候选身份，不能覆盖正在使用的标签。渲染后的 Dockerfile 无需本地构建上下文，按固定 commit 获取代码。常规 Docker 可用 `docker build --platform linux/amd64 - < /absolute/output/cpu.Dockerfile`。
+`revision` 固定源码；`profile` 选择运行组；输出文件和临时报告放仓库外。Crater 的 Dockerfile 构建应在非 Default 项目提交，平台负责向管理员管理的 Harbor 入库，**用户无需创建 Harbor 或申请管理员凭据**。CLI 申请 GPU 与发布镜像是独立操作。
 
-[Pretrain runtime image](../../.github/workflows/pretrain-runtime.yml) 在相关 PR 上分别构建 CPU/GPU 镜像，也可手动选择运行组。紧凑的 `pretrain-runtime-<profile>-<run>` 报告保留14天，含日志、安装包、原生 wheel、系统清单及 image ID；通过构建后的候选 Docker archive 与 SHA 单独保存为 `pretrain-image-<profile>-<run>`，保留7天，需在过期前移入已授权的持久化镜像仓库。archive SHA、CI image ID 与 registry 发布 digest 是不同身份。两种运行组都运行公共 JSONL/Parquet Reader、Modify/Score/Filter/Writer、Xenna worker 与异常回传及合成主线；cuda13 组内的 CPU 用例和无设备依赖检查不替代真实 GPU 去重。Crater 原生构建失败且无法读取日志时，保留失败记录，再用独立构建入口取得可检查的错误；不要重复申请相同失败任务。
+Crater 可加 `--crater-mirror --domestic-mirrors` 生成平台构建文件。`crater_mirror` 使用平台支持的 `python:3.12-slim` 基础镜像入口，实际 Python 与 Debian 系列仍需检查；`domestic_mirrors` 默认关闭，开启后使用阿里云 Debian／PyPI 下载入口。GitHub 仍使用原始 HTTPS 地址，由平台提供访问通道。
 
-## 贡献者在 Crater 怎样使用
+阿里云不可用时改选 `--crater-mirror --tuna-mirrors --crater-egress-proxy`。`tuna_mirrors` 与 `domestic_mirrors` 互斥：前者使用清华 Debian／PyPI 地址，并从 Marin 官方 GitHub 的 `gh-pages/wheels` 读取同一个 Resiliparse wheel；canonical 锁中的版本和 SHA-256 保持不变。该分支会移动，实际下载必须通过已冻结的文件 SHA，不能仅凭版本号替换为 PyPI 的同名包。NVIDIA、PyTorch 等专用来源继续使用其锁定地址。
 
-Harbor 用于存放和分发镜像，**不是 CLI 申请 GPU 或执行测试的前提**。尚未私有发布时，可在已授权的现有基础镜像中，从固定源码准备原生构建工具与联合锁环境，再以实际安装报告、源码 SHA 和设备结果验收；这是派生验证环境，不能标成已发布的团队镜像。CLI 卡资源与 image registry 发布分别检查，当前平台会把1卡请求扩大到12 CPU/224Gi，不能只看提交参数。
+Marin wheel 的允许下载地址登记在 [marin-baseline.json](environment/marin-baseline.json) 的 `sources.*.mirror_urls`，必须与 transport 配置同步。这里的 URL 仅表示批准的下载位置；校验器还检查归档 SHA（安装器保留时）以及固定的安装文件 SHA。新增地址不改变 canonical URL、包版本或原有文件哈希。2026-12-05 的实际构建已完成270包安装并通过 `uv pip check`；完整镜像仍需通过这些产物身份检查、打包及运行验收。
 
-1. 从已验收发布记录选择正确的 CPU/GPU 镜像并固定 digest。不能用 `latest` 代替发布身份；未有 GPU 验收的候选不作为默认主线环境。
-2. 数据、缓存、日志和 tracking root 挂到已确认的个人持久化路径。`team/Data` 及别名仍遵守只读/明确授权规则，不因选择镜像自动获得写权限。
-3. 使用镜像内 `/opt/Curator`，先执行 `python -m curator_pretrain environment-report --check-dependencies`，再对真实配置执行 `preflight --config ... --until <stop>`，随后运行主线。
-4. CPU 镜像在默认 normalize 源内 exact、跨源 dedup 等需要 GPU 的位置应明确停止。不能为了消除报错而改来源 profile、阈值或例外。
-5. 开发时挂载 NeMo 和 recipe 的同一 checkout，记录为派生环境。改变锁、依赖或实现后重新验证，不沿用原发布镜像的验收声明；旧运行继续使用原 digest。
+若 APT 日志显示连接 IPv6 地址时 `Network is unreachable`，可加 `--apt-force-ipv4`。该布尔选项默认关闭；开启后只对两个构建阶段的 APT 下载设置 `Acquire::ForceIPv4=true`，不修改宿主机 DNS、代理例外或 IPv6 配置，也不取消 TLS 与仓库签名校验。DNS 仍需提供可达的 IPv4 地址。
 
-`environment-report` 给出实际 Python/安装包、联合锁 SHA、构建 manifest 和匹配状态；`--check-dependencies` 执行当前解释器的 `uv pip check`，失败返回非零。`capture_code` 自动把这份环境身份写入运行/产物审计，复用身份也包含它。`CURATOR_IMAGE_REFERENCE` 可声明本次选择的镜像，但标为 `caller_declaration`；镜像内部无法凭自己取得最终 registry digest，未知保持 null/unknown。真正的发布 digest 与运行 pod 的 imageID 必须另由平台记录核对，不能把环境变量伪装成已验证值。
+源码获取只 fetch 指定的完整提交，`depth=1` 表示不下载其祖先历史；使用 HTTP/1.1 并最多尝试两次，以减少代理连接的中断影响。成功后验证实际 Git HEAD 等于请求 SHA；TLS 和提交校验继续执行。两次仍失败时停止本次构建，不在失败目录发布镜像。
 
-## 环境改动如何验收与发布
+若构建端的 GitHub 通路不稳定，可使用[本地源码快照工具](environment/source_snapshot.py)，从已存在的 Git checkout 导出提交，并给 renderer 加 `--local-source`。该布尔选项默认关闭；开启后从真实 Docker 构建上下文读取源码与可选 wheel 缓存，取消构建中的 GitHub fetch。它**要求 Docker CLI 或支持完整上下文的构建器**；Crater 网页和当前 CLI 的 Dockerfile 编辑接口只接收 Dockerfile，不能单独粘贴含 `COPY` 的文件并假设本地文件已上传。
 
-新依赖通过 PR 修改环境声明和锁；来源/算法规则继续遵循 [Marin 对照](MARIN_ALIGNMENT.md)。依次交付干净构建、原始 metadata 依赖检查、真实 Reader/来源构造与 NeMo Pipeline、Ray worker/异常回传、Marin 内核对照和逐文件标签/lineage 证据。GPU 另做 actual exact、LSH、connected components、containment 与输出选择；CPU import 不替代 GPU 执行。
+```bash
+python recipes/pretrain/environment/source_snapshot.py record --repository . --revision <40位commit> --output /absolute/new-context
+python recipes/pretrain/environment/render_dockerfile.py --revision <同一commit> --profile cuda13 --local-source --tuna-mirrors --apt-force-ipv4 --prefetch-binary-wheels --output /absolute/new-context/Dockerfile
+docker build --platform linux/amd64 --tag <private-image:new-tag> /absolute/new-context
+```
 
-所有报告固定源码、基础镜像/成品 digest、锁 SHA、Python/原生包、架构、输入身份和真实结果；GPU 加驱动和设备。共同操作用同一冻结样例比较 CPU/GPU 输出。临时脚本、样例和缓存放仓库外，保留紧凑报告后清理。隔离合成去污不授予生产 L2；完整 Pool/Eval 门槛和 L0–L4 定义不变。
+`repository` 是现有 Git 仓库；`revision` 是已提交代码的完整40位 Git SHA，未提交改动不进入镜像；`output` 必须是 checkout 外尚不存在的新目录。工具不访问 GitHub、不下载训练数据，生成 `source.tar.gz`、`source-provenance.json`、还原工具及空 `wheelhouse/`；已有冻结 wheel 可复制到该目录，安装仍逐文件核对锁中的 SHA。
 
-候选只在实际验收后登记为团队默认环境，保留旧 digest 复现与回退。构建失败、GPU/资源等待或 registry 尚未可写时保留明确状态，不发布一个看似可用的地址，也不重启现有其他作业。
+快照中的 `source_commit` 固定真实 commit 对象，`source_tree` 固定 Git 跟踪文件的正文、路径及模式，`git_commit_object_base64` 保存真实 commit 对象的原始字节；还原时验证三者属于同一提交。`archive_sha256` 是完整压缩归档的 SHA-256，`archive_bytes` 是其字节数。压缩归档上限2GiB、解包内容上限4GiB，每个 Git 操作最多180秒；超限或不匹配都停止。还原必须保留符号链接，尤其是 `configs/` 中的来源配置链接；把链接展开成普通文件会改变 Git tree。还原目录必须为空，且最终 checkout 必须干净；只修改 HEAD 字符串不构成源码身份验证。归档只表示浅 checkout，未携带祖先历史。
+
+本地快照解决源码获取，不等于依赖完全离线，也不代替运行验收。运行镜像仍必须包含自己的 `/opt/Curator`、`/opt/venv` 和 build manifest。2026-12-05 已实际发布的是无 Aliyun 的工具链与固定 NVIDIA wheel 缓存；完整新运行镜像尚未发布。GitHub 归档的构建端传输和可调度 GPU 资源仍是本轮阻塞，不能把这些缓存镜像称为最终验收结果。
+
+若 NVIDIA 大 wheel 的整包流因 TLS 中断反复重下，可加 `--prefetch-binary-wheels`；该布尔选项默认关闭，只在 `cuda13` 安装中执行。它复用已验收安装器的 Range 方法，从 `marin-baseline.json` 的 `nemo_binary_wheels` 取批准的 URL 和完整 SHA，先下载并验证，再临时将锁中的这两个下载地址映射到本地文件，继续执行 `uv sync --frozen`。包版本、索引身份和原始哈希不变，安装结束恢复 canonical 文件。预取缓存位于构建缓存目录，不复制进运行镜像；下载证据写入 `transport.json`。
+
+分片参数统一位于 [image-spec.json](environment/image-spec.json) 的 `artifact_range_download`：`chunk_bytes=2097152` 是每片的最大字节数；`max_workers=16` 是单个文件的并发请求上限；`attempts_per_chunk=3` 是每片包含首次请求的总尝试次数；`timeout_seconds=40` 是单次请求的套接字超时秒数；`retry_delay_seconds=1` 是递增重试等待的基础秒数；`max_artifact_bytes=2147483648` 是服务端声明总大小的字节上限。各值必须为正整数。调整它们影响下载吞吐和资源，不改变整包哈希验收。服务端必须精确返回206及对应 `Content-Range`；缺片、长度变化或整包 SHA 不符都停止安装。
+
+已有冻结安装包时，可设置构建进程的 `CURATOR_BUILD_WHEELHOUSE` 为该只读缓存目录，默认不设置。安装器只复用文件名及完整 SHA 同时匹配 canonical 锁的文件；缺失文件继续走所选下载通路，已存在但哈希不符则停止。Marin 两个受保护的直接 wheel 只有复制到 `mirror_urls` 批准的容器内 `source-wheels` 路径后才允许离线安装；运行检查同时核对该归档的完整 SHA 和18个受保护文件 SHA，不能依赖容器外的源文件或符号链接。具体缓存 URL 只在安装期间写入临时锁，结束恢复 canonical 文件，来源和哈希写入 `transport.json`。虚拟环境应使用 copy 模式放在容器自己的 `/opt/venv`，源码保持 `/opt/Curator`，共享盘只提供构建输入及验证日志。
+
+如果 Dockerfile 构建被平台中止，也可使用 CLI 支持的自定义作业快照：先准备含系统工具、冻结 uv 和指定源码的 bootstrap 镜像，在专属作业中安装完整环境，写 build manifest，并执行 CPU／GPU 验收；通过后运行 `crater job snapshot <作业名>`。待快照制作成功再停止原作业，并从新镜像验证自包含路径。bootstrap 镜像不表示完整环境已完成，挂载盘中的 virtualenv 或 editable 源码不会自动随快照保存。
+
+仅设置 `PIP_INDEX_URL` 不会替换 `uv.lock` 中已冻结的文件地址。固定的 uv0.13.0 尚不支持新版 proxy-index；[install_runtime.py](environment/install_runtime.py) 因此只在安装期间映射 PyPI 下载 URL，保持版本与 SHA-256 不变，结束或失败时恢复 canonical lock 和项目配置。先安装 build 组，再安装运行组和可选 notebook 组；不绕过源码包的构建依赖。`transport.json` 记录 canonical／实际下载锁的 SHA、URL 映射、已完成命令和恢复状态。原生 wheel 另按官方 SHA 核对，下载来源写入独立记录。
+
+国内 Debian 模式使用所选同一 suite 的在线镜像，不能将其宣称为 `image-spec.json` 中的日期快照。实际系统包清单进入构建产物，最终可复现引用以发布后的镜像 digest 为准；Marin 基线和 Python 联合锁不因下载源改变。
+
+若平台已提供本地构建出网代理，可另加 `--crater-egress-proxy`：`http_proxy`／`https_proxy` 只作为构建 ARG 使用当前平台的 `http://127.0.0.1:17892`，供 APT、pip、uv 的 RUN 下载命令共用，不写入运行镜像 ENV。先从该次构建的代理日志确认端口和可用性；普通 Docker／集群作业不应开启此选项。APT 更新任一源失败即停止，避免使用旧索引继续安装并掩盖 DNS 错误。
+
+实际是否经过代理还取决于平台的 `NO_PROXY`；探针应使用与安装相同的路由和 TLS 校验。2026-12-05 的构建探针已验证清华／中科大／官方 Debian 和 PyPI 通路可达，但网络探针成功不等于完整镜像已安装、发布或完成运行验收。新的下载通路仍须完成实际安装、依赖检查及镜像运行验证。
+
+若平台不能读取默认官方基础镜像，可用 `--python-image <平台可读的镜像@sha256:...>`，并用 `--debian-suite bookworm|trixie` 指定该镜像的真实 Debian 系列。覆盖必须固定 digest；构建会检查 Python3.12.16、amd64 和操作系统系列，并记录实际声明的 base。不能把 bookworm 的系统源配置混装到 trixie。镜像成品 digest 由平台返回，镜像内的声明不是发布证据。
+
+构建顺序是：固定系统工具 → 校验冻结的绑定源码和官方native wheel → 联合锁安装 → `uv pip check` → Marin 基线和内核检查 → 写 build manifest。镜像不包含语料、模型权重或处理结果。构建失败时读取实际日志；无日志权限应保留阻塞原因，不重复提交相同失败任务。
+
+## 贡献者运行规则
+
+1. 选择已验收的 CPU/GPU 发布记录并固定 digest；候选或 `latest` 不替代发布身份。
+2. 数据、代码、缓存、日志和 tracking root 默认写个人 `/mnt/shared/user/<用户名>/`。团队目录及别名遵守只读/明确授权规则，选择镜像不会增加写权限。
+3. 使用镜像内同一 checkout 的 NeMo 和 recipe，先执行 `python -m curator_pretrain environment-report --check-dependencies`，再执行真实配置的 `preflight` 和主线。
+4. 挂载修改后的源码或更换锁即为派生环境，需重新验收；保留旧 digest 供复现和回退。
+5. Crater 运行容器可能为非 root，不能假设能 `apt-get`。新增系统依赖写入 Dockerfile，通过平台构建；不要修改其他作业的运行环境。
+
+`environment-report` 保存安装包、联合锁 SHA、Marin 基线 SHA、构建 manifest 和匹配结果；错误返回非零。`capture_code` 将环境身份加入运行和复用身份。`CURATOR_IMAGE_REFERENCE` 仅是调用者声明，真正 digest 和 pod 的 imageID 由平台另行核对。
+
+## 修改后的验收
+
+PR 应交付依赖解析、干净 Linux 安装、`uv pip check`、基线偏差拒绝、真实 NeMo Pipeline/Ray worker、固定 Marin 内核对照、逐文件标签和 lineage 回归。GPU 另验证实际 MPF/RMM/spill、exact/LSH/connected-components 与输出；共享 CPU 路线在两个运行组比较相同的语义摘要。实际设备、驱动、源码、锁和输入身份全部记录。
+
+临时验证文件和缓存留在源码仓库外。公共 CPU 通过不替代 GPU，通过合成去污不授予生产 L2，L0–L4 和 Pool/Eval 边界不变。当前范围以外的功能族另设环境与验收，不能据本运行组的通过状态宣称整个 NeMo/Marin 的所有可选功能均兼容。
+
+## 不等待新镜像，直接在 Crater 验证
+
+本次已验收的个人环境使用基础镜像 `harbor.harbor-system.svc.cluster.local/base/pytorchmegatron:ngc25.09-mcore0.19.0-fa2-fla0.5.1-ssh-dev`。在Crater选择该镜像：只查CPU组件可申请CPU开发机，默认源内exact及GPU工作流申请1卡任务。它与下面的个人virtualenv共同组成当前可用环境，不能把该基础镜像单独称为统一镜像。
+
+当前账号在上述同一基础镜像中可按以下短步骤使用已验收环境；其他贡献者按前文冻结锁安装到自己的目录：
+
+```bash
+export CURATOR_RUNTIME_ROOT="/mnt/shared/user/yibo.xu/curator-marin-runtime-20261204"
+export PATH="$CURATOR_RUNTIME_ROOT/tools/bin:$CURATOR_RUNTIME_ROOT/venv-l012/bin:$PATH"
+export PYTHONNOUSERSITE=1
+python -m curator_pretrain environment-report --check-dependencies
+```
+
+运行前清除来自其他环境的`PYTHONPATH/PYTHONHOME`，不要继承其他任务的`RAY_ADDRESS`。确认报告无错误后，继续[首次使用指南](START_HERE.md)的配置、preflight与run步骤。个人源码位于该运行目录的`Curator-source`，当前报告固定上述验收提交；更换代码或基础镜像后需重新核验。
+
+先使用已能启动的 Python3.12/PyTorch 开发镜像，具备 gcc/g++、Git；不要选择只有 Python 的 slim 镜像来编译 native 内核。UV0.13.0为运行环境管理工具；默认安装无需Rust。只在个人 shared 新建源码、缓存、环境和报告目录，设置 `UV_PROJECT_ENVIRONMENT` 与 `UV_CACHE_DIR` 指向这些目录，不改现有下载或训练环境。然后按上面的顺序先装 build 组、再安装完整运行组。
+
+实际验收依次为：`environment-report --check-dependencies` 检查已安装版本及来源 → NeMo CPU Reader/Modify/Score/Filter/Parquet Writer 和 Ray/Xenna worker → 一卡原生 Exact、MPF/RMM 分区及 fuzzy 所用 GPU 组件。公共 CPU 用例复用 [现有 workflow](../../.github/workflows/pretrain-runtime.yml)；中间验证脚本和样例只写仓库外。单纯 `import` 或安装成功不能代替实际算子执行。
+
+每次安装记录源码、锁 SHA、Python、设备和驱动；错误报告保留到个人持久化目录。通过后再固化镜像，不以镜像构建编号作为前置条件。**开发机快照不会自动包含共享盘中的 virtualenv 或 editable checkout。** 若采用“保存开发机镜像”，应先将已验证依赖和非 editable 的 NeMo/recipe wheel 安装到平台会保存的容器环境或明确支持的 user-site，重新验证后再保存。共享盘继续只放代码、数据和运行产物；不能把自己个人路径上的 editable 链接分享给团队当作完整环境。

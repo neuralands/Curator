@@ -15,6 +15,9 @@
 default_language_version:
   python: python3
 
+# Frozen upstream bindings retain their original bytes; runtime checks verify SHA.
+exclude: ^recipes/pretrain/environment/vendor/
+
 ci:
   autofix_prs: false
   autoupdate_commit_msg: '[pre-commit.ci] pre-commit suggestions'
@@ -48,7 +51,7 @@ repos:
     # Use the latest version
     # Note: These hooks will block commits if uv fails
     # To bypass if strictly needed (change not related to dependencies), use: git commit --no-verify
-    rev: 0.12.1
+    rev: 0.13.0
     hooks:
       - id: uv-lock
 

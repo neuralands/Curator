@@ -18,6 +18,10 @@
 
 ### 统一环境验收
 
+2026-12-05，Marin优先的统一源码环境在Crater通过实际验收：Pandas2.2.2、Ray2.55.1、RAPIDS26.6和Marin自定义Resiliparse0.17.2；实际212包的依赖与基线检查无错误。代码`c46818af6a0970eafaef4686acf88de05ff341b1`的CPU主流程和最终GPU MinHash/LSH/RAFT/连通分量流程均正常退出0，另有原生Exact两种内存模式及Marin内核向量证据。NeMo执行能力、Marin特征语义和生产数据准入分别验证，详见[环境说明](ENVIRONMENT.md#当前验收状态)。
+
+本轮没有发布完整镜像digest，也没有完成真实Pool/Eval下的生产L2或TB规模验收。下述214/284包与Pandas差异属于历史候选，不能作为新锁证据。前文“五项”中完整GPU/规模/镜像的总体缺口仍按各自范围保留；本次新增的是明确范围内的环境互通证据。
+
 6ce0b43 的 CPU214/GPU284 实际安装包均通过干净构建及依赖检查；两组的固定 Marin Python/native wheel SHA 相同。CPU 实际执行原生 Reader/Stage/Writer、Xenna worker/异常回传和主线。CI 为两组配置相同的公共 CPU 用例并记录语义摘要，用于比较 Pandas 差异下的输出。真实 GPU、宿主驱动及 registry 发布尚未通过；CI archive/image ID 不是发布 digest。[环境身份](ENVIRONMENT.md)。
 
 ### 仓库设计与目录迁移验收

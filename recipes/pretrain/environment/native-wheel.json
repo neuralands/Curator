@@ -1,0 +1,28 @@
+{
+  "archive_sha256": "677e5898ecaa25bd8dcb0abf88b82eb74f8f4073f4e8bd79d0636ef781713949",
+  "marin_commit": "e19b29901a8da95c5898d38973448ecf61509fa2",
+  "matching_source_files": {
+    "Cargo.lock": "e7e1dcaebaa8279bcff824d47054b22ae256b8321413a105f31e7438702c90fe",
+    "Cargo.toml": "61dc030a6da4612371396d174600f76f588c9fa33631fa55eeddf9d98b285ada",
+    "src/bloom.rs": "ea21bd36815e084bc0d4c5223cf97318ae5cbaaba24e485efa29e80b007803e1",
+    "src/hashing.rs": "19308ec530a9d5be851c5cfe56ea58c541740d6f5fc9e23a24c1f563e4cf1dad",
+    "src/lib.rs": "5038cde2dde2470197ac6bedb272cb5aed4f328ca11d90e1fa41c62689da5d15",
+    "src/marshaling.rs": "881fdc0bef7a125ddf4d838e13197d1a568b4b262f099c897015acd49e08b7bd",
+    "src/minhash_ops.rs": "1ad19910deb68f0d2cece88191ed6254ec90101074ae39db22fc2d7949aff182",
+    "src/ops.rs": "98277354e66101eeddff6167ac9782a00fd039fea1695cce895c0d113821d0cd",
+    "src/pipeline.rs": "a0e12b091e020987338d88a20debdbae1cdfdecb1587f0001af47644bfc4be08"
+  },
+  "official_native_wheel": {
+    "sha256": "6324205e4408c499550bdefdc49e4a6911d1e6eefe8042d764d90753c87b0edd",
+    "url": "https://files.pythonhosted.org/packages/3d/cc/b6e03e90b5d6fe5b37749d906e2f86e92cb45c47b04c3a0e8f2c77c41433/marin_dupekit_native-0.1.14.dev44059082845-cp312-abi3-manylinux_2_28_x86_64.whl",
+    "version": "0.1.14.dev44059082845"
+  },
+  "official_sdist": {
+    "sha256": "73aa57b82a4fa47f22ccdf426625bcb7defa6da58fe4f2a7336fabc07defecd5",
+    "url": "https://files.pythonhosted.org/packages/ef/e5/259373970fc4c9aeedb1e65fb81e54eeeb494b15edaf0bdff6613132e8fb/marin_dupekit_native-0.1.14.dev44059082845.tar.gz"
+  },
+  "publisher_record_url": "https://pypi.org/integrity/marin-dupekit-native/0.1.14.dev44059082845/marin_dupekit_native-0.1.14.dev44059082845-cp312-abi3-manylinux_2_28_x86_64.whl/provenance",
+  "publisher_repository": "marin-community/marin",
+  "publisher_workflow": "marin-release-libs-wheels.yaml",
+  "verification_scope": "Official source distribution compared byte-for-byte with frozen source; Cargo root version stamped by the fixed release helper. Publisher metadata and wheel digest retrieved from PyPI. Runtime kernel golden vectors and integration remain required."
+}

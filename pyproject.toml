@@ -68,7 +68,7 @@ dependencies = [
     "openai>=1.0.0",
     "pandas>=2.1.0",
     "pyarrow",
-    "ray[default,data]>=2.57.0",
+    "ray[default,data]>=2.55.1",
     "regex>=2024.11.6",
     "tqdm>=4.66,<5",
     "torch",
@@ -442,6 +442,7 @@ nixl-cu13 = { index = "pypi" }
 source = ["nemo_curator", "/opt/Curator/nemo_curator", "/home/runner/work/Curator/Curator/nemo_curator"]
 
 [tool.ruff]
+extend-exclude = ["recipes/pretrain/environment/vendor/"]
 line-length = 119
 [tool.ruff.lint]
 select = ["ALL"]

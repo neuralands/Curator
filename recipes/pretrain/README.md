@@ -79,17 +79,17 @@ Megatron-LM 训练读取边界可能需要 `.bin/.idx`；正式数据版本仍�
 | 模型评分、域构建、L3 两种表示、训练搜索与入池发布 | 模型/训练适配尚待接入 | 接口、部分内核和提交契约已有；不因配置存在而宣称已执行或验收 |
 | 查看验证要求 | `validation-plan --kind ...` | 只生成检查计划，不执行验证、不判定通过 |
 
-本项目包要求 Python 3.12 或 3.13；正式 `run` 需要 Linux，并检查 NeMo 与本 recipe 来自同一 fork checkout。缺少 NeMo 时直接报错，不回退到 `run-reference`。CPU 参考回归和源码接口检查不代表 Ray、Xenna 或 GPU 已经运行通过。
+本项目包metadata允许Python3.12或3.13；**当前已验收的联合运行环境限定Python3.12**。正式`run`需要Linux，并检查NeMo与本recipe来自同一fork checkout。缺少NeMo时直接报错，不回退到`run-reference`。CPU参考回归和源码接口检查不代表Ray、Xenna或GPU已经运行通过。
 
 0.9.0 的运行证据为24项来源行为对照、8项真实 NeMo/格式集成、5项参数与 Ray 调度检查，均为合成 CPU 样例；另有5项静态配置/文档检查。实际测试代码与本地54个源码/配置文件的 SHA-256 一致。范围和剩余门槛见 [MARIN_ALIGNMENT.md](MARIN_ALIGNMENT.md#090-的实际验证范围)，不能据此给280个来源批量授予验收状态。
 
-默认 normalize 包含源内 exact，使用原生 GPU 去重，因此需准备当前 checkout 声明的 GPU 去重 extra（本版为 `deduplication_cuda13`）与匹配 CUDA/RAPIDS；不是只装 `text_cpu` 即可。Preflight 从根 `pyproject.toml` 读取实际 CUDA 版本和依赖约束，不将旧 CUDA 12 的测试结果视为本版 GPU 验收。Fuzzy 还需按固定 Marin checkout 构建 dupekit。依赖继续属于可选功能族，不加入 recipe 的无条件依赖；不会为了在本机执行而替换成另一套 CPU 正式算法。
+默认normalize包含源内exact，使用原生GPU去重，因此按[独立预训练联合锁](environment/pyproject.toml)安装`cuda13`组及同一checkout的NeMo/recipe。Preflight识别本运行组的RAPIDS26.6与Marin基线；不要追加根`deduplication_cuda13`，其通用RAPIDS26.8要求Pandas3，不属于这条路线。Marin dupekit采用已核验的官方native wheel与固定Python绑定，默认无需重编译Rust。依赖继续属于可选功能族，不加入recipe的无条件依赖；CPU组件诊断也不替换正式GPU去重。
 
 新运行按[统一环境指南](ENVIRONMENT.md)选择已验收镜像，或显式准备新隔离环境。不要先同步根 `all` 环境再无约束安装 recipe；它会带入与 Marin 数据栈不相容的推理依赖。NeMo 与 recipe 仍从同一 editable checkout 执行，以便追踪实际实现。环境创建与同步遵守仓库 `AGENTS.md`；临时脚本、数据、缓存和输出均在仓库外。
 
 联合环境显式声明 WARC/HTML 所需原生提取依赖及所选提取器，recipe 的 `raw_readers` 提供 zstandard。ZIP/TAR、gzip/bz2/xz 使用标准库/fsspec。缺少所选格式依赖时仍停止，不回退为其他正文算法。通用 NeMo `text_cpu/text_cuda13` 安装入口保留，但不是本项目受控镜像的依赖基线。
 
-Crater 外网下载失败时，先在当前命令使用清华、华为或腾讯的 PyPI 镜像；保持相同包版本、wheel 哈希和 TLS 校验，不为解决下载而降低 RAPIDS 版本或替换算法。镜像尚未同步某版本时换镜像；数据/模型仍固定官方 revision 和内容校验，镜像地址只是传输路径。缓存、环境安装与下载日志均在仓库外，避免更改共享实例的全局镜像配置。
+Crater外网下载失败时，在当前命令使用可信国内镜像；自定义wheel只使用[基线](environment/marin-baseline.json)登记的镜像。保持相同包版本、原始SHA和TLS校验，不为解决下载改变锁或替换算法。镜像尚未同步某版本时换镜像；数据/模型仍固定官方revision和内容校验。缓存、环境安装与日志均在仓库外，不改共享实例全局镜像配置。
 
 项目 PyArrow 约束仍为 `>=23,<24`；联合锁与 Marin 一致固定23.0.1。兼容性由同一锁和实际依赖检查确认，不能靠 `--no-deps` 混装解决。`environment-report --check-dependencies` 输出实际版本和构建身份；它不代替 NeMo/GPU 与数据层级验收。
 

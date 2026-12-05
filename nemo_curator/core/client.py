@@ -25,6 +25,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 
+import ray
 import yaml
 from loguru import logger
 
@@ -180,6 +181,8 @@ class RayClient:
                 logger.debug("Could not remove Ray metrics service discovery during shutdown.")
 
         if self.ray_process:
+            # Disconnect the driver's CoreWorker before terminating its owned GCS.
+            ray.shutdown()
             # Kill the entire process group to ensure child processes are terminated
             try:
                 os.killpg(os.getpgid(self.ray_process.pid), signal.SIGTERM)

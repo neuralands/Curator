@@ -25,7 +25,7 @@ from nemo_curator.tasks import FileGroupTask
 if TYPE_CHECKING:
     from nemo_curator.backends.base import WorkerMetadata
     from nemo_curator.stages.deduplication.fuzzy.lsh.stage import LSHStage
-    from nemo_curator.stages.shuffler.stage import ShuffleStage
+    from nemo_curator.stages.deduplication.shuffle_utils.stage import ShuffleStage
 
 
 # TODO: Remove once UCX memory usage with GPU staging buffers is fixed.

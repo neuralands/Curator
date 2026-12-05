@@ -39,15 +39,12 @@ STOPS = ("ingest", "normalize", "clean", "dedup", "decontam")
 def _versions(required_gpu: bool, fuzzy: bool) -> list[str]:
     from packaging.requirements import Requirement
 
+    from curator_pretrain.infra.environment import marin_baseline_report
+
     project = tomllib.loads((REPOSITORY / "pyproject.toml").read_text())["project"]
     recipe = tomllib.loads((RECIPE_DIR / "pyproject.toml").read_text())["project"]
-    extras = project["optional-dependencies"]
-    gpu_extras = [name for name in extras if name.startswith("deduplication_cuda")]
-    if len(gpu_extras) != 1 or not gpu_extras[0].removeprefix("deduplication_cuda").isdigit():
-        msg = "Preflight requires one unambiguous deduplication_cuda<major> extra in this checkout"
-        raise ContractError(msg)
-    gpu_extra = gpu_extras[0]
-    cuda_major = gpu_extra.removeprefix("deduplication_cuda")
+    runtime = tomllib.loads((RECIPE_DIR / "environment/pyproject.toml").read_text())
+    cuda_major = "13"
     names = {"ray", "cosmos-xenna", "pyarrow", "numpy", "pandas", "pydantic", "xxhash", "regex"}
     if required_gpu:
         names.update({f"cudf-cu{cuda_major}", f"rapidsmpf-cu{cuda_major}"})
@@ -58,7 +55,8 @@ def _versions(required_gpu: bool, fuzzy: bool) -> list[str]:
         for text in [
             *project["dependencies"],
             *recipe["dependencies"],
-            *extras[gpu_extra],
+            *runtime["project"]["dependencies"],
+            *runtime["dependency-groups"]["cuda13"],
         ]
     ]
     expected = {requirement.name: requirement.specifier for requirement in requirements if requirement.name in names}
@@ -71,7 +69,8 @@ def _versions(required_gpu: bool, fuzzy: bool) -> list[str]:
         else:
             if version not in requirement:
                 problems.append(f"Incompatible {name}={version}; this fork requires {requirement}")
-    return problems
+    packages = {dist.metadata["Name"]: dist.version for dist in importlib.metadata.distributions()}
+    return [*problems, *marin_baseline_report(RECIPE_DIR, packages)["errors"]]
 
 
 def _runtime(required_gpu: bool, fuzzy: bool, selected_rules: list[dict[str, Any]], backend: str) -> list[str]:
@@ -85,8 +84,6 @@ def _runtime(required_gpu: bool, fuzzy: bool, selected_rules: list[dict[str, Any
         packages.extend(["cudf", "cupy"])
     if fuzzy:
         packages.extend(["pylibcugraph", "dupekit"])
-    if sys.version_info[:2] not in {(3, 12), (3, 13)}:
-        problems.append("The project recipe requires Python 3.12 or 3.13")
     native = importlib.util.find_spec("nemo_curator")
     if native is None or not native.origin or Path(native.origin).resolve().parent != REPOSITORY / "nemo_curator":
         problems.append("NeMo and the recipe must resolve to the same fork checkout")

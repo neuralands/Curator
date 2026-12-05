@@ -18,16 +18,23 @@ from typing import TYPE_CHECKING, Any, Literal
 
 import cudf
 import rmm.mr
-from cudf_streaming.partition_utils import partition_and_pack, unpack_and_concat
 from rapidsmpf.config import Options
 from rapidsmpf.integrations.ray import RapidsMPFActor
 from rapidsmpf.memory.buffer import MemoryType
 from rapidsmpf.memory.buffer_resource import BufferResource, stream_pool_from_options
-from rapidsmpf.memory.spill import unspill_partitions
 from rapidsmpf.shuffler import Shuffler
 from rapidsmpf.statistics import Statistics
 
 from nemo_curator.stages.deduplication.gpu_utils import align_down_to_256, get_device_free_memory
+
+if hasattr(BufferResource, "device_mr_adaptor"):
+    from cudf_streaming.partition_utils import partition_and_pack, unpack_and_concat
+    from rapidsmpf.memory.spill import unspill_partitions
+else:
+    # RAPIDS 26.6 keeps Pandas 2 support and owns these native kernels in MPF.
+    from rapidsmpf.integrations.cudf.partition import partition_and_pack, unpack_and_concat, unspill_partitions
+    from rapidsmpf.memory.buffer_resource import LimitAvailableMemory
+    from rapidsmpf.rmm_resource_adaptor import RmmResourceAdaptor
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -144,18 +151,26 @@ class BulkRapidsMPFShuffler(RapidsMPFActor):  # pragma: no cover
         self.read_kwargs = read_kwargs if read_kwargs is not None else {}
         self.write_kwargs = write_kwargs if write_kwargs is not None else {}
 
-        # BufferResource owns the tracking adaptor used by RapidsMPF and cuDF.
+        # Both APIs must track allocations made by MPF and cuDF in the same pool.
         base_mr = _create_base_memory_resource(self.rmm_pool_size, rmm_async=self.rmm_async)
-        memory_limits = None if self.spill_memory_limit is None else {MemoryType.DEVICE: self.spill_memory_limit}
         statistics = Statistics(enable=self.enable_statistics)
         stream_pool = stream_pool_from_options(Options({"num_streams": str(self.num_streams)}))
-        self.br = BufferResource(
-            base_mr,
-            memory_limits=memory_limits,
-            stream_pool=stream_pool,
-            statistics=statistics,
-        )
-        self.mr = self.br.device_mr_adaptor()
+        if hasattr(BufferResource, "device_mr_adaptor"):
+            memory_limits = None if self.spill_memory_limit is None else {MemoryType.DEVICE: self.spill_memory_limit}
+            self.br = BufferResource(
+                base_mr, memory_limits=memory_limits, stream_pool=stream_pool, statistics=statistics
+            )
+            self.mr = self.br.device_mr_adaptor()
+        else:
+            self.mr = RmmResourceAdaptor(base_mr)
+            memory_available = (
+                None
+                if self.spill_memory_limit is None
+                else {MemoryType.DEVICE: LimitAvailableMemory(self.mr, self.spill_memory_limit)}
+            )
+            self.br = BufferResource(
+                self.mr, memory_available=memory_available, stream_pool=stream_pool, statistics=statistics
+            )
         rmm.mr.set_current_device_resource(self.mr)
         super().__init__(nranks, statistics)
 

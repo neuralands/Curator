@@ -8,6 +8,8 @@ on:
       - "recipes/pretrain/pyproject.toml"
       - "recipes/pretrain/curator_pretrain/**"
       - "pyproject.toml"
+      - "nemo_curator/backends/ray_actor_pool/shuffle_adapter.py"
+      - "nemo_curator/stages/deduplication/shuffle_utils/rapidsmpf_shuffler.py"
   workflow_dispatch:
     inputs:
       profile:
@@ -59,6 +61,9 @@ jobs:
           docker run --rm --entrypoint cat curator-runtime:candidate \
             /opt/curator-runtime/runtime-system-packages.txt > "$RUNNER_TEMP/runtime-system-packages.txt"
           docker image inspect curator-runtime:candidate > "$RUNNER_TEMP/image-inspect.json"
+          container=$(docker create curator-runtime:candidate)
+          docker cp "$container:/opt/curator-runtime/wheels" "$RUNNER_TEMP/native-wheels"
+          docker rm "$container"
       - name: Execute common CPU readers, stages and workers in this runtime
         timeout-minutes: 10
         shell: bash
@@ -345,6 +350,7 @@ jobs:
             ${{ runner.temp }}/image-inspect.json
             ${{ runner.temp }}/worker-report.log
             ${{ runner.temp }}/partitioned-report.log
+            ${{ runner.temp }}/native-wheels/
           retention-days: 14
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: success()

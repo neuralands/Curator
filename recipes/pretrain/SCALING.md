@@ -71,7 +71,7 @@ Arrow 前缀与 band 键只减少 CPU 中间对象；dupekit、主机到 GPU 传
 
 ## 依赖兼容性
 
-对齐 Marin 的方法和超参数，不等于复制其整套 Python 环境。例如 Marin 的 eval 环境固定 Pandas 2.2.2，而 NeMo 使用的 Ray Data 2.57 及以上要求 Pandas ≥ 2.2.3；强行合并会导致依赖解析冲突。L0–L2 按 [联合环境](ENVIRONMENT.md)在兼容范围优先选择 pinned Marin 版本；训练/eval harness 不强装入数据运行组。不要通过忽略依赖检查混装；CPU 测试也不能替代 cuDF、dupekit 和 GPU 生命周期验证。
+L0–L2 的共享数据栈以固定 Marin 为先：CPU/GPU 均保留 Pandas2.2.2，NeMo 适配 Ray2.55.1 和 RAPIDS26.6 的原生接口。具体版本、Marin 允许的范围与仅供 NeMo GPU 使用的绑定差异见[联合环境](ENVIRONMENT.md)及其实际基线文件；不要同步根 `all` 推理环境后无约束追加安装。依赖解析、NeMo worker、原生去重和设备/ABI 分别验收，不以 CPU 检查替代 GPU。
 
 根依赖显式声明原生文本工具所需的 `regex` 和 Pipeline 所需的 `tqdm`。预检不仅判断包可发现，还导入实际选用的执行后端；缺依赖在处理之前报错，不等 worker 运行后才发现。
 
