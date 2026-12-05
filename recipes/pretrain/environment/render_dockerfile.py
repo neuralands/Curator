@@ -8,6 +8,15 @@ import re
 from pathlib import Path
 
 
+def _with_crater_proxy(template: str, crater_mirror: bool) -> str:
+    if not crater_mirror:
+        msg = "The platform egress proxy is only available for Crater builds"
+        raise ValueError(msg)
+    for name in ("http_proxy", "https_proxy"):
+        template = template.replace(f"ARG {name}\n", f"ARG {name}=http://127.0.0.1:17892\n")
+    return template
+
+
 def render(  # noqa: PLR0913
     revision: str,
     profile: str,
@@ -16,6 +25,7 @@ def render(  # noqa: PLR0913
     debian_suite: str = "bookworm",
     crater_mirror: bool = False,
     domestic_mirrors: bool = False,
+    crater_egress_proxy: bool = False,
 ) -> str:
     if not re.fullmatch(r"[0-9a-f]{40}", revision) or profile not in {"cpu", "cuda13"}:
         msg = "A build requires a full Git SHA and the cpu or cuda13 profile"
@@ -46,6 +56,8 @@ def render(  # noqa: PLR0913
         }
         for original, replacement in replacements.items():
             template = template.replace(original, replacement, 1)
+    if crater_egress_proxy:
+        template = _with_crater_proxy(template, crater_mirror)
     template = template.replace("ARG DEBIAN_SUITE=bookworm\n", "ARG DEBIAN_SUITE=" + debian_suite + "\n", 1)
     return template.replace("ARG CURATOR_REVISION\n", f"ARG CURATOR_REVISION={revision}\n", 1).replace(
         "ARG RUNTIME_PROFILE=cuda13\n", f"ARG RUNTIME_PROFILE={profile}\n", 1
@@ -69,6 +81,11 @@ def main() -> None:
         action="store_true",
         help="Use checksum-verified PyPI mirror transport and domestic Debian repositories",
     )
+    parser.add_argument(
+        "--crater-egress-proxy",
+        action="store_true",
+        help="Use the platform-provided local HTTP proxy during build RUN commands only",
+    )
     args = parser.parse_args()
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with args.output.open("x") as stream:
@@ -80,6 +97,7 @@ def main() -> None:
                 debian_suite=args.debian_suite,
                 crater_mirror=args.crater_mirror,
                 domestic_mirrors=args.domestic_mirrors,
+                crater_egress_proxy=args.crater_egress_proxy,
             )
         )
 

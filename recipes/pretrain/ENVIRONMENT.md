@@ -92,6 +92,8 @@ Crater 可加 `--crater-mirror --domestic-mirrors` 生成平台构建文件。`c
 
 国内 Debian 模式使用所选同一 suite 的在线镜像，不能将其宣称为 `image-spec.json` 中的日期快照。实际系统包清单进入构建产物，最终可复现引用以发布后的镜像 digest 为准；Marin 基线和 Python 联合锁不因下载源改变。
 
+若平台已提供本地构建出网代理，可另加 `--crater-egress-proxy`：`http_proxy`／`https_proxy` 只作为构建 ARG 使用当前平台的 `http://127.0.0.1:17892`，供 APT、pip、uv 的 RUN 下载命令共用，不写入运行镜像 ENV。先从该次构建的代理日志确认端口和可用性；普通 Docker／集群作业不应开启此选项。APT 更新任一源失败即停止，避免使用旧索引继续安装并掩盖 DNS 错误。
+
 若平台不能读取默认官方基础镜像，可用 `--python-image <平台可读的镜像@sha256:...>`，并用 `--debian-suite bookworm|trixie` 指定该镜像的真实 Debian 系列。覆盖必须固定 digest；构建会检查 Python3.12.16、amd64 和操作系统系列，并记录实际声明的 base。不能把 bookworm 的系统源配置混装到 trixie。镜像成品 digest 由平台返回，镜像内的声明不是发布证据。
 
 构建顺序是：固定系统工具 → 校验冻结的绑定源码和官方native wheel → 联合锁安装 → `uv pip check` → Marin 基线和内核检查 → 写 build manifest。镜像不包含语料、模型权重或处理结果。构建失败时读取实际日志；无日志权限应保留阻塞原因，不重复提交相同失败任务。

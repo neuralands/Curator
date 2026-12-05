@@ -89,6 +89,7 @@ def install(profile: str, *, directory: Path | None = None, output: Path | None 
         environment["UV_DEFAULT_INDEX"] = PYPI_URLS["https://pypi.org/simple"]
     receipt = {
         "mode": mode,
+        "build_proxy_present": bool(environment.get("https_proxy") or environment.get("HTTPS_PROXY")),
         "canonical_lock_sha256": hashlib.sha256(original[paths[0]]).hexdigest(),
         "transport_lock_sha256": hashlib.sha256(transport["uv.lock"]).hexdigest(),
         "url_mapping": PYPI_URLS if mode == "domestic" else {},

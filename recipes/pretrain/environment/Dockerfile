@@ -7,6 +7,8 @@ ARG DEBIAN_SECURITY_MIRROR=https://snapshot.debian.org/archive/debian-security/2
 ARG PYPI_ARTIFACT_BASE=https://files.pythonhosted.org/packages
 ARG BUILD_TRANSPORT=upstream
 FROM ${PYTHON_IMAGE} AS builder
+ARG http_proxy
+ARG https_proxy
 ARG CURATOR_REVISION
 ARG RUNTIME_PROFILE
 ARG PYTHON_IMAGE
@@ -25,7 +27,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
 RUN . /etc/os-release && test "$VERSION_CODENAME" = "$DEBIAN_SUITE" && \
     rm -f /etc/apt/sources.list.d/debian.sources && \
     printf 'deb [check-valid-until=no] %s %s main\ndeb [check-valid-until=no] %s %s-security main\n' "$DEBIAN_MIRROR" "$DEBIAN_SUITE" "$DEBIAN_SECURITY_MIRROR" "$DEBIAN_SUITE" > /etc/apt/sources.list && \
-    apt-get update && apt-get install -y --no-install-recommends \
+    apt-get update --error-on=any && apt-get install -y --no-install-recommends \
     ca-certificates curl xz-utils git gcc g++ make pkg-config libmagic1 lynx libssl-dev libgomp1 patchelf && \
     rm -rf /var/lib/apt/lists/*
 RUN python -m pip install --no-cache-dir \
@@ -43,6 +45,8 @@ RUN python install_runtime.py --profile "$RUNTIME_PROFILE" && \
     dpkg-query -W > /opt/curator-runtime/system-packages.txt
 
 FROM ${PYTHON_IMAGE} AS runtime
+ARG http_proxy
+ARG https_proxy
 ARG CURATOR_REVISION
 ARG RUNTIME_PROFILE
 ARG PYTHON_IMAGE
@@ -58,7 +62,7 @@ ENV DEBIAN_FRONTEND=noninteractive NO_VCS_VERSION=1 PYTHONNOUSERSITE=1 \
 RUN . /etc/os-release && test "$VERSION_CODENAME" = "$DEBIAN_SUITE" && \
     rm -f /etc/apt/sources.list.d/debian.sources && \
     printf 'deb [check-valid-until=no] %s %s main\ndeb [check-valid-until=no] %s %s-security main\n' "$DEBIAN_MIRROR" "$DEBIAN_SUITE" "$DEBIAN_SECURITY_MIRROR" "$DEBIAN_SUITE" > /etc/apt/sources.list && \
-    apt-get update && apt-get install -y --no-install-recommends ca-certificates git libmagic1 lynx libgomp1 libstdc++6 && \
+    apt-get update --error-on=any && apt-get install -y --no-install-recommends ca-certificates git libmagic1 lynx libgomp1 libstdc++6 && \
     rm -rf /var/lib/apt/lists/* && \
     git config --system --add safe.directory /opt/Curator
 COPY --from=builder /usr/local/bin/uv /usr/local/bin/uv
