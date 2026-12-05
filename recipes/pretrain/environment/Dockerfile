@@ -76,7 +76,8 @@ COPY --from=builder /opt/Curator /opt/Curator
 COPY --from=builder /opt/curator-runtime /opt/curator-runtime
 LABEL org.opencontainers.image.source="https://github.com/neuralands/Curator" \
       org.opencontainers.image.revision="$CURATOR_REVISION" \
-      com.neuralands.curator.profile="$RUNTIME_PROFILE"
+      com.neuralands.curator.profile="$RUNTIME_PROFILE" \
+      com.neuralands.curator.artifact="runtime"
 WORKDIR /opt/Curator
 RUN dpkg-query -W > /opt/curator-runtime/runtime-system-packages.txt && \
     uv pip check && python -m curator_pretrain environment-report --check-dependencies
