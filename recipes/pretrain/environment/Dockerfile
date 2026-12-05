@@ -41,7 +41,7 @@ ARG CURATOR_REVISION
 ARG RUNTIME_PROFILE
 ARG PYTHON_IMAGE
 ARG DEBIAN_SUITE
-ENV DEBIAN_FRONTEND=noninteractive NO_VCS_VERSION=1 \
+ENV DEBIAN_FRONTEND=noninteractive NO_VCS_VERSION=1 PYTHONNOUSERSITE=1 \
     UV_PROJECT_ENVIRONMENT=/opt/venv VIRTUAL_ENV=/opt/venv UV_LINK_MODE=copy UV_NO_SOURCES_PACKAGE=torch \
     CURATOR_BUILD_BASE_IMAGE=$PYTHON_IMAGE CURATOR_BUILD_DEBIAN_SUITE=$DEBIAN_SUITE \
     PATH=/opt/venv/bin:$PATH \
@@ -49,8 +49,9 @@ ENV DEBIAN_FRONTEND=noninteractive NO_VCS_VERSION=1 \
 RUN . /etc/os-release && test "$VERSION_CODENAME" = "$DEBIAN_SUITE" && \
     rm -f /etc/apt/sources.list.d/debian.sources && \
     printf 'deb [check-valid-until=no] https://snapshot.debian.org/archive/debian/20261203T000000Z %s main\ndeb [check-valid-until=no] https://snapshot.debian.org/archive/debian-security/20261203T000000Z %s-security main\n' "$DEBIAN_SUITE" "$DEBIAN_SUITE" > /etc/apt/sources.list && \
-    apt-get update && apt-get install -y --no-install-recommends ca-certificates git libmagic1 lynx libgomp1 && \
-    rm -rf /var/lib/apt/lists/*
+    apt-get update && apt-get install -y --no-install-recommends ca-certificates git libmagic1 lynx libgomp1 libstdc++6 && \
+    rm -rf /var/lib/apt/lists/* && \
+    git config --system --add safe.directory /opt/Curator
 COPY --from=builder /usr/local/bin/uv /usr/local/bin/uv
 COPY --from=builder /opt/venv /opt/venv
 COPY --from=builder /opt/Curator /opt/Curator

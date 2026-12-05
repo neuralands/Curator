@@ -8,12 +8,27 @@ import re
 from pathlib import Path
 
 
-def render(revision: str, profile: str, *, python_image: str | None = None, debian_suite: str = "bookworm") -> str:
+def render(
+    revision: str,
+    profile: str,
+    *,
+    python_image: str | None = None,
+    debian_suite: str = "bookworm",
+    crater_mirror: bool = False,
+) -> str:
     if not re.fullmatch(r"[0-9a-f]{40}", revision) or profile not in {"cpu", "cuda13"}:
         msg = "A build requires a full Git SHA and the cpu or cuda13 profile"
         raise ValueError(msg)
     template = Path(__file__).with_name("Dockerfile").read_text()
-    if python_image is not None:
+    if crater_mirror:
+        if python_image is not None:
+            msg = "Select either the Crater mirror or an explicit digest-pinned base"
+            raise ValueError(msg)
+        # Crater's documented proxy resolves this literal FROM; record its tag honestly.
+        template = re.sub(r"^ARG PYTHON_IMAGE=.*$", "ARG PYTHON_IMAGE=python:3.12-slim", template, flags=re.MULTILINE)
+        template = template.replace("FROM ${PYTHON_IMAGE}", "FROM python:3.12-slim")
+        debian_suite = "trixie"
+    elif python_image is not None:
         if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_./:-]*@sha256:[0-9a-f]{64}", python_image):
             msg = "A platform Python base must have an explicit sha256 digest without credentials"
             raise ValueError(msg)
@@ -33,12 +48,23 @@ def main() -> None:
     parser.add_argument("--profile", choices=["cpu", "cuda13"], required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--python-image", help="Platform-readable Python 3.12.16 base, including its sha256 digest")
+    parser.add_argument(
+        "--crater-mirror",
+        action="store_true",
+        help="Use Crater's documented literal python:3.12-slim mirror; verify Python/suite and publish a fixed digest",
+    )
     parser.add_argument("--debian-suite", choices=["bookworm", "trixie"], default="bookworm")
     args = parser.parse_args()
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with args.output.open("x") as stream:
         stream.write(
-            render(args.revision, args.profile, python_image=args.python_image, debian_suite=args.debian_suite)
+            render(
+                args.revision,
+                args.profile,
+                python_image=args.python_image,
+                debian_suite=args.debian_suite,
+                crater_mirror=args.crater_mirror,
+            )
         )
 
 
