@@ -49,11 +49,29 @@ def render(  # noqa: PLR0913
     crater_egress_proxy: bool = False,
     apt_force_ipv4: bool = False,
     prefetch_binary_wheels: bool = False,
+    local_source: bool = False,
 ) -> str:
     if not re.fullmatch(r"[0-9a-f]{40}", revision) or profile not in {"cpu", "cuda13"}:
         msg = "A build requires a full Git SHA and the cpu or cuda13 profile"
         raise ValueError(msg)
     template = Path(__file__).with_name("Dockerfile").read_text()
+    if local_source:
+        start = template.index('RUN test -n "$CURATOR_REVISION"')
+        end = template.index("WORKDIR /opt/Curator/recipes/pretrain/environment", start)
+        template = (
+            template[:start]
+            + (
+                "COPY source.tar.gz source-provenance.json source_snapshot.py /tmp/curator-source/\n"
+                "RUN python /tmp/curator-source/source_snapshot.py restore "
+                "--archive /tmp/curator-source/source.tar.gz "
+                "--snapshot /tmp/curator-source/source-provenance.json "
+                '--repository /opt/Curator --revision "$CURATOR_REVISION" '
+                "--report /opt/curator-runtime/source-archive.json && rm -rf /tmp/curator-source\n"
+                "COPY wheelhouse/ /opt/build-cache/wheelhouse/\n"
+                "ENV CURATOR_BUILD_WHEELHOUSE=/opt/build-cache/wheelhouse\n"
+            )
+            + template[end:]
+        )
     if crater_mirror:
         if python_image is not None:
             msg = "Select either the Crater mirror or an explicit digest-pinned base"
@@ -89,6 +107,11 @@ def main() -> None:
     parser.add_argument("--revision", required=True)
     parser.add_argument("--profile", choices=["cpu", "cuda13"], required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument(
+        "--local-source",
+        action="store_true",
+        help="Use a verified local source context; requires a real Docker build context",
+    )
     parser.add_argument("--python-image", help="Platform-readable Python 3.12.16 base, including its sha256 digest")
     parser.add_argument(
         "--crater-mirror",
@@ -136,6 +159,7 @@ def main() -> None:
                 crater_egress_proxy=args.crater_egress_proxy,
                 apt_force_ipv4=args.apt_force_ipv4,
                 prefetch_binary_wheels=args.prefetch_binary_wheels,
+                local_source=args.local_source,
             )
         )
 

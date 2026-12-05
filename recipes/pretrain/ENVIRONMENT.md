@@ -96,6 +96,20 @@ Marin wheel 的允许下载地址登记在 [marin-baseline.json](environment/mar
 
 源码获取只 fetch 指定的完整提交，`depth=1` 表示不下载其祖先历史；使用 HTTP/1.1 并最多尝试两次，以减少代理连接的中断影响。成功后验证实际 Git HEAD 等于请求 SHA；TLS 和提交校验继续执行。两次仍失败时停止本次构建，不在失败目录发布镜像。
 
+若构建端的 GitHub 通路不稳定，可使用[本地源码快照工具](environment/source_snapshot.py)，从已存在的 Git checkout 导出提交，并给 renderer 加 `--local-source`。该布尔选项默认关闭；开启后从真实 Docker 构建上下文读取源码与可选 wheel 缓存，取消构建中的 GitHub fetch。它**要求 Docker CLI 或支持完整上下文的构建器**；Crater 网页和当前 CLI 的 Dockerfile 编辑接口只接收 Dockerfile，不能单独粘贴含 `COPY` 的文件并假设本地文件已上传。
+
+```bash
+python recipes/pretrain/environment/source_snapshot.py record --repository . --revision <40位commit> --output /absolute/new-context
+python recipes/pretrain/environment/render_dockerfile.py --revision <同一commit> --profile cuda13 --local-source --tuna-mirrors --apt-force-ipv4 --prefetch-binary-wheels --output /absolute/new-context/Dockerfile
+docker build --platform linux/amd64 --tag <private-image:new-tag> /absolute/new-context
+```
+
+`repository` 是现有 Git 仓库；`revision` 是已提交代码的完整40位 Git SHA，未提交改动不进入镜像；`output` 必须是 checkout 外尚不存在的新目录。工具不访问 GitHub、不下载训练数据，生成 `source.tar.gz`、`source-provenance.json`、还原工具及空 `wheelhouse/`；已有冻结 wheel 可复制到该目录，安装仍逐文件核对锁中的 SHA。
+
+快照中的 `source_commit` 固定真实 commit 对象，`source_tree` 固定 Git 跟踪文件的正文、路径及模式，`git_commit_object_base64` 保存真实 commit 对象的原始字节；还原时验证三者属于同一提交。`archive_sha256` 是完整压缩归档的 SHA-256，`archive_bytes` 是其字节数。压缩归档上限2GiB、解包内容上限4GiB，每个 Git 操作最多180秒；超限或不匹配都停止。还原必须保留符号链接，尤其是 `configs/` 中的来源配置链接；把链接展开成普通文件会改变 Git tree。还原目录必须为空，且最终 checkout 必须干净；只修改 HEAD 字符串不构成源码身份验证。归档只表示浅 checkout，未携带祖先历史。
+
+本地快照解决源码获取，不等于依赖完全离线，也不代替运行验收。运行镜像仍必须包含自己的 `/opt/Curator`、`/opt/venv` 和 build manifest。2026-12-05 已实际发布的是无 Aliyun 的工具链与固定 NVIDIA wheel 缓存；完整新运行镜像尚未发布。GitHub 归档的构建端传输和可调度 GPU 资源仍是本轮阻塞，不能把这些缓存镜像称为最终验收结果。
+
 若 NVIDIA 大 wheel 的整包流因 TLS 中断反复重下，可加 `--prefetch-binary-wheels`；该布尔选项默认关闭，只在 `cuda13` 安装中执行。它复用已验收安装器的 Range 方法，从 `marin-baseline.json` 的 `nemo_binary_wheels` 取批准的 URL 和完整 SHA，先下载并验证，再临时将锁中的这两个下载地址映射到本地文件，继续执行 `uv sync --frozen`。包版本、索引身份和原始哈希不变，安装结束恢复 canonical 文件。预取缓存位于构建缓存目录，不复制进运行镜像；下载证据写入 `transport.json`。
 
 分片参数统一位于 [image-spec.json](environment/image-spec.json) 的 `artifact_range_download`：`chunk_bytes=2097152` 是每片的最大字节数；`max_workers=16` 是单个文件的并发请求上限；`attempts_per_chunk=3` 是每片包含首次请求的总尝试次数；`timeout_seconds=40` 是单次请求的套接字超时秒数；`retry_delay_seconds=1` 是递增重试等待的基础秒数；`max_artifact_bytes=2147483648` 是服务端声明总大小的字节上限。各值必须为正整数。调整它们影响下载吞吐和资源，不改变整包哈希验收。服务端必须精确返回206及对应 `Content-Range`；缺片、长度变化或整包 SHA 不符都停止安装。
