@@ -6,9 +6,22 @@
 
 ## 当前验收状态
 
-本轮新锁已经真实解析；锁文件基线检查及版本／wheel 身份偏差拒绝已通过。新的 Linux 安装、NeMo worker、GPU kernel 和完整镜像发布仍需逐项验收，不能继承旧环境的通过状态。
+**2026-12-05：统一源码环境已安装并通过实际 Crater CPU/GPU 验收；完整镜像尚未构建发布。** 验收代码固定为 `c46818af6a0970eafaef4686acf88de05ff341b1`，预训练联合锁 SHA-256 为 `fe6b58519babb0e1bda6326dd99fd33a706690e9544d3499f5e89710d2852800`。272项锁解析条目中，本次 `build+cuda13` 实际安装212包；两者不是同一个计数。
 
-2026-12-04的平台证据：当前单卡开发镜像提供 Python3.12.3、H100 和驱动590.48.01，个人共享空间内按冻结锁独立安装；基础镜像的旧 Python 包不进入该环境。安装和实际算子验收在当前作业完成，不以构建#17为前置条件。#17失败且日志接口40301、GitHub Actions禁用属于镜像发布通道的历史限制，不能作为依赖兼容性通过的证据。
+测试使用个人隔离 virtualenv、Linux x86_64、Python3.12.3、H100和宿主驱动590.48.01；CUDA driver API为13.1，实际用户态runtime为13.2。基础镜像原有Python包不进入该环境。专属作业 `sg-yibo-xu-261205-71599` 的依赖报告、CPU主线和最终GPU流程均返回0，测试后自然退出。
+
+| 实际检查 | 结果及范围 |
+| --- | --- |
+| 安装、版本和来源 | `uv pip check` 检查212包通过；Marin基线、冻结锁、自定义wheel及18个真实安装文件SHA检查通过，无错误 |
+| Marin native 内核 | 实际XXH3-64/128、Unicode CleanText、MinHash和26-band LSH固定向量通过；不修改固定Marin源码 |
+| NeMo CPU worker | 实际JSONL/Parquet Reader、Modify、Score、Filter、Parquet Writer、独立Ray worker和异常回传通过 |
+| CPU主流程 | 在同一运行环境完成Normalize/Clean、P=2与空片、sublabel/逐文件标签、复用、属性join及错序拒绝、完整fragment恢复、外部归并与配额、失败前缀证据；322.03秒，退出0 |
+| GPU Exact | 原生Exact两种async/pool内存模式均通过输出断言；预计算XXH3键、代表优先级及Parquet输出符合样例预期 |
+| GPU Fuzzy执行链 | 实际MinHash、LSH、MPF/RMM、RAFT、cuGraph连通分量和重复记录识别通过；最终独立流程127.70秒，退出0，Ray关闭正常 |
+
+CPU主流程沿用Marin Code来源的源内exact例外。GPU Fuzzy样例验证运行库与原生执行器互通，**不证明NeMo原生MinHash与Marin签名字节相同**；正式Marin路线仍使用既有Marin特征适配。小样例覆盖内存接口，不等于强制显存溢出压力测试。完整参考Pool/Eval、生产L2、真实来源覆盖、TB/多节点规模及L3另验。
+
+报告与原始日志保留在个人运行目录 `/mnt/shared/user/yibo.xu/curator-marin-runtime-20261204/`，汇总文件为 `exclusive-final-acceptance.json`。镜像Dockerfile固定Python3.12.16，其干净构建与发布仍须另验；本次Python3.12.3源码环境通过不替代镜像digest。构建#17及其日志40301、GitHub Actions禁用是历史发布限制，本次验收通过专属CLI作业完成。
 
 | 目标 | 执行范围 | 额外验收 |
 | --- | --- | --- |
@@ -28,6 +41,7 @@
 | Resiliparse | 固定 Marin 自定义索引的 `0.17.2` wheel，使用 HTTPS URL 和 SHA-256；同名 PyPI 包不能替代 |
 | Ray Data | NeMo 最低版本放宽至 `2.55.1`，运行组明确固定该版本，其原始 metadata 允许 Pandas 2.2.2；实际 backend 必须重新验证 |
 | Xenna State API | 主线为 Xenna 自建 Ray 时启用 dashboard 的 StateHead API；Ray2.55在关闭dashboard时只加载UsageStatsHead。已有外部集群仍由其所有者配置，主线只验证，不修改外部集群 |
+| Ray 生命周期 | 仅关闭自己创建的head；先用`ray.shutdown()`断开driver，再停止其GCS，避免算子成功后driver以非零退出。借用的外部head不停止 |
 | RAPIDS | 预训练 GPU 组选择 `26.6.*`；26.8 要求 Pandas 3。NeMo 薄兼容层调用26.6已有 MPF partition/spill/RMM 接口，保留26.8原路径，不重写 GPU shuffle 算法 |
 | cuGraph 二进制来源 | `libcugraph-cu13` 和 `pylibcugraph-cu13` 显式绑定 NVIDIA 官方索引，锁定26.6.0实际wheel及SHA。PyPI同版本的sdist是下载占位包，不能当作实际算子；基线检查拒绝退回该占位包 |
 | Hydra / OmegaConf / ANTLR | `1.4.0.dev1 / 2.4.0.dev4 / 4.11.0`；按真实依赖范围求交，避免旧 Hydra 强制 ANTLR4.9 |
@@ -53,7 +67,7 @@ NO_VCS_VERSION=1 uv sync --project recipes/pretrain/environment --frozen --no-de
 
 Python wrapper 来自固定 Marin `lib/dupekit`，保留原始0.1.2及全部字节，校验列在[Marin基线](environment/marin-baseline.json)。Native固定0.1.14.dev44059082845的官方wheel及SHA。官方sdist的7个Rust文件、版本标记后的Cargo.toml和Cargo.lock与固定源码逐字节一致；[native-wheel.json](environment/native-wheel.json)记录对照与PyPI官方发布记录。安装后还必须运行既有native golden vectors和实际算子验证，不把源码对照当运行通过。
 
-网络受限时，临时下载可以使用基线中明确列出的 `mirror_urls`；版本、文件名和原始SHA-256必须保持一致，记录实际URL及校验结果。正式锁继续保留官方来源，环境检查仅接受已声明镜像与相同哈希；任意下载地址、其他构建或缺失哈希均不通过。
+网络受限时，临时下载可以使用基线中明确列出的 `mirror_urls`；版本、文件名和原始SHA-256必须保持一致，记录实际URL及校验结果。正式锁继续保留官方来源；任意下载地址、其他构建或缺少基线整包SHA均不通过。安装器是否记录PEP610归档哈希按下一段单独验证。
 
 部分uv安装会把PEP610的`archive_info`留空。此时必须逐项核对基线`installed_files`列出的真实安装文件SHA，而不是放行空字段；这些文件指纹从整包SHA已验证的官方wheel生成，包括二进制、包代码和发布元数据，排除安装器生成的RECORD。
 
@@ -93,6 +107,19 @@ PR 应交付依赖解析、干净 Linux 安装、`uv pip check`、基线偏差�
 临时验证文件和缓存留在源码仓库外。公共 CPU 通过不替代 GPU，通过合成去污不授予生产 L2，L0–L4 和 Pool/Eval 边界不变。当前范围以外的功能族另设环境与验收，不能据本运行组的通过状态宣称整个 NeMo/Marin 的所有可选功能均兼容。
 
 ## 不等待新镜像，直接在 Crater 验证
+
+本次已验收的个人环境使用基础镜像 `harbor.harbor-system.svc.cluster.local/base/pytorchmegatron:ngc25.09-mcore0.19.0-fa2-fla0.5.1-ssh-dev`。在Crater选择该镜像：只查CPU组件可申请CPU开发机，默认源内exact及GPU工作流申请1卡任务。它与下面的个人virtualenv共同组成当前可用环境，不能把该基础镜像单独称为统一镜像。
+
+当前账号在上述同一基础镜像中可按以下短步骤使用已验收环境；其他贡献者按前文冻结锁安装到自己的目录：
+
+```bash
+export CURATOR_RUNTIME_ROOT="/mnt/shared/user/yibo.xu/curator-marin-runtime-20261204"
+export PATH="$CURATOR_RUNTIME_ROOT/tools/bin:$CURATOR_RUNTIME_ROOT/venv-l012/bin:$PATH"
+export PYTHONNOUSERSITE=1
+python -m curator_pretrain environment-report --check-dependencies
+```
+
+运行前清除来自其他环境的`PYTHONPATH/PYTHONHOME`，不要继承其他任务的`RAY_ADDRESS`。确认报告无错误后，继续[首次使用指南](START_HERE.md)的配置、preflight与run步骤。个人源码位于该运行目录的`Curator-source`，当前报告固定上述验收提交；更换代码或基础镜像后需重新核验。
 
 先使用已能启动的 Python3.12/PyTorch 开发镜像，具备 gcc/g++、Git；不要选择只有 Python 的 slim 镜像来编译 native 内核。UV0.13.0为运行环境管理工具；默认安装无需Rust。只在个人 shared 新建源码、缓存、环境和报告目录，设置 `UV_PROJECT_ENVIRONMENT` 与 `UV_CACHE_DIR` 指向这些目录，不改现有下载或训练环境。然后按上面的顺序先装 build 组、再安装完整运行组。
 

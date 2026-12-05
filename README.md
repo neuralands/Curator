@@ -35,7 +35,7 @@
 
 每个原件或正式分片都独立链接一份 Parquet 标签，文件以 SHA 绑定、记录以稳定 ID 关联、版本以 lineage 追溯；[各层怎样链接及保留哪些标签 →](recipes/pretrain/LAYERS.md#每个文件怎样链接自己的标签)。
 
-**[统一环境与镜像：Marin 优先的 CPU/GPU 联合锁、构建、Crater 使用与验收状态 →](recipes/pretrain/ENVIRONMENT.md)**。两种运行目标共享源码和发布规则，必要的 Pandas 差异明确隔离；不使用通用 `all`/vLLM 环境替代 L0–L2 的受控依赖解。
+**[统一环境与镜像：Marin 优先的联合锁、Crater 使用步骤与验收结果 →](recipes/pretrain/ENVIRONMENT.md)**。CPU/GPU共同使用Pandas2.2.2及同一数据栈；完整`cuda13`源码环境已通过Crater CPU/GPU实际验收，镜像发布另验。使用独立预训练锁安装，不追加根`deduplication_cuda13`或`all`/vLLM依赖。
 
 数据层级：**L0 原始 → L1 归一化 → L2 按原数据集与 eval 去重去污（无评分、无聚类）→ L3 评分＋聚类 → L4 专项高质量数据**。层级与四个流程阶段分别记录。
 

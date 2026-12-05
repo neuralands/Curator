@@ -8,7 +8,7 @@
 | --- | --- |
 | 新数据、来源映射或清洗结果 | [数据贡献路线](README.md#data-contributors)，先选来源配方；需要新算法时再进入组件路线。 |
 | 新正文构造、Cleaner 或其他处理组件 | [组件贡献路线](README.md#component-contributors)，明确注册、配置、主线调用和验收。 |
-| 分片、I/O、资源、恢复、任务队列或环境 | [Infra 贡献路线](README.md#infra-contributors)与 [SCALING](SCALING.md)。目标位置是独立 `curator_pretrain/infra/`；迁移前按[现有代码归位表](REPOSITORY_DESIGN.md#infra-design)修改，镜像/锁文件仍在 `environment/`。 |
+| 分片、I/O、资源、恢复、任务队列或环境 | [Infra 贡献路线](README.md#infra-contributors)与 [SCALING](SCALING.md)。代码位于独立 `curator_pretrain/infra/`，按[现有代码归位表](REPOSITORY_DESIGN.md#infra-design)修改；镜像/锁文件仍在 `environment/`。 |
 
 Infra 支撑各阶段的工程执行；业务步骤由 orchestration 编排，字段、产物和层级验收由 core 管理。性能改动也要核对结果一致性、恢复、标签链接和 DF 抽样，不能只交付吞吐数字。
 
@@ -26,7 +26,7 @@ Infra 支撑各阶段的工程执行；业务步骤由 orchestration 编排，�
 
 ## 用已有环境执行五步
 
-1. 在已有 Linux 环境安装**当前 fork**的 NeMo 所需 extras，再安装同一 checkout 的 recipe：`python -m pip install -e recipes/pretrain`。默认 normalize 需根配置声明的 GPU 去重 extra（本版为 `deduplication_cuda13`）；只装 recipe 不会安装 NeMo/CUDA。具体依赖与执行器要求见[主指南](README.md#开始前管线运行条件与执行边界)。
+1. 按[统一环境指南](ENVIRONMENT.md)使用已验收的Crater个人源码环境，或将**当前fork**的独立预训练锁安装到自己的Linux环境。默认完整运行组为`cuda13`，同时包含CPU组件和GPU去重；只装recipe不能运行主线。不要再追加根`deduplication_cuda13`，其通用26.8依赖会与本路线的Marin/Pandas2.2.2基线冲突。先执行`python -m curator_pretrain environment-report --check-dependencies`，再配置数据。
 2. 将 [configs/main.json](configs/main.json) 复制到仓库外，如 `/absolute/path/my-run.json`。填写 `tracking_root` 和每个来源的 `source_id/revision/files/text_field/id_field/language/data_types/processing_profile`；定义与例子见[参数说明](PARAMETERS.md#配置选择与来源差异)。`files` 使用实际上游原文件路径，不能照抄占位路径；只封存时不要求这些文件已经是 Parquet。
 3. 查看[四阶段参数文件及定义](PARAMETERS.md#每个阶段从哪个文件开始)，按需复制到仓库外并在stage_parameters选择。每阶段参数都须审查；来源差异用profile/reader覆盖，不能在算法中按路径特判。选择版本化处理政策。首次接入使用 `processing_profile=marin_default`；它不会自动启用下面的启发式过滤。需要额外规则时，在 `extensions.rules` 选择已登记组件，并明确适用语种和类型。
 4. 先查参数与真实输入，再运行：
@@ -88,4 +88,4 @@ python -m curator_pretrain run --config /absolute/path/my-run.json --until clean
 
 数据贡献交付来源依据、完整配置、代码版本、输入/输出 ArtifactRef、逐层标签、全部排除/错误/决定及分层审查结果。新 Cleaner、规则阈值或适用范围的变化走[清洗方法 A/B 路线](README.md#路线-b从同一个-l1-贡献新的清洗方法与候选数据)；新增实现代码再看[组件接口](README.md#component-contributors)。算法/契约检查、Linux NeMo 集成、误删/漏检审计、配对 Proxy/CPT 和换 seed 是不同证据，不能互相替代。
 
-[最终 Marin 对齐复查](MARIN_ALIGNMENT.md) 列出 L0–L2 的逐项证据。当前可审查的是默认有界入口、partitioned 接线、规则配置及追踪/提交契约；Linux/NeMo/Xenna 的 CPU 执行证据按实际源码版本列出，不能跨版本继承。**真实 GPU/生产规模、完整 eval 封存、L3 的模型/聚类/tokenizer 执行器与 CLIMB 训练评测尚未完成**。DF 抽样已改为 Marin 的分片/行前缀规则，但跨布局样本对照和生产大簇流程仍待完整验证；详见[参数对齐复查](PARAMETERS.md#对齐复查结论与明确差异)。因此当前不能承诺“任意格式、任意规模、任意内容的 L0 均已端到端验收”。
+[最终 Marin 对齐复查](MARIN_ALIGNMENT.md) 列出 L0–L2 的逐项证据。统一环境已通过实际CPU主线和单卡原生GPU工作流，具体版本、样例范围和正常退出证据见[环境验收](ENVIRONMENT.md#当前验收状态)，不能扩大为生产L2通过。**生产规模、完整eval封存、L3模型/聚类/tokenizer执行器与CLIMB训练评测尚未完成**。DF抽样已改为Marin分片/行前缀规则，但跨布局样本对照和生产大簇流程仍待完整验证；详见[参数对齐复查](PARAMETERS.md#对齐复查结论与明确差异)。因此当前不能承诺“任意格式、任意规模、任意内容的L0均已端到端验收”。
