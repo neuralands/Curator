@@ -132,7 +132,7 @@ def main() -> None:
     parser.add_argument(
         "--prefetch-binary-wheels",
         action="store_true",
-        help="Prefetch frozen NVIDIA binary artifacts with resumable verified ranges before uv sync",
+        help="Prefetch the frozen PyTorch wheel and cuda13 NVIDIA binaries with verified ranges before uv sync",
     )
     parser.add_argument(
         "--apt-force-ipv4",

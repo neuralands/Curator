@@ -7,6 +7,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import tomllib
@@ -69,6 +70,55 @@ def retain_artifact(url: str, expected_sha256: str, destination: Path) -> dict:
     raise RuntimeError(msg) from last_error
 
 
+def _local_wheel_lock(text: str, locations: dict[str, str]) -> str:
+    """Use uv's local wheel representation instead of remote file:// URLs."""
+    local = {}
+    for uri in locations.values():
+        parsed = urllib.parse.urlsplit(uri)
+        if parsed.scheme != "file":
+            continue
+        path = Path(urllib.parse.unquote(parsed.path))
+        if parsed.netloc or not path.is_absolute() or path.suffix != ".whl":
+            msg = "Local artifact transport requires an absolute wheel file without a host"
+            raise ValueError(msg)
+        local[uri] = path
+    blocks = re.split(r"(?m)(?=^\[\[package\]\]$)", text)
+    for index, block in enumerate(blocks):
+        packages = tomllib.loads(block).get("package", [])
+        if not packages:
+            continue
+        wheels = [wheel for wheel in packages[0].get("wheels", []) if wheel.get("url") in local]
+        if not wheels:
+            continue
+        if len(wheels) != 1:
+            msg = "Select exactly one cached wheel per frozen package"
+            raise ValueError(msg)
+        uri = wheels[0]["url"]
+        path = local[uri]
+        updated, count = re.subn(
+            r"(?m)^source = .*?$",
+            lambda _match, path=path: f"source = {{ path = {json.dumps(str(path))} }}",
+            block,
+            count=1,
+        )
+        if count != 1:
+            msg = "A cached wheel must belong to a frozen package source"
+            raise ValueError(msg)
+        updated = re.sub(
+            r"(?ms)^wheels\s*=\s*\[.*?\]",
+            lambda match, uri=uri, path=path: match[0].replace(
+                f"url = {json.dumps(uri)}", f"filename = {json.dumps(path.name)}"
+            ),
+            updated,
+            count=1,
+        )
+        blocks[index] = updated
+    text = "".join(blocks)
+    for uri, path in local.items():
+        text = text.replace(f"url = {json.dumps(uri)}", f"path = {json.dumps(str(path))}")
+    return text
+
+
 def _transport_files(original: dict[Path, bytes], mode: str, extra_urls: dict | None = None) -> dict[str, bytes]:
     transport = {}
     mapping = {**(extra_urls or {}), **TRANSPORT_URLS[mode]}
@@ -83,12 +133,16 @@ def _transport_files(original: dict[Path, bytes], mode: str, extra_urls: dict | 
             if restored.encode() != data:
                 msg = "Mirror mapping must change URLs only and be exactly reversible"
                 raise ValueError(msg)
+        if path.name == "uv.lock" and extra_urls:
+            text = _local_wheel_lock(text, extra_urls)
         transport[path.name] = text.encode()
     return transport
 
 
 def _cached_entry(artifact: dict, cache: Path, output: Path, protected: dict | None) -> dict | None:
     name = urllib.parse.unquote(urllib.parse.urlsplit(artifact["url"]).path.rsplit("/", 1)[-1])
+    if not name.endswith(".whl"):
+        return None
     candidate = cache / name
     if not candidate.is_file():
         return None
@@ -141,18 +195,37 @@ def _cached_artifacts(here: Path, output: Path) -> tuple[dict, list]:
     return mapping, receipts
 
 
-def _prefetch_binary_wheels(here: Path, cached_urls: dict | None = None) -> tuple[dict, list]:
+def _prefetch_binary_wheels(
+    here: Path, cached_urls: dict | None = None, *, profile: str = "cuda13"
+) -> tuple[dict, list]:
     if os.environ.get("CURATOR_BUILD_PREFETCH_BINARY_WHEELS", "0") != "1":
         return {}, []
     specification = json.loads((here / "image-spec.json").read_text())
     settings = specification["artifact_range_download"]
     baseline = json.loads((here / "marin-baseline.json").read_text())
+    sources = dict(baseline["nemo_binary_wheels"]) if profile == "cuda13" else {}
+    lock = tomllib.loads((here / "uv.lock").read_text())
+    torch = [package for package in lock.get("package", []) if package.get("name") == "torch"]
+    if len(torch) != 1 or len(torch[0].get("wheels", [])) != 1:
+        msg = "PyTorch prefetch requires exactly one frozen direct wheel"
+        raise ValueError(msg)
+    wheel = torch[0]["wheels"][0]
+    if (
+        not isinstance(wheel.get("url"), str)
+        or not wheel["url"]
+        or wheel["url"] != torch[0].get("source", {}).get("url")
+        or not isinstance(wheel.get("hash"), str)
+        or not wheel["hash"].startswith("sha256:")
+    ):
+        msg = "PyTorch prefetch must retain the frozen direct source and SHA-256"
+        raise ValueError(msg)
+    sources["torch"] = {"url": wheel["url"], "sha256": wheel["hash"].removeprefix("sha256:")}
     cache = Path(os.environ.get("UV_CACHE_DIR", "/opt/build-cache/uv")).parent / "binary-prefetch"
     mapping, receipts = {}, []
-    for name, source in baseline["nemo_binary_wheels"].items():
+    for name, source in sources.items():
         if source["url"] in (cached_urls or {}):
             continue
-        destination = cache / source["url"].rsplit("/", 1)[-1]
+        destination = cache / urllib.parse.unquote(urllib.parse.urlsplit(source["url"]).path.rsplit("/", 1)[-1])
         receipt = download_ranges(source["url"], destination, source["sha256"], settings)
         receipts.append({"package": name, **receipt})
         mapping[source["url"]] = destination.resolve().as_uri()
@@ -175,7 +248,7 @@ def install(profile: str, *, directory: Path | None = None, output: Path | None 
     original = {path: path.read_bytes() for path in paths}
     environment = dict(os.environ)
     cached_urls, cached = _cached_artifacts(here, output)
-    binary_urls, prefetched = _prefetch_binary_wheels(here, cached_urls) if profile == "cuda13" else ({}, [])
+    binary_urls, prefetched = _prefetch_binary_wheels(here, cached_urls, profile=profile)
     local_urls = {**cached_urls, **binary_urls}
     transport = _transport_files(original, mode, local_urls)
     mapping = TRANSPORT_URLS[mode]
