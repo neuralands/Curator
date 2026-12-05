@@ -16,12 +16,24 @@ PYPI_URLS = {
     "https://pypi.org/simple": "https://mirrors.aliyun.com/pypi/simple",
     "https://files.pythonhosted.org/packages/": "https://mirrors.aliyun.com/pypi/packages/",
 }
+TRANSPORT_URLS = {
+    "upstream": {},
+    "domestic": PYPI_URLS,
+    "tuna": {
+        "https://pypi.org/simple": "https://mirrors.tuna.tsinghua.edu.cn/pypi/web/simple",
+        "https://files.pythonhosted.org/packages/": "https://mirrors.tuna.tsinghua.edu.cn/pypi/web/packages/",
+        "https://marin.community/chatnoir-resiliparse/wheels/": (
+            "https://raw.githubusercontent.com/marin-community/chatnoir-resiliparse/gh-pages/wheels/"
+        ),
+    },
+}
 
 
 def artifact_urls(url: str) -> list[str]:
-    prefix = "https://files.pythonhosted.org/packages/"
-    if os.environ.get("CURATOR_BUILD_TRANSPORT") == "domestic" and url.startswith(prefix):
-        return [url.replace(prefix, PYPI_URLS[prefix], 1), url]
+    mapping = TRANSPORT_URLS.get(os.environ.get("CURATOR_BUILD_TRANSPORT", "upstream"), {})
+    for canonical, mirror in mapping.items():
+        if url.startswith(canonical):
+            return [url.replace(canonical, mirror, 1), url]
     return [url]
 
 
@@ -55,13 +67,14 @@ def retain_artifact(url: str, expected_sha256: str, destination: Path) -> dict:
 
 def _transport_files(original: dict[Path, bytes], mode: str) -> dict[str, bytes]:
     transport = {}
+    mapping = TRANSPORT_URLS[mode]
     for path, data in original.items():
         text = data.decode()
-        if mode == "domestic":
-            for canonical, mirror in PYPI_URLS.items():
+        if mapping:
+            for canonical, mirror in mapping.items():
                 text = text.replace(canonical, mirror)
             restored = text
-            for canonical, mirror in PYPI_URLS.items():
+            for canonical, mirror in mapping.items():
                 restored = restored.replace(mirror, canonical)
             if restored.encode() != data:
                 msg = "Mirror mapping must change URLs only and be exactly reversible"
@@ -78,21 +91,22 @@ def install(profile: str, *, directory: Path | None = None, output: Path | None 
     output = output or Path("/opt/curator-runtime")
     output.mkdir(parents=True, exist_ok=True)
     mode = os.environ.get("CURATOR_BUILD_TRANSPORT", "upstream")
-    if mode not in {"upstream", "domestic"}:
-        msg = "Build transport must be upstream or domestic"
+    if mode not in TRANSPORT_URLS:
+        msg = "Build transport must be upstream, domestic, or tuna"
         raise ValueError(msg)
     paths = [here / "uv.lock", here / "pyproject.toml"]
     original = {path: path.read_bytes() for path in paths}
     environment = dict(os.environ)
     transport = _transport_files(original, mode)
-    if mode == "domestic":
-        environment["UV_DEFAULT_INDEX"] = PYPI_URLS["https://pypi.org/simple"]
+    mapping = TRANSPORT_URLS[mode]
+    if mapping:
+        environment["UV_DEFAULT_INDEX"] = mapping["https://pypi.org/simple"]
     receipt = {
         "mode": mode,
         "build_proxy_present": bool(environment.get("https_proxy") or environment.get("HTTPS_PROXY")),
         "canonical_lock_sha256": hashlib.sha256(original[paths[0]]).hexdigest(),
         "transport_lock_sha256": hashlib.sha256(transport["uv.lock"]).hexdigest(),
-        "url_mapping": PYPI_URLS if mode == "domestic" else {},
+        "url_mapping": mapping,
         "versions_and_hashes_unchanged": True,
         "canonical_files_restored": False,
         "completed_commands": 0,

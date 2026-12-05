@@ -17,6 +17,26 @@ def _with_crater_proxy(template: str, crater_mirror: bool) -> str:
     return template
 
 
+def _with_mirror_transport(template: str, domestic_mirrors: bool, tuna_mirrors: bool) -> str:
+    if domestic_mirrors and tuna_mirrors:
+        msg = "Select one mirror transport: domestic or tuna"
+        raise ValueError(msg)
+    if not (domestic_mirrors or tuna_mirrors):
+        return template
+    debian_host = "https://mirrors.tuna.tsinghua.edu.cn" if tuna_mirrors else "https://mirrors.aliyun.com"
+    pypi_base = debian_host + ("/pypi/web/packages" if tuna_mirrors else "/pypi/packages")
+    transport = "tuna" if tuna_mirrors else "domestic"
+    replacements = {
+        "ARG DEBIAN_MIRROR=https://snapshot.debian.org/archive/debian/20261203T000000Z": f"ARG DEBIAN_MIRROR={debian_host}/debian",
+        "ARG DEBIAN_SECURITY_MIRROR=https://snapshot.debian.org/archive/debian-security/20261203T000000Z": f"ARG DEBIAN_SECURITY_MIRROR={debian_host}/debian-security",
+        "ARG PYPI_ARTIFACT_BASE=https://files.pythonhosted.org/packages": f"ARG PYPI_ARTIFACT_BASE={pypi_base}",
+        "ARG BUILD_TRANSPORT=upstream": f"ARG BUILD_TRANSPORT={transport}",
+    }
+    for original, replacement in replacements.items():
+        template = template.replace(original, replacement, 1)
+    return template
+
+
 def render(  # noqa: PLR0913
     revision: str,
     profile: str,
@@ -25,6 +45,7 @@ def render(  # noqa: PLR0913
     debian_suite: str = "bookworm",
     crater_mirror: bool = False,
     domestic_mirrors: bool = False,
+    tuna_mirrors: bool = False,
     crater_egress_proxy: bool = False,
 ) -> str:
     if not re.fullmatch(r"[0-9a-f]{40}", revision) or profile not in {"cpu", "cuda13"}:
@@ -47,15 +68,7 @@ def render(  # noqa: PLR0913
     if debian_suite not in {"bookworm", "trixie"}:
         msg = "The verified Debian suite must be bookworm or trixie"
         raise ValueError(msg)
-    if domestic_mirrors:
-        replacements = {
-            "ARG DEBIAN_MIRROR=https://snapshot.debian.org/archive/debian/20261203T000000Z": "ARG DEBIAN_MIRROR=https://mirrors.aliyun.com/debian",
-            "ARG DEBIAN_SECURITY_MIRROR=https://snapshot.debian.org/archive/debian-security/20261203T000000Z": "ARG DEBIAN_SECURITY_MIRROR=https://mirrors.aliyun.com/debian-security",
-            "ARG PYPI_ARTIFACT_BASE=https://files.pythonhosted.org/packages": "ARG PYPI_ARTIFACT_BASE=https://mirrors.aliyun.com/pypi/packages",
-            "ARG BUILD_TRANSPORT=upstream": "ARG BUILD_TRANSPORT=domestic",
-        }
-        for original, replacement in replacements.items():
-            template = template.replace(original, replacement, 1)
+    template = _with_mirror_transport(template, domestic_mirrors, tuna_mirrors)
     if crater_egress_proxy:
         template = _with_crater_proxy(template, crater_mirror)
     template = template.replace("ARG DEBIAN_SUITE=bookworm\n", "ARG DEBIAN_SUITE=" + debian_suite + "\n", 1)
@@ -82,6 +95,11 @@ def main() -> None:
         help="Use checksum-verified PyPI mirror transport and domestic Debian repositories",
     )
     parser.add_argument(
+        "--tuna-mirrors",
+        action="store_true",
+        help="Use TUNA Debian/PyPI and the exact Marin wheel from its official GitHub branch; no Aliyun downloads",
+    )
+    parser.add_argument(
         "--crater-egress-proxy",
         action="store_true",
         help="Use the platform-provided local HTTP proxy during build RUN commands only",
@@ -97,6 +115,7 @@ def main() -> None:
                 debian_suite=args.debian_suite,
                 crater_mirror=args.crater_mirror,
                 domestic_mirrors=args.domestic_mirrors,
+                tuna_mirrors=args.tuna_mirrors,
                 crater_egress_proxy=args.crater_egress_proxy,
             )
         )

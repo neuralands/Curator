@@ -88,11 +88,15 @@ crater image build dockerfile --file /absolute/output/l012.Dockerfile --name <im
 
 Crater 可加 `--crater-mirror --domestic-mirrors` 生成平台构建文件。`crater_mirror` 使用平台支持的 `python:3.12-slim` 基础镜像入口，实际 Python 与 Debian 系列仍需检查；`domestic_mirrors` 默认关闭，开启后使用阿里云 Debian／PyPI 下载入口。GitHub 仍使用原始 HTTPS 地址，由平台提供访问通道。
 
+阿里云不可用时改选 `--crater-mirror --tuna-mirrors --crater-egress-proxy`。`tuna_mirrors` 与 `domestic_mirrors` 互斥：前者使用清华 Debian／PyPI 地址，并从 Marin 官方 GitHub 的 `gh-pages/wheels` 读取同一个 Resiliparse wheel；canonical 锁中的版本和 SHA-256 保持不变。该分支会移动，实际下载必须通过已冻结的文件 SHA，不能仅凭版本号替换为 PyPI 的同名包。NVIDIA、PyTorch 等专用来源继续使用其锁定地址。
+
 仅设置 `PIP_INDEX_URL` 不会替换 `uv.lock` 中已冻结的文件地址。固定的 uv0.13.0 尚不支持新版 proxy-index；[install_runtime.py](environment/install_runtime.py) 因此只在安装期间映射 PyPI 下载 URL，保持版本与 SHA-256 不变，结束或失败时恢复 canonical lock 和项目配置。先安装 build 组，再安装运行组和可选 notebook 组；不绕过源码包的构建依赖。`transport.json` 记录 canonical／实际下载锁的 SHA、URL 映射、已完成命令和恢复状态。原生 wheel 另按官方 SHA 核对，下载来源写入独立记录。
 
 国内 Debian 模式使用所选同一 suite 的在线镜像，不能将其宣称为 `image-spec.json` 中的日期快照。实际系统包清单进入构建产物，最终可复现引用以发布后的镜像 digest 为准；Marin 基线和 Python 联合锁不因下载源改变。
 
 若平台已提供本地构建出网代理，可另加 `--crater-egress-proxy`：`http_proxy`／`https_proxy` 只作为构建 ARG 使用当前平台的 `http://127.0.0.1:17892`，供 APT、pip、uv 的 RUN 下载命令共用，不写入运行镜像 ENV。先从该次构建的代理日志确认端口和可用性；普通 Docker／集群作业不应开启此选项。APT 更新任一源失败即停止，避免使用旧索引继续安装并掩盖 DNS 错误。
+
+实际是否经过代理还取决于平台的 `NO_PROXY`；探针应使用与安装相同的路由和 TLS 校验。2026-12-05 的构建探针已验证清华／中科大／官方 Debian 和 PyPI 通路可达，但网络探针成功不等于完整镜像已安装、发布或完成运行验收。新的下载通路仍须完成实际安装、依赖检查及镜像运行验证。
 
 若平台不能读取默认官方基础镜像，可用 `--python-image <平台可读的镜像@sha256:...>`，并用 `--debian-suite bookworm|trixie` 指定该镜像的真实 Debian 系列。覆盖必须固定 digest；构建会检查 Python3.12.16、amd64 和操作系统系列，并记录实际声明的 base。不能把 bookworm 的系统源配置混装到 trixie。镜像成品 digest 由平台返回，镜像内的声明不是发布证据。
 
