@@ -100,6 +100,10 @@ Marin wheel 的允许下载地址登记在 [marin-baseline.json](environment/mar
 
 分片参数统一位于 [image-spec.json](environment/image-spec.json) 的 `artifact_range_download`：`chunk_bytes=2097152` 是每片的最大字节数；`max_workers=16` 是单个文件的并发请求上限；`attempts_per_chunk=3` 是每片包含首次请求的总尝试次数；`timeout_seconds=40` 是单次请求的套接字超时秒数；`retry_delay_seconds=1` 是递增重试等待的基础秒数；`max_artifact_bytes=2147483648` 是服务端声明总大小的字节上限。各值必须为正整数。调整它们影响下载吞吐和资源，不改变整包哈希验收。服务端必须精确返回206及对应 `Content-Range`；缺片、长度变化或整包 SHA 不符都停止安装。
 
+已有冻结安装包时，可设置构建进程的 `CURATOR_BUILD_WHEELHOUSE` 为该只读缓存目录，默认不设置。安装器只复用文件名及完整 SHA 同时匹配 canonical 锁的文件；缺失文件继续走所选下载通路，已存在但哈希不符则停止。Marin 两个受保护的直接 wheel 只有复制到 `mirror_urls` 批准的容器内 `source-wheels` 路径后才允许离线安装；运行检查同时核对该归档的完整 SHA 和18个受保护文件 SHA，不能依赖容器外的源文件或符号链接。具体缓存 URL 只在安装期间写入临时锁，结束恢复 canonical 文件，来源和哈希写入 `transport.json`。虚拟环境应使用 copy 模式放在容器自己的 `/opt/venv`，源码保持 `/opt/Curator`，共享盘只提供构建输入及验证日志。
+
+如果 Dockerfile 构建被平台中止，也可使用 CLI 支持的自定义作业快照：先准备含系统工具、冻结 uv 和指定源码的 bootstrap 镜像，在专属作业中安装完整环境，写 build manifest，并执行 CPU／GPU 验收；通过后运行 `crater job snapshot <作业名>`。待快照制作成功再停止原作业，并从新镜像验证自包含路径。bootstrap 镜像不表示完整环境已完成，挂载盘中的 virtualenv 或 editable 源码不会自动随快照保存。
+
 仅设置 `PIP_INDEX_URL` 不会替换 `uv.lock` 中已冻结的文件地址。固定的 uv0.13.0 尚不支持新版 proxy-index；[install_runtime.py](environment/install_runtime.py) 因此只在安装期间映射 PyPI 下载 URL，保持版本与 SHA-256 不变，结束或失败时恢复 canonical lock 和项目配置。先安装 build 组，再安装运行组和可选 notebook 组；不绕过源码包的构建依赖。`transport.json` 记录 canonical／实际下载锁的 SHA、URL 映射、已完成命令和恢复状态。原生 wheel 另按官方 SHA 核对，下载来源写入独立记录。
 
 国内 Debian 模式使用所选同一 suite 的在线镜像，不能将其宣称为 `image-spec.json` 中的日期快照。实际系统包清单进入构建产物，最终可复现引用以发布后的镜像 digest 为准；Marin 基线和 Python 联合锁不因下载源改变。

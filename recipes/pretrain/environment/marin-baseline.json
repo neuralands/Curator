@@ -249,6 +249,7 @@
         "marin_dupekit_native-0.1.14.dev44059082845.dist-info/sboms/dupekit-native.cyclonedx.json": "b3cc1ea13830c20651aa9e1308606c7c1a266755617ed00b4725884b0898fc0b"
       },
       "mirror_urls": [
+        "file:///opt/curator-runtime/source-wheels/marin_dupekit_native-0.1.14.dev44059082845-cp312-abi3-manylinux_2_28_x86_64.whl",
         "https://mirrors.aliyun.com/pypi/packages/3d/cc/b6e03e90b5d6fe5b37749d906e2f86e92cb45c47b04c3a0e8f2c77c41433/marin_dupekit_native-0.1.14.dev44059082845-cp312-abi3-manylinux_2_28_x86_64.whl",
         "https://mirrors.tuna.tsinghua.edu.cn/pypi/web/packages/3d/cc/b6e03e90b5d6fe5b37749d906e2f86e92cb45c47b04c3a0e8f2c77c41433/marin_dupekit_native-0.1.14.dev44059082845-cp312-abi3-manylinux_2_28_x86_64.whl",
         "https://pypi.tuna.tsinghua.edu.cn/packages/3d/cc/b6e03e90b5d6fe5b37749d906e2f86e92cb45c47b04c3a0e8f2c77c41433/marin_dupekit_native-0.1.14.dev44059082845-cp312-abi3-manylinux_2_28_x86_64.whl"
@@ -259,6 +260,7 @@
     },
     "resiliparse": {
       "mirror_urls": [
+        "file:///opt/curator-runtime/source-wheels/resiliparse-0.17.2-cp312-cp312-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl",
         "https://raw.githubusercontent.com/marin-community/chatnoir-resiliparse/gh-pages/wheels/resiliparse-0.17.2-cp312-cp312-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl"
       ],
       "installed_files": {

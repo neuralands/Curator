@@ -9,6 +9,8 @@ import json
 import os
 import shutil
 import subprocess
+import tomllib
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -69,7 +71,7 @@ def retain_artifact(url: str, expected_sha256: str, destination: Path) -> dict:
 
 def _transport_files(original: dict[Path, bytes], mode: str, extra_urls: dict | None = None) -> dict[str, bytes]:
     transport = {}
-    mapping = {**TRANSPORT_URLS[mode], **(extra_urls or {})}
+    mapping = {**(extra_urls or {}), **TRANSPORT_URLS[mode]}
     for path, data in original.items():
         text = data.decode()
         if mapping:
@@ -85,7 +87,61 @@ def _transport_files(original: dict[Path, bytes], mode: str, extra_urls: dict | 
     return transport
 
 
-def _prefetch_binary_wheels(here: Path) -> tuple[dict, list]:
+def _cached_entry(artifact: dict, cache: Path, output: Path, protected: dict | None) -> dict | None:
+    name = urllib.parse.unquote(urllib.parse.urlsplit(artifact["url"]).path.rsplit("/", 1)[-1])
+    candidate = cache / name
+    if not candidate.is_file():
+        return None
+    with candidate.open("rb") as source:
+        sha = hashlib.file_digest(source, "sha256").hexdigest()
+    if artifact["hash"] != "sha256:" + sha:
+        msg = f"Cached artifact differs from the frozen lock: {name}"
+        raise ValueError(msg)
+    install_uri = candidate.as_uri()
+    if protected:
+        target = (output / "source-wheels" / name).resolve()
+        install_uri = target.as_uri()
+        if install_uri not in protected.get("mirror_urls", []):
+            return None
+        target.parent.mkdir(parents=True, exist_ok=True)
+        temporary = target.with_suffix(".download")
+        shutil.copyfile(candidate, temporary)
+        with temporary.open("rb") as source:
+            if hashlib.file_digest(source, "sha256").hexdigest() != protected["sha256"]:
+                temporary.unlink()
+                msg = "Copied Marin source wheel differs from the pinned archive"
+                raise ValueError(msg)
+        temporary.replace(target)
+    return {
+        "canonical_url": artifact["url"],
+        "cache_uri": candidate.as_uri(),
+        "install_uri": install_uri,
+        "sha256": sha,
+    }
+
+
+def _cached_artifacts(here: Path, output: Path) -> tuple[dict, list]:
+    location = os.environ.get("CURATOR_BUILD_WHEELHOUSE")
+    if not location:
+        return {}, []
+    cache = Path(location).resolve(strict=True)
+    if not cache.is_dir():
+        msg = "The build wheelhouse must be an existing directory"
+        raise ValueError(msg)
+    lock = tomllib.loads((here / "uv.lock").read_text())
+    protected = json.loads((here / "marin-baseline.json").read_text())["sources"]
+    mapping, receipts = {}, []
+    for package in lock["package"]:
+        artifacts = [*package.get("wheels", []), *([package["sdist"]] if "sdist" in package else [])]
+        for artifact in artifacts:
+            receipt = _cached_entry(artifact, cache, output, protected.get(package["name"]))
+            if receipt:
+                mapping[artifact["url"]] = receipt["install_uri"]
+                receipts.append({"package": package["name"], **receipt})
+    return mapping, receipts
+
+
+def _prefetch_binary_wheels(here: Path, cached_urls: dict | None = None) -> tuple[dict, list]:
     if os.environ.get("CURATOR_BUILD_PREFETCH_BINARY_WHEELS", "0") != "1":
         return {}, []
     specification = json.loads((here / "image-spec.json").read_text())
@@ -94,6 +150,8 @@ def _prefetch_binary_wheels(here: Path) -> tuple[dict, list]:
     cache = Path(os.environ.get("UV_CACHE_DIR", "/opt/build-cache/uv")).parent / "binary-prefetch"
     mapping, receipts = {}, []
     for name, source in baseline["nemo_binary_wheels"].items():
+        if source["url"] in (cached_urls or {}):
+            continue
         destination = cache / source["url"].rsplit("/", 1)[-1]
         receipt = download_ranges(source["url"], destination, source["sha256"], settings)
         receipts.append({"package": name, **receipt})
@@ -116,7 +174,9 @@ def install(profile: str, *, directory: Path | None = None, output: Path | None 
     paths = [here / "uv.lock", here / "pyproject.toml"]
     original = {path: path.read_bytes() for path in paths}
     environment = dict(os.environ)
-    local_urls, prefetched = _prefetch_binary_wheels(here) if profile == "cuda13" else ({}, [])
+    cached_urls, cached = _cached_artifacts(here, output)
+    binary_urls, prefetched = _prefetch_binary_wheels(here, cached_urls) if profile == "cuda13" else ({}, [])
+    local_urls = {**cached_urls, **binary_urls}
     transport = _transport_files(original, mode, local_urls)
     mapping = TRANSPORT_URLS[mode]
     if mapping:
@@ -128,6 +188,7 @@ def install(profile: str, *, directory: Path | None = None, output: Path | None 
         "transport_lock_sha256": hashlib.sha256(transport["uv.lock"]).hexdigest(),
         "url_mapping": {**mapping, **local_urls},
         "prefetched_binaries": prefetched,
+        "cached_artifacts": cached,
         "versions_and_hashes_unchanged": True,
         "canonical_files_restored": False,
         "completed_commands": 0,

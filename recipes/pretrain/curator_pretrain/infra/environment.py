@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import sys
 import tomllib
+import urllib.parse
 from pathlib import Path
 
 from packaging.requirements import Requirement
@@ -70,6 +71,14 @@ def _verified_installed_wheel(name: str, source: dict) -> bool:
     sha = archive.get("hashes", {}).get("sha256") or archive.get("hash", "").removeprefix("sha256=")
     if identity.get("url") not in {source["url"], *source.get("mirror_urls", [])} or (sha and sha != source["sha256"]):
         return False
+    if identity["url"].startswith("file:"):
+        archive_path = Path(urllib.parse.unquote(urllib.parse.urlsplit(identity["url"]).path))
+        if (
+            archive_path.resolve() != archive_path
+            or not archive_path.is_file()
+            or file_sha256(archive_path) != source["sha256"]
+        ):
+            return False
     payloads = source.get("installed_files", {})
     if not payloads:
         return sha == source["sha256"]

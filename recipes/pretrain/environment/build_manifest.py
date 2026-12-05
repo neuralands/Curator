@@ -8,6 +8,7 @@ import importlib.metadata
 import json
 import os
 import platform
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -24,7 +25,12 @@ def _retain_native_wheel(output: Path, source: dict) -> None:
     destination = output / wheel["url"].rsplit("/", 1)[-1]
     output.mkdir(parents=True, exist_ok=True)
     if not destination.exists():
-        receipt = retain_artifact(wheel["url"], wheel["sha256"], destination)
+        cached = output.parent / "source-wheels" / destination.name
+        if cached.is_file() and file_sha256(cached) == wheel["sha256"]:
+            shutil.copyfile(cached, destination)
+            receipt = {"canonical_url": wheel["url"], "download_url": cached.as_uri(), "sha256": wheel["sha256"]}
+        else:
+            receipt = retain_artifact(wheel["url"], wheel["sha256"], destination)
         (output / "native-download.json").write_text(json.dumps(receipt, indent=2) + "\n")
     if file_sha256(destination) != wheel["sha256"]:
         msg = "Retained native wheel differs from the verified official artifact"
