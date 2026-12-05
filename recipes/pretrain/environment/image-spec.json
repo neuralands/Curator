@@ -6,6 +6,14 @@
   "debian_snapshot": "20261203T000000Z",
   "source_date_epoch": 946684800,
   "uv_version": "0.13.0",
+  "artifact_range_download": {
+    "chunk_bytes": 2097152,
+    "max_workers": 16,
+    "attempts_per_chunk": 3,
+    "timeout_seconds": 40,
+    "retry_delay_seconds": 1,
+    "max_artifact_bytes": 2147483648
+  },
   "uv_wheel": {
     "url": "https://files.pythonhosted.org/packages/c3/75/1901383808ba0d421f32060ba0e9884169b685a722e1af5d87fdd4225ba6/uv-0.13.0-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
     "sha256": "52c7da0fd9056d9551124777ec77de53f0df7017daf8f98a19e947b7837416ed"

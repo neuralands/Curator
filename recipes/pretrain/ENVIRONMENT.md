@@ -96,6 +96,10 @@ Marin wheel 的允许下载地址登记在 [marin-baseline.json](environment/mar
 
 源码获取只 fetch 指定的完整提交，`depth=1` 表示不下载其祖先历史；使用 HTTP/1.1 并最多尝试两次，以减少代理连接的中断影响。成功后验证实际 Git HEAD 等于请求 SHA；TLS 和提交校验继续执行。两次仍失败时停止本次构建，不在失败目录发布镜像。
 
+若 NVIDIA 大 wheel 的整包流因 TLS 中断反复重下，可加 `--prefetch-binary-wheels`；该布尔选项默认关闭，只在 `cuda13` 安装中执行。它复用已验收安装器的 Range 方法，从 `marin-baseline.json` 的 `nemo_binary_wheels` 取批准的 URL 和完整 SHA，先下载并验证，再临时将锁中的这两个下载地址映射到本地文件，继续执行 `uv sync --frozen`。包版本、索引身份和原始哈希不变，安装结束恢复 canonical 文件。预取缓存位于构建缓存目录，不复制进运行镜像；下载证据写入 `transport.json`。
+
+分片参数统一位于 [image-spec.json](environment/image-spec.json) 的 `artifact_range_download`：`chunk_bytes=2097152` 是每片的最大字节数；`max_workers=16` 是单个文件的并发请求上限；`attempts_per_chunk=3` 是每片包含首次请求的总尝试次数；`timeout_seconds=40` 是单次请求的套接字超时秒数；`retry_delay_seconds=1` 是递增重试等待的基础秒数；`max_artifact_bytes=2147483648` 是服务端声明总大小的字节上限。各值必须为正整数。调整它们影响下载吞吐和资源，不改变整包哈希验收。服务端必须精确返回206及对应 `Content-Range`；缺片、长度变化或整包 SHA 不符都停止安装。
+
 仅设置 `PIP_INDEX_URL` 不会替换 `uv.lock` 中已冻结的文件地址。固定的 uv0.13.0 尚不支持新版 proxy-index；[install_runtime.py](environment/install_runtime.py) 因此只在安装期间映射 PyPI 下载 URL，保持版本与 SHA-256 不变，结束或失败时恢复 canonical lock 和项目配置。先安装 build 组，再安装运行组和可选 notebook 组；不绕过源码包的构建依赖。`transport.json` 记录 canonical／实际下载锁的 SHA、URL 映射、已完成命令和恢复状态。原生 wheel 另按官方 SHA 核对，下载来源写入独立记录。
 
 国内 Debian 模式使用所选同一 suite 的在线镜像，不能将其宣称为 `image-spec.json` 中的日期快照。实际系统包清单进入构建产物，最终可复现引用以发布后的镜像 digest 为准；Marin 基线和 Python 联合锁不因下载源改变。

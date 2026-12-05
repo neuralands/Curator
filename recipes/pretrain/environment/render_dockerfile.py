@@ -48,6 +48,7 @@ def render(  # noqa: PLR0913
     tuna_mirrors: bool = False,
     crater_egress_proxy: bool = False,
     apt_force_ipv4: bool = False,
+    prefetch_binary_wheels: bool = False,
 ) -> str:
     if not re.fullmatch(r"[0-9a-f]{40}", revision) or profile not in {"cpu", "cuda13"}:
         msg = "A build requires a full Git SHA and the cpu or cuda13 profile"
@@ -74,6 +75,9 @@ def render(  # noqa: PLR0913
         template = _with_crater_proxy(template, crater_mirror)
     if apt_force_ipv4:
         template = template.replace("apt-get ", "apt-get -o Acquire::ForceIPv4=true ")
+    template = template.replace(
+        "ARG PREFETCH_BINARY_WHEELS=0", f"ARG PREFETCH_BINARY_WHEELS={int(prefetch_binary_wheels)}", 1
+    )
     template = template.replace("ARG DEBIAN_SUITE=bookworm\n", "ARG DEBIAN_SUITE=" + debian_suite + "\n", 1)
     return template.replace("ARG CURATOR_REVISION\n", f"ARG CURATOR_REVISION={revision}\n", 1).replace(
         "ARG RUNTIME_PROFILE=cuda13\n", f"ARG RUNTIME_PROFILE={profile}\n", 1
@@ -103,6 +107,11 @@ def main() -> None:
         help="Use TUNA Debian/PyPI and the exact Marin wheel from its official GitHub branch; no Aliyun downloads",
     )
     parser.add_argument(
+        "--prefetch-binary-wheels",
+        action="store_true",
+        help="Prefetch frozen NVIDIA binary artifacts with resumable verified ranges before uv sync",
+    )
+    parser.add_argument(
         "--apt-force-ipv4",
         action="store_true",
         help="Restrict build-time APT downloads to IPv4 when the build network has no IPv6 route",
@@ -126,6 +135,7 @@ def main() -> None:
                 tuna_mirrors=args.tuna_mirrors,
                 crater_egress_proxy=args.crater_egress_proxy,
                 apt_force_ipv4=args.apt_force_ipv4,
+                prefetch_binary_wheels=args.prefetch_binary_wheels,
             )
         )
 

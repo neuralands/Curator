@@ -12,6 +12,8 @@ import subprocess
 import urllib.request
 from pathlib import Path
 
+from artifact_transport import download_ranges
+
 PYPI_URLS = {
     "https://pypi.org/simple": "https://mirrors.aliyun.com/pypi/simple",
     "https://files.pythonhosted.org/packages/": "https://mirrors.aliyun.com/pypi/packages/",
@@ -65,9 +67,9 @@ def retain_artifact(url: str, expected_sha256: str, destination: Path) -> dict:
     raise RuntimeError(msg) from last_error
 
 
-def _transport_files(original: dict[Path, bytes], mode: str) -> dict[str, bytes]:
+def _transport_files(original: dict[Path, bytes], mode: str, extra_urls: dict | None = None) -> dict[str, bytes]:
     transport = {}
-    mapping = TRANSPORT_URLS[mode]
+    mapping = {**TRANSPORT_URLS[mode], **(extra_urls or {})}
     for path, data in original.items():
         text = data.decode()
         if mapping:
@@ -81,6 +83,23 @@ def _transport_files(original: dict[Path, bytes], mode: str) -> dict[str, bytes]
                 raise ValueError(msg)
         transport[path.name] = text.encode()
     return transport
+
+
+def _prefetch_binary_wheels(here: Path) -> tuple[dict, list]:
+    if os.environ.get("CURATOR_BUILD_PREFETCH_BINARY_WHEELS", "0") != "1":
+        return {}, []
+    specification = json.loads((here / "image-spec.json").read_text())
+    settings = specification["artifact_range_download"]
+    baseline = json.loads((here / "marin-baseline.json").read_text())
+    cache = Path(os.environ.get("UV_CACHE_DIR", "/opt/build-cache/uv")).parent / "binary-prefetch"
+    mapping, receipts = {}, []
+    for name, source in baseline["nemo_binary_wheels"].items():
+        destination = cache / source["url"].rsplit("/", 1)[-1]
+        receipt = download_ranges(source["url"], destination, source["sha256"], settings)
+        receipts.append({"package": name, **receipt})
+        mapping[source["url"]] = destination.resolve().as_uri()
+        print(json.dumps({"prefetched_binary": name, **receipt}), flush=True)
+    return mapping, receipts
 
 
 def install(profile: str, *, directory: Path | None = None, output: Path | None = None) -> None:
@@ -97,7 +116,8 @@ def install(profile: str, *, directory: Path | None = None, output: Path | None 
     paths = [here / "uv.lock", here / "pyproject.toml"]
     original = {path: path.read_bytes() for path in paths}
     environment = dict(os.environ)
-    transport = _transport_files(original, mode)
+    local_urls, prefetched = _prefetch_binary_wheels(here) if profile == "cuda13" else ({}, [])
+    transport = _transport_files(original, mode, local_urls)
     mapping = TRANSPORT_URLS[mode]
     if mapping:
         environment["UV_DEFAULT_INDEX"] = mapping["https://pypi.org/simple"]
@@ -106,7 +126,8 @@ def install(profile: str, *, directory: Path | None = None, output: Path | None 
         "build_proxy_present": bool(environment.get("https_proxy") or environment.get("HTTPS_PROXY")),
         "canonical_lock_sha256": hashlib.sha256(original[paths[0]]).hexdigest(),
         "transport_lock_sha256": hashlib.sha256(transport["uv.lock"]).hexdigest(),
-        "url_mapping": mapping,
+        "url_mapping": {**mapping, **local_urls},
+        "prefetched_binaries": prefetched,
         "versions_and_hashes_unchanged": True,
         "canonical_files_restored": False,
         "completed_commands": 0,
