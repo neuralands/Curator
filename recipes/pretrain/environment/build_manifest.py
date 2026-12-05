@@ -9,10 +9,10 @@ import json
 import os
 import platform
 import subprocess
-import urllib.request
 from pathlib import Path
 
 import dupekit
+from install_runtime import retain_artifact
 
 from curator_pretrain.core.contracts import file_sha256
 from curator_pretrain.infra.environment import marin_baseline_report, wheel_identity
@@ -24,8 +24,8 @@ def _retain_native_wheel(output: Path, source: dict) -> None:
     destination = output / wheel["url"].rsplit("/", 1)[-1]
     output.mkdir(parents=True, exist_ok=True)
     if not destination.exists():
-        with urllib.request.urlopen(wheel["url"], timeout=60) as response, destination.open("xb") as stream:  # noqa: S310
-            stream.write(response.read())
+        receipt = retain_artifact(wheel["url"], wheel["sha256"], destination)
+        (output / "native-download.json").write_text(json.dumps(receipt, indent=2) + "\n")
     if file_sha256(destination) != wheel["sha256"]:
         msg = "Retained native wheel differs from the verified official artifact"
         raise ValueError(msg)
@@ -55,6 +55,7 @@ def main() -> None:
         msg = "The build must retain exactly the pinned Python and native dupekit wheels"
         raise ValueError(msg)
     commit = subprocess.check_output(["git", "-C", str(repository), "rev-parse", "HEAD"], text=True).strip()  # noqa: S603,S607
+    transport_path = args.output.parent / "transport.json"
     value = {
         "schema_version": "curator-runtime-v1",
         "source_commit": commit,
@@ -67,6 +68,7 @@ def main() -> None:
         "image_spec": specification,
         "declared_base_image": os.environ.get("CURATOR_BUILD_BASE_IMAGE", specification["python_image"]),
         "debian_suite": os.environ.get("CURATOR_BUILD_DEBIAN_SUITE", "bookworm"),
+        "transport": json.loads(transport_path.read_text()) if transport_path.is_file() else None,
         "build_tools": {
             tool: subprocess.check_output([tool, "--version"], text=True).strip()  # noqa: S603
             for tool in ("uv",)

@@ -1,0 +1,143 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Install the frozen runtime through optional mirrors, retaining canonical sources."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import urllib.request
+from pathlib import Path
+
+PYPI_URLS = {
+    "https://pypi.org/simple": "https://mirrors.aliyun.com/pypi/simple",
+    "https://files.pythonhosted.org/packages/": "https://mirrors.aliyun.com/pypi/packages/",
+}
+
+
+def artifact_urls(url: str) -> list[str]:
+    prefix = "https://files.pythonhosted.org/packages/"
+    if os.environ.get("CURATOR_BUILD_TRANSPORT") == "domestic" and url.startswith(prefix):
+        return [url.replace(prefix, PYPI_URLS[prefix], 1), url]
+    return [url]
+
+
+def _download_checked(url: str, temporary: Path, expected_sha256: str) -> str:
+    with urllib.request.urlopen(url, timeout=90) as response, temporary.open("wb") as out:  # noqa: S310
+        shutil.copyfileobj(response, out)
+    with temporary.open("rb") as source:
+        observed = hashlib.file_digest(source, "sha256").hexdigest()
+    if observed != expected_sha256:
+        msg = "Downloaded artifact differs from its canonical SHA-256"
+        raise ValueError(msg)
+    return observed
+
+
+def retain_artifact(url: str, expected_sha256: str, destination: Path) -> dict:
+    """Accept mirror bytes only when they match the canonical artifact digest."""
+    last_error: Exception | None = None
+    temporary = destination.with_suffix(destination.suffix + ".download")
+    for candidate in artifact_urls(url):
+        try:
+            observed = _download_checked(candidate, temporary, expected_sha256)
+            temporary.replace(destination)
+        except (OSError, ValueError) as error:
+            temporary.unlink(missing_ok=True)
+            last_error = error
+        else:
+            return {"canonical_url": url, "download_url": candidate, "sha256": observed}
+    msg = "All checksum-pinned artifact routes failed"
+    raise RuntimeError(msg) from last_error
+
+
+def _transport_files(original: dict[Path, bytes], mode: str) -> dict[str, bytes]:
+    transport = {}
+    for path, data in original.items():
+        text = data.decode()
+        if mode == "domestic":
+            for canonical, mirror in PYPI_URLS.items():
+                text = text.replace(canonical, mirror)
+            restored = text
+            for canonical, mirror in PYPI_URLS.items():
+                restored = restored.replace(mirror, canonical)
+            if restored.encode() != data:
+                msg = "Mirror mapping must change URLs only and be exactly reversible"
+                raise ValueError(msg)
+        transport[path.name] = text.encode()
+    return transport
+
+
+def install(profile: str, *, directory: Path | None = None, output: Path | None = None) -> None:
+    if profile not in {"cpu", "cuda13"}:
+        msg = "Select cpu or cuda13"
+        raise ValueError(msg)
+    here = directory or Path(__file__).resolve().parent
+    output = output or Path("/opt/curator-runtime")
+    output.mkdir(parents=True, exist_ok=True)
+    mode = os.environ.get("CURATOR_BUILD_TRANSPORT", "upstream")
+    if mode not in {"upstream", "domestic"}:
+        msg = "Build transport must be upstream or domestic"
+        raise ValueError(msg)
+    paths = [here / "uv.lock", here / "pyproject.toml"]
+    original = {path: path.read_bytes() for path in paths}
+    environment = dict(os.environ)
+    transport = _transport_files(original, mode)
+    if mode == "domestic":
+        environment["UV_DEFAULT_INDEX"] = PYPI_URLS["https://pypi.org/simple"]
+    receipt = {
+        "mode": mode,
+        "canonical_lock_sha256": hashlib.sha256(original[paths[0]]).hexdigest(),
+        "transport_lock_sha256": hashlib.sha256(transport["uv.lock"]).hexdigest(),
+        "url_mapping": PYPI_URLS if mode == "domestic" else {},
+        "versions_and_hashes_unchanged": True,
+        "canonical_files_restored": False,
+        "completed_commands": 0,
+        "status": "failed",
+    }
+    commands = [
+        ["uv", "sync", "--frozen", "--no-default-groups", "--only-group", "build"],
+        [
+            "uv",
+            "sync",
+            "--frozen",
+            "--no-default-groups",
+            "--group",
+            "build",
+            "--group",
+            "notebook",
+            "--group",
+            profile,
+            "--no-build-isolation",
+        ],
+        [
+            "uv",
+            "build",
+            "--wheel",
+            "--no-sources",
+            "--no-build-isolation",
+            "vendor/dupekit",
+            "--out-dir",
+            str(output / "wheels"),
+        ],
+    ]
+    try:
+        for path in paths:
+            path.write_bytes(transport[path.name])
+        for command in commands:
+            subprocess.run(command, cwd=here, env=environment, check=True)  # noqa: S603
+            receipt["completed_commands"] += 1
+        receipt["status"] = "installed"
+    finally:
+        for path, data in original.items():
+            path.write_bytes(data)
+        receipt["canonical_files_restored"] = all(path.read_bytes() == data for path, data in original.items())
+        (output / "transport.json").write_text(json.dumps(receipt, indent=2) + "\n")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--profile", choices=["cpu", "cuda13"], required=True)
+    install(parser.parse_args().profile)
