@@ -90,6 +90,8 @@ Crater 可加 `--crater-mirror --domestic-mirrors` 生成平台构建文件。`c
 
 阿里云不可用时改选 `--crater-mirror --tuna-mirrors --crater-egress-proxy`。`tuna_mirrors` 与 `domestic_mirrors` 互斥：前者使用清华 Debian／PyPI 地址，并从 Marin 官方 GitHub 的 `gh-pages/wheels` 读取同一个 Resiliparse wheel；canonical 锁中的版本和 SHA-256 保持不变。该分支会移动，实际下载必须通过已冻结的文件 SHA，不能仅凭版本号替换为 PyPI 的同名包。NVIDIA、PyTorch 等专用来源继续使用其锁定地址。
 
+Marin wheel 的允许下载地址登记在 [marin-baseline.json](environment/marin-baseline.json) 的 `sources.*.mirror_urls`，必须与 transport 配置同步。这里的 URL 仅表示批准的下载位置；校验器还检查归档 SHA（安装器保留时）以及固定的安装文件 SHA。新增地址不改变 canonical URL、包版本或原有文件哈希。2026-12-05 的实际构建已完成270包安装并通过 `uv pip check`；完整镜像仍需通过这些产物身份检查、打包及运行验收。
+
 若 APT 日志显示连接 IPv6 地址时 `Network is unreachable`，可加 `--apt-force-ipv4`。该布尔选项默认关闭；开启后只对两个构建阶段的 APT 下载设置 `Acquire::ForceIPv4=true`，不修改宿主机 DNS、代理例外或 IPv6 配置，也不取消 TLS 与仓库签名校验。DNS 仍需提供可达的 IPv4 地址。
 
 源码获取只 fetch 指定的完整提交，`depth=1` 表示不下载其祖先历史；使用 HTTP/1.1 并最多尝试两次，以减少代理连接的中断影响。成功后验证实际 Git HEAD 等于请求 SHA；TLS 和提交校验继续执行。两次仍失败时停止本次构建，不在失败目录发布镜像。
