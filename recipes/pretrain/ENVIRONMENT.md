@@ -86,15 +86,19 @@ crater image build dockerfile --file /absolute/output/l012.Dockerfile --name <im
 
 `revision` 固定源码；`profile` 选择运行组；输出文件和临时报告放仓库外。Crater 的 Dockerfile 构建应在非 Default 项目提交，平台负责向管理员管理的 Harbor 入库，**用户无需创建 Harbor 或申请管理员凭据**。CLI 申请 GPU 与发布镜像是独立操作。
 
-Crater 可加 `--crater-mirror --domestic-mirrors` 生成平台构建文件。`crater_mirror` 使用平台支持的 `python:3.12-slim` 基础镜像入口，实际 Python 与 Debian 系列仍需检查；`domestic_mirrors` 默认关闭，开启后使用阿里云 Debian／PyPI 下载入口。GitHub 仍使用原始 HTTPS 地址，由平台提供访问通道。
+Crater 新建的网页 Dockerfile 构建由平台自动提供 GitHub HTTPS 代理；CLI 的 Dockerfile 提交也已在构建 #49 实测通过。保留原始 `https://github.com/...` 地址，在每个需要下载的构建阶段保留不带默认值的 `ARG https_proxy`；无需填写代理地址、密码或重写 GitHub URL。失败后使用新标签重提，不能将旧失败记录当成新构建。镜像构建不需要先申请一张 GPU；运行 CUDA 验收时再申请单卡作业。
 
-阿里云不可用时改选 `--crater-mirror --tuna-mirrors --crater-egress-proxy`。`tuna_mirrors` 与 `domestic_mirrors` 互斥：前者使用清华 Debian／PyPI 地址，并从 Marin 官方 GitHub 的 `gh-pages/wheels` 读取同一个 Resiliparse wheel；canonical 锁中的版本和 SHA-256 保持不变。该分支会移动，实际下载必须通过已冻结的文件 SHA，不能仅凭版本号替换为 PyPI 的同名包。NVIDIA、PyTorch 等专用来源继续使用其锁定地址。
+Crater 推荐加 `--crater-mirror --tuna-mirrors` 生成平台构建文件。`crater_mirror` 使用平台支持的 `python:3.12-slim` 基础镜像入口，实际 Python 与 Debian 系列仍需检查；`tuna_mirrors` 选择清华下载入口。`domestic_mirrors` 是另一个可选的阿里云入口；两种镜像选项不能同时开启。GitHub 仍使用原始 HTTPS 地址，由平台提供访问通道。
+
+阿里云不可用时使用上述清华入口，无需额外启用手动代理。它从 Marin 官方 GitHub 的 `gh-pages/wheels` 读取同一个 Resiliparse wheel；canonical 锁中的版本和 SHA-256 保持不变。该分支会移动，实际下载必须通过已冻结的文件 SHA，不能仅凭版本号替换为 PyPI 的同名包。NVIDIA、PyTorch 等专用来源继续使用其锁定地址。
 
 Marin wheel 的允许下载地址登记在 [marin-baseline.json](environment/marin-baseline.json) 的 `sources.*.mirror_urls`，必须与 transport 配置同步。这里的 URL 仅表示批准的下载位置；校验器还检查归档 SHA（安装器保留时）以及固定的安装文件 SHA。新增地址不改变 canonical URL、包版本或原有文件哈希。2026-12-05 的实际构建已完成270包安装并通过 `uv pip check`；完整镜像仍需通过这些产物身份检查、打包及运行验收。
 
 若 APT 日志显示连接 IPv6 地址时 `Network is unreachable`，可加 `--apt-force-ipv4`。该布尔选项默认关闭；开启后只对两个构建阶段的 APT 下载设置 `Acquire::ForceIPv4=true`，不修改宿主机 DNS、代理例外或 IPv6 配置，也不取消 TLS 与仓库签名校验。DNS 仍需提供可达的 IPv4 地址。
 
 源码获取只 fetch 指定的完整提交，`depth=1` 表示不下载其祖先历史；使用 HTTP/1.1 并最多尝试两次，以减少代理连接的中断影响。成功后验证实际 Git HEAD 等于请求 SHA；TLS 和提交校验继续执行。两次仍失败时停止本次构建，不在失败目录发布镜像。
+
+大型仓库可以把源码获取单独构建成缓存镜像，再按发布后的 digest 继续安装。实际构建 #49 使用原始 GitHub URL、`--filter=blob:none` 和 sparse checkout：前者按需获取文件内容，后者只展开 `nemo_curator/`、`recipes/pretrain/` 以及 Git cone 模式保留的根目录文件；文档和测试目录未装入该缓存。`depth=1` 只取目标分支尖端的提交；因此从 `main` 拉取后仍须断言实际 HEAD 等于请求的完整40位 SHA，不能用移动的分支名代替版本。该次源码拉取约11秒，实际 Git tree 和 canonical 锁 SHA 也已核对。源码缓存只解决传输，不代表依赖安装或运行验收完成；应用需要其他目录时须显式加入 sparse 路径并重新验收。
 
 若构建端的 GitHub 通路不稳定，可使用[本地源码快照工具](environment/source_snapshot.py)，从已存在的 Git checkout 导出提交，并给 renderer 加 `--local-source`。该布尔选项默认关闭；开启后从真实 Docker 构建上下文读取源码与可选 wheel 缓存，取消构建中的 GitHub fetch。它**要求 Docker CLI 或支持完整上下文的构建器**；Crater 网页和当前 CLI 的 Dockerfile 编辑接口只接收 Dockerfile，不能单独粘贴含 `COPY` 的文件并假设本地文件已上传。
 
@@ -108,21 +112,23 @@ docker build --platform linux/amd64 --tag <private-image:new-tag> /absolute/new-
 
 快照中的 `source_commit` 固定真实 commit 对象，`source_tree` 固定 Git 跟踪文件的正文、路径及模式，`git_commit_object_base64` 保存真实 commit 对象的原始字节；还原时验证三者属于同一提交。`archive_sha256` 是完整压缩归档的 SHA-256，`archive_bytes` 是其字节数。压缩归档上限2GiB、解包内容上限4GiB，每个 Git 操作最多180秒；超限或不匹配都停止。还原必须保留符号链接，尤其是 `configs/` 中的来源配置链接；把链接展开成普通文件会改变 Git tree。还原目录必须为空，且最终 checkout 必须干净；只修改 HEAD 字符串不构成源码身份验证。归档只表示浅 checkout，未携带祖先历史。
 
-本地快照解决源码获取，不等于依赖完全离线，也不代替运行验收。运行镜像仍必须包含自己的 `/opt/Curator`、`/opt/venv` 和 build manifest。2026-12-05 已实际发布的是无 Aliyun 的工具链与固定 NVIDIA wheel 缓存；完整新运行镜像尚未发布。GitHub 归档的构建端传输和可调度 GPU 资源仍是本轮阻塞，不能把这些缓存镜像称为最终验收结果。
+本地快照解决源码获取，不等于依赖完全离线，也不代替运行验收。运行镜像仍必须包含自己的 `/opt/Curator`、`/opt/venv` 和 build manifest。2026-12-05 已实际发布无 Aliyun 的工具链、固定 NVIDIA wheel 缓存和绑定 `75ec17b5eb3c6d182aaa7e7d4583402d0a5a4a60` 的源码缓存；源码通过平台代理拉取，已无需本地上下文。完整环境正在独立构建，不能把这些缓存镜像称为最终验收结果。
 
-若 NVIDIA 大 wheel 的整包流因 TLS 中断反复重下，可加 `--prefetch-binary-wheels`；该布尔选项默认关闭，只在 `cuda13` 安装中执行。它复用已验收安装器的 Range 方法，从 `marin-baseline.json` 的 `nemo_binary_wheels` 取批准的 URL 和完整 SHA，先下载并验证，再临时将锁中的这两个下载地址映射到本地文件，继续执行 `uv sync --frozen`。包版本、索引身份和原始哈希不变，安装结束恢复 canonical 文件。预取缓存位于构建缓存目录，不复制进运行镜像；下载证据写入 `transport.json`。
+若 PyTorch 或 NVIDIA 大 wheel 的单流下载缓慢或因 TLS 中断反复重下，可加 `--prefetch-binary-wheels`；该布尔选项默认关闭。`cpu` 安装预取 canonical 锁中的唯一 PyTorch 直接 wheel；`cuda13` 另从 `marin-baseline.json` 的 `nemo_binary_wheels` 取两个 NVIDIA 二进制。它复用同一个 Range 下载器，核对原始 URL、完整 SHA 和真实分片响应，再临时将这些下载地址映射到本地文件，继续执行 `uv sync --frozen`。PyTorch 的版本、URL 和 SHA 直接从冻结锁读取，不另设一份版本参数；URL 中的 `%2B` 解码为缓存文件名中的 `+`。包版本、索引身份和原始哈希不变，安装结束恢复 canonical 文件。预取缓存位于构建缓存目录，不复制进运行镜像；下载证据写入 `transport.json`。已有合法缓存继续复用，缺少或歧义的 PyTorch wheel 定义会停止预取。
 
 分片参数统一位于 [image-spec.json](environment/image-spec.json) 的 `artifact_range_download`：`chunk_bytes=2097152` 是每片的最大字节数；`max_workers=16` 是单个文件的并发请求上限；`attempts_per_chunk=3` 是每片包含首次请求的总尝试次数；`timeout_seconds=40` 是单次请求的套接字超时秒数；`retry_delay_seconds=1` 是递增重试等待的基础秒数；`max_artifact_bytes=2147483648` 是服务端声明总大小的字节上限。各值必须为正整数。调整它们影响下载吞吐和资源，不改变整包哈希验收。服务端必须精确返回206及对应 `Content-Range`；缺片、长度变化或整包 SHA 不符都停止安装。
 
-已有冻结安装包时，可设置构建进程的 `CURATOR_BUILD_WHEELHOUSE` 为该只读缓存目录，默认不设置。安装器只复用文件名及完整 SHA 同时匹配 canonical 锁的文件；缺失文件继续走所选下载通路，已存在但哈希不符则停止。Marin 两个受保护的直接 wheel 只有复制到 `mirror_urls` 批准的容器内 `source-wheels` 路径后才允许离线安装；运行检查同时核对该归档的完整 SHA 和18个受保护文件 SHA，不能依赖容器外的源文件或符号链接。具体缓存 URL 只在安装期间写入临时锁，结束恢复 canonical 文件，来源和哈希写入 `transport.json`。虚拟环境应使用 copy 模式放在容器自己的 `/opt/venv`，源码保持 `/opt/Curator`，共享盘只提供构建输入及验证日志。
+已有冻结 wheel 时，可设置构建进程的 `CURATOR_BUILD_WHEELHOUSE` 为该只读缓存目录，默认不设置。安装器只复用文件名及完整 SHA 同时匹配 canonical 锁的 wheel；缺失文件继续走所选下载通路，已存在但哈希不符则停止，不因存在源码包缓存就切换为源码编译。Marin 两个受保护的直接 wheel 只有复制到 `mirror_urls` 批准的容器内 `source-wheels` 路径后才允许离线安装；运行检查同时核对该归档的完整 SHA 和18个受保护文件 SHA，不能依赖容器外的源文件或符号链接。
+
+uv0.13 的本地 wheel 锁使用 `source.path` 表示归档的绝对路径、`wheels[].filename` 表示归档文件名；远程 `source.url`／`wheels[].url` 不能直接填入 `file://`。安装器临时转换这两个字段及对应的依赖位置，保留全部包版本和归档 SHA；每个包只允许选择一个已校验的本地 wheel。canonical 锁与项目配置在成功或失败后恢复，原始下载来源、实际位置和哈希写入 `transport.json`。虚拟环境应使用 copy 模式放在容器自己的 `/opt/venv`，源码保持 `/opt/Curator`，共享盘只提供构建输入及验证日志。
 
 如果 Dockerfile 构建被平台中止，也可使用 CLI 支持的自定义作业快照：先准备含系统工具、冻结 uv 和指定源码的 bootstrap 镜像，在专属作业中安装完整环境，写 build manifest，并执行 CPU／GPU 验收；通过后运行 `crater job snapshot <作业名>`。待快照制作成功再停止原作业，并从新镜像验证自包含路径。bootstrap 镜像不表示完整环境已完成，挂载盘中的 virtualenv 或 editable 源码不会自动随快照保存。
 
-仅设置 `PIP_INDEX_URL` 不会替换 `uv.lock` 中已冻结的文件地址。固定的 uv0.13.0 尚不支持新版 proxy-index；[install_runtime.py](environment/install_runtime.py) 因此只在安装期间映射 PyPI 下载 URL，保持版本与 SHA-256 不变，结束或失败时恢复 canonical lock 和项目配置。先安装 build 组，再安装运行组和可选 notebook 组；不绕过源码包的构建依赖。`transport.json` 记录 canonical／实际下载锁的 SHA、URL 映射、已完成命令和恢复状态。原生 wheel 另按官方 SHA 核对，下载来源写入独立记录。
+仅设置 `PIP_INDEX_URL` 不会替换 `uv.lock` 中已冻结的文件地址。固定的 uv0.13.0 尚不支持新版 proxy-index；[install_runtime.py](environment/install_runtime.py) 因此在安装期间映射 PyPI 下载 URL，并为已校验的本地 wheel 使用上述 uv 格式，保持版本与 SHA-256 不变，结束或失败时恢复 canonical lock 和项目配置。先安装 build 组，再安装运行组和可选 notebook 组；不绕过源码包的构建依赖。`transport.json` 记录 canonical／实际下载锁的 SHA、URL 映射、已完成命令和恢复状态。原生 wheel 另按官方 SHA 核对，下载来源写入独立记录。
 
 国内 Debian 模式使用所选同一 suite 的在线镜像，不能将其宣称为 `image-spec.json` 中的日期快照。实际系统包清单进入构建产物，最终可复现引用以发布后的镜像 digest 为准；Marin 基线和 Python 联合锁不因下载源改变。
 
-若平台已提供本地构建出网代理，可另加 `--crater-egress-proxy`：`http_proxy`／`https_proxy` 只作为构建 ARG 使用当前平台的 `http://127.0.0.1:17892`，供 APT、pip、uv 的 RUN 下载命令共用，不写入运行镜像 ENV。先从该次构建的代理日志确认端口和可用性；普通 Docker／集群作业不应开启此选项。APT 更新任一源失败即停止，避免使用旧索引继续安装并掩盖 DNS 错误。
+`--crater-egress-proxy` 保留为旧平台的显式兼容选项，不是当前 Crater 构建的必需参数。仅在管理员确认该次构建需要此设置时启用：它将 `http_proxy`／`https_proxy` 构建 ARG 的默认值写为 `http://127.0.0.1:17892`，不写入运行镜像 ENV。当前正常路线使用平台注入值，不固定代理地址；普通 Docker／集群作业不应开启此兼容选项。APT 更新任一源失败即停止，避免使用旧索引继续安装并掩盖 DNS 错误。
 
 实际是否经过代理还取决于平台的 `NO_PROXY`；探针应使用与安装相同的路由和 TLS 校验。2026-12-05 的构建探针已验证清华／中科大／官方 Debian 和 PyPI 通路可达，但网络探针成功不等于完整镜像已安装、发布或完成运行验收。新的下载通路仍须完成实际安装、依赖检查及镜像运行验证。
 
