@@ -104,7 +104,9 @@ def _installed_baseline_errors(here: Path, baseline: dict, expected: dict, packa
     for name, specifier in expected.items():
         version = observed.get(canonicalize_name(name))
         if version is not None and version not in SpecifierSet(specifier):
-            errors.append(f"Installed package differs from Marin policy: {name}={version}, requires {specifier}")
+            errors.append(
+                f"Installed package differs from the L0-L2 compatibility policy: {name}={version}, requires {specifier}"
+            )
     for name, source in baseline["sources"].items():
         if canonicalize_name(name) in observed and not _verified_installed_wheel(name, source):
             errors.append(f"Installed {name} is not the verified Marin wheel; reinstall from the frozen runtime lock")
@@ -147,17 +149,21 @@ def _editable_source_errors(here: Path, locked: dict[str, list[dict]], observed:
 
 
 def marin_baseline_report(recipe: Path, packages: dict[str, str] | None = None) -> dict:
-    """Check the lock and observed packages against the fixed Marin data baseline."""
+    """Check semantic dependencies and the selected release, not Marin's workspace lock."""
     here = recipe / "environment"
     baseline = json.loads((here / "marin-baseline.json").read_text())
     lock = tomllib.loads((here / "uv.lock").read_text())
     locked: dict[str, list[dict]] = {}
     for package in lock["package"]:
         locked.setdefault(canonicalize_name(package["name"]), []).append(package)
-    expected = {name: "==" + value for name, value in baseline["shared_versions"].items()}
-    for group in ("marin_permitted_updates", "nemo_extension_compatibility"):
-        expected.update({name: value["specifier"] for name, value in baseline.get(group, {}).items()})
+    expected = dict(baseline["semantic_requirements"])
+    expected.update({name: value["specifier"] for name, value in baseline["runtime_compatibility"].items()})
     errors = []
+    errors.extend(
+        f"Required semantic dependency missing from the runtime lock: {name}"
+        for name in baseline["semantic_requirements"]
+        if canonicalize_name(name) not in locked
+    )
     errors.extend(
         f"Vendored Marin binding differs from the frozen source: {relative}"
         for relative, expected_sha in baseline.get("vendored_source_files", {}).items()
@@ -166,7 +172,9 @@ def marin_baseline_report(recipe: Path, packages: dict[str, str] | None = None) 
     for name, specifier in expected.items():
         for package in locked.get(canonicalize_name(name), []):
             if package["version"] not in SpecifierSet(specifier):
-                errors.append(f"Lock differs from Marin policy: {name}={package['version']}, requires {specifier}")
+                errors.append(
+                    f"Lock differs from the L0-L2 compatibility policy: {name}={package['version']}, requires {specifier}"
+                )
     for name, source in baseline["sources"].items():
         matches = locked.get(canonicalize_name(name), [])
         if (
@@ -190,6 +198,7 @@ def marin_baseline_report(recipe: Path, packages: dict[str, str] | None = None) 
         )
     return {
         "status": "failed" if errors else "passed",
+        "alignment": "marin-behavior",
         "marin_commit": baseline["marin_commit"],
         "reference_lockfile_sha256": baseline["reference_lock_sha256"],
         "baseline_sha256": file_sha256(here / "marin-baseline.json"),

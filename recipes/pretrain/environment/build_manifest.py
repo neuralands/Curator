@@ -45,8 +45,9 @@ def main() -> None:
     here = Path(__file__).resolve().parent
     repository = here.parents[2]
     specification = json.loads((here / "image-spec.json").read_text())
-    if platform.python_version() != specification["python"] or platform.machine() != "x86_64":
-        msg = "Runtime Python or architecture differs from the pinned image specification"
+    python_series = ".".join(platform.python_version_tuple()[:2])
+    if python_series != specification["python_series"] or platform.machine() != "x86_64":
+        msg = "Runtime requires the supported Python series and Linux amd64 wheel ABI"
         raise ValueError(msg)
     source = json.loads((here / "native-wheel.json").read_text())
     _check_native(dupekit)

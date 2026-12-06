@@ -49,6 +49,7 @@ def render(  # noqa: PLR0913
     crater_egress_proxy: bool = False,
     apt_force_ipv4: bool = False,
     prefetch_binary_wheels: bool = False,
+    notebook: bool = False,
     local_source: bool = False,
 ) -> str:
     if not re.fullmatch(r"[0-9a-f]{40}", revision) or profile not in {"cpu", "cuda13"}:
@@ -96,6 +97,7 @@ def render(  # noqa: PLR0913
     template = template.replace(
         "ARG PREFETCH_BINARY_WHEELS=0", f"ARG PREFETCH_BINARY_WHEELS={int(prefetch_binary_wheels)}", 1
     )
+    template = template.replace("ARG WITH_NOTEBOOK=0", f"ARG WITH_NOTEBOOK={int(notebook)}", 1)
     template = template.replace("ARG DEBIAN_SUITE=bookworm\n", "ARG DEBIAN_SUITE=" + debian_suite + "\n", 1)
     return template.replace("ARG CURATOR_REVISION\n", f"ARG CURATOR_REVISION={revision}\n", 1).replace(
         "ARG RUNTIME_PROFILE=cuda13\n", f"ARG RUNTIME_PROFILE={profile}\n", 1
@@ -112,7 +114,8 @@ def main() -> None:
         action="store_true",
         help="Use a verified local source context; requires a real Docker build context",
     )
-    parser.add_argument("--python-image", help="Platform-readable Python 3.12.16 base, including its sha256 digest")
+    parser.add_argument("--python-image", help="Platform-readable Python 3.12 base, including its sha256 digest")
+    parser.add_argument("--notebook", action="store_true", help="Include JupyterLab for interactive development")
     parser.add_argument(
         "--crater-mirror",
         action="store_true",
@@ -159,6 +162,7 @@ def main() -> None:
                 crater_egress_proxy=args.crater_egress_proxy,
                 apt_force_ipv4=args.apt_force_ipv4,
                 prefetch_binary_wheels=args.prefetch_binary_wheels,
+                notebook=args.notebook,
                 local_source=args.local_source,
             )
         )

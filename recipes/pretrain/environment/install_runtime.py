@@ -233,7 +233,9 @@ def _prefetch_binary_wheels(
     return mapping, receipts
 
 
-def install(profile: str, *, directory: Path | None = None, output: Path | None = None) -> None:
+def install(
+    profile: str, *, notebook: bool = False, directory: Path | None = None, output: Path | None = None
+) -> None:
     if profile not in {"cpu", "cuda13"}:
         msg = "Select cpu or cuda13"
         raise ValueError(msg)
@@ -256,6 +258,8 @@ def install(profile: str, *, directory: Path | None = None, output: Path | None 
         environment["UV_DEFAULT_INDEX"] = mapping["https://pypi.org/simple"]
     receipt = {
         "mode": mode,
+        "profile": profile,
+        "notebook": notebook,
         "build_proxy_present": bool(environment.get("https_proxy") or environment.get("HTTPS_PROXY")),
         "canonical_lock_sha256": hashlib.sha256(original[paths[0]]).hexdigest(),
         "transport_lock_sha256": hashlib.sha256(transport["uv.lock"]).hexdigest(),
@@ -276,8 +280,7 @@ def install(profile: str, *, directory: Path | None = None, output: Path | None 
             "--no-default-groups",
             "--group",
             "build",
-            "--group",
-            "notebook",
+            *(["--group", "notebook"] if notebook else []),
             "--group",
             profile,
             "--no-build-isolation",
@@ -310,4 +313,6 @@ def install(profile: str, *, directory: Path | None = None, output: Path | None 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--profile", choices=["cpu", "cuda13"], required=True)
-    install(parser.parse_args().profile)
+    parser.add_argument("--notebook", action="store_true", help="Include JupyterLab and its kernel for development")
+    args = parser.parse_args()
+    install(args.profile, notebook=args.notebook)
