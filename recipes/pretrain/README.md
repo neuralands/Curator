@@ -91,7 +91,7 @@ Megatron-LM 训练读取边界可能需要 `.bin/.idx`；正式数据版本仍�
 
 Crater外网下载失败时，在当前命令使用可信国内镜像；自定义wheel只使用[基线](environment/marin-baseline.json)登记的镜像。保持相同包版本、原始SHA和TLS校验，不为解决下载改变锁或替换算法。镜像尚未同步某版本时换镜像；数据/模型仍固定官方revision和内容校验。缓存、环境安装与日志均在仓库外，不改共享实例全局镜像配置。
 
-项目 PyArrow 约束仍为 `>=23,<24`；联合锁与 Marin 一致固定23.0.1。兼容性由同一锁和实际依赖检查确认，不能靠 `--no-deps` 混装解决。`environment-report --check-dependencies` 输出实际版本和构建身份；它不代替 NeMo/GPU 与数据层级验收。
+L0–L2默认使用不含Jupyter的批处理镜像；开发入口可选 `--notebook`。Marin对齐验收以实际处理行为为准，环境入口见[联合环境](ENVIRONMENT.md)。项目 PyArrow 约束仍为 `>=23,<24`；当前联合锁选择23.0.1，不要求所有通用依赖复制Marin workspace。兼容性由同一锁和实际依赖检查确认，不能靠 `--no-deps` 混装解决。`environment-report --check-dependencies` 输出实际版本和构建身份；它不代替 NeMo/GPU 与数据层级验收。
 
 下面所有 `/absolute/path/...` 和 `<...>` 都需要替换为真实路径或运行返回的身份。模板的 `tracking_root` 指向个人空间占位路径；Crater 使用已核实的 `/mnt/shared/user/<用户名>/...`。未经用户明确授权，`/mnt/shared/team/Data` 及其全部别名/后代路径只读，不向其中试写、建目录、同步或修改权限。团队 eval 的约定位置是 `/mnt/shared/team/Data/Curator/eval_bench`；路径约定不构成写授权，具体任务获准的操作也不能扩大到 L0–L4 或其他目录。recipe 的不可变快照以 ArtifactRef 指向个人 `tracking/sources` 或 `tracking/artifacts`；目录名不会自动授予等级。数据、模型、checkpoint 和运行结果均位于源码仓库外。
 
