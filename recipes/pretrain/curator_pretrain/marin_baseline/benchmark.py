@@ -28,10 +28,10 @@ BATCH_ROWS = 1024
 
 def run_nemo(config_path: Path, output: Path, until: str) -> dict:
     """Keep NeMo's executor, artifact validation and fixed reference-Pool gate."""
-    from curator_pretrain.orchestration.pipeline import MainPipeline
-
     config = load_config(config_path)
     started = time.perf_counter()
+    from curator_pretrain.orchestration.pipeline import MainPipeline
+
     output = output.expanduser().resolve()
     if output.exists():
         msg = "A benchmark report directory must be fresh"

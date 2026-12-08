@@ -48,9 +48,14 @@ NuminaMath 等示例语料。Zephyr 支持的格式由上游 Reader 读取。上
 关键安装步骤：
 
 ```sh
-uv pip install --python /path/to/python -r recipes/pretrain/environment/marin-cpu.txt
-uv pip install --python /path/to/python -e recipes/pretrain
+uv --no-config pip install --python /path/to/python -r recipes/pretrain/environment/marin-cpu.txt
+uv --no-config pip install --python /path/to/python -e recipes/pretrain
 ```
+
+`--no-config` 在这条独立路线中是必需的：NeMo 根项目的 UV overrides 会把
+`huggingface-hub` 强制改为 `<1`，覆盖 Marin Rigging 所需的 `>=1.21.0`，即使输入
+清单写了更高版本也会发生。CPU 清单固定为上游使用的 `1.21.0`，不继承该覆盖。
+重新生成锁时同样使用 `uv --no-config pip compile`，并核对 `.txt` 满足 `.in`。
 
 关键执行步骤：
 

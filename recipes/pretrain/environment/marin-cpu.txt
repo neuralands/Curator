@@ -3,6 +3,7 @@ aiohappyeyeballs==2.7.1
 aiohttp==3.14.5
 aioitertools==0.13.0
 aiosignal==1.4.0
+annotated-doc==0.0.7
 annotated-types==0.8.0
 anyio==4.16.0
 attrs==26.1.0
@@ -41,7 +42,7 @@ hf-xet==1.8.0
 httpcore==1.0.9
 httptools==0.9.0
 httpx==0.29.0
-huggingface-hub==0.36.2
+huggingface-hub==1.21.0
 humanfriendly==10.1
 idna==3.21
 jax==0.11.1
@@ -49,6 +50,8 @@ jaxlib==0.11.1
 jmespath==1.1.0
 marin-dupekit-native @ https://files.pythonhosted.org/packages/3d/cc/b6e03e90b5d6fe5b37749d906e2f86e92cb45c47b04c3a0e8f2c77c41433/marin_dupekit_native-0.1.14.dev44059082845-cp312-abi3-manylinux_2_28_x86_64.whl#sha256=6324205e4408c499550bdefdc49e4a6911d1e6eefe8042d764d90753c87b0edd
 marin-iris-native @ https://files.pythonhosted.org/packages/38/df/4aabb1000761e9703eaa066b91e2ba00be29d5127736b26438e9a064dbd3/marin_iris_native-0.1.17.dev44059082845-cp312-abi3-manylinux_2_28_x86_64.whl#sha256=4c3ab275b27eac301b149f3291400b81dca455da9eaa448647d2324cf5a666d7
+markdown-it-py==4.3.0
+mdurl==0.1.2
 mergedeep==1.3.4
 ml-dtypes==0.7.0
 msgspec==0.20.0
@@ -63,7 +66,7 @@ polars==1.42.1
 polars-runtime-32==1.42.1
 propcache==0.5.4
 proto-plus==1.29.0
-protobuf==7.36.2
+protobuf==6.33.6
 psutil==7.2.2
 pyarrow==23.0.1
 pyasn1==0.6.5
@@ -71,6 +74,7 @@ pyasn1-modules==0.4.2
 pycparser==3.12
 pydantic==2.14.4
 pydantic-core==2.50.5
+pygments==2.21.0
 pyjwt==2.15.1
 pyqwest==0.6.2
 python-dateutil==2.9.0.post0
@@ -79,15 +83,18 @@ pyyaml==6.0.4
 regex==2026.12.6
 requests==2.34.2
 requests-oauthlib==2.0.0
+rich==15.0.0
 s3fs==2026.9.0
 scipy==1.18.1
+shellingham==1.5.4
 six==1.17.0
 sqlalchemy==2.1.10
 starlette==1.10.0
-substrait==0.24.2
+substrait==0.26.0
 tabulate==0.10.0
 toml==0.10.2
 tqdm==4.70.1
+typer==0.25.1
 typing-extensions==4.16.0
 typing-inspect==0.9.0
 typing-inspection==0.4.5

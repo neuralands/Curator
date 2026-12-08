@@ -56,12 +56,17 @@ def activate(root: Path, scratch: Path) -> dict:
     os.environ["MARIN_PREFIX"] = str(scratch.parent)
     os.environ["MARIN_TEMP_PREFIX"] = str(scratch)
     packages = {}
-    for name in ("numpy", "pyarrow", "marin-dupekit-native", "polars", "jax", "vortex-data"):
+    for name in ("numpy", "pyarrow", "marin-dupekit-native", "polars", "jax", "vortex-data", "huggingface-hub"):
         try:
             packages[name] = importlib.metadata.version(name)
         except importlib.metadata.PackageNotFoundError as exc:
             msg = f"Missing Marin CPU runtime dependency: {name}; see MARIN_CPU.md"
             raise ContractError(msg) from exc
+    from packaging.version import Version
+
+    if not Version("1.21.0") <= Version(packages["huggingface-hub"]) < Version("2"):
+        msg = "Marin Rigging requires the Hugging Face 1.x API (>=1.21); install the CPU lock with uv --no-config"
+        raise ContractError(msg)
     importlib.import_module("marin.datakit.normalize")
     importlib.import_module("marin.datakit.decon")
     return {"commit": MARIN_COMMIT, "source_root": str(root), "trees": lock["trees"], "packages": packages}
