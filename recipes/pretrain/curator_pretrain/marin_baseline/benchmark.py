@@ -80,9 +80,19 @@ def run_nemo(config_path: Path, output: Path, until: str) -> dict:
             result=result,
             outputs=[],
         )
+        if not result["artifacts"]:
+            msg = "NeMo completed without a verified output artifact"
+            raise ContractError(msg)  # noqa: TRY301
         for ref in result["artifacts"]:
             folder = pipeline.store.root / ref["relative_path"]
-            pipeline.store.verify(pipeline.store.resolve(ref["artifact_id"]))
+            metadata = pipeline.store.verify(pipeline.store.resolve(ref["artifact_id"]))["metadata"]
+            if (
+                metadata.get("level") != ("L2" if until == "decontam" else "L1")
+                or (until == "normalize" and metadata.get("normalization_order_status") != "completed")
+                or (until in {"dedup", "decontam"} and metadata.get("deduplication_status") != "completed")
+            ):
+                msg = f"Verified NeMo output did not reach the requested {until} boundary"
+                raise ContractError(msg)  # noqa: TRY301
             journal.report["outputs"].append(str(folder / "data"))
     except BaseException as exc:
         journal.report.update(status="failed", error=f"{type(exc).__name__}: {exc}")
@@ -104,7 +114,11 @@ def _output_rows(report: dict) -> Iterator[dict]:
         msg = "A completed benchmark needs output paths"
         raise ContractError(msg)
     for source, directory in locations:
-        for path in sorted(directory.glob("*.parquet")):
+        paths = sorted(directory.glob("*.parquet"))
+        if not directory.is_dir() or not paths:
+            msg = f"Benchmark outputs are missing; zero existing files is not a verified empty corpus: {directory}"
+            raise ContractError(msg)
+        for path in paths:
             with pq.ParquetFile(path) as parquet:
                 columns = ["id", "text"] + (["trace_source_id"] if source is None else [])
                 for batch in parquet.iter_batches(columns=columns, batch_size=1024, use_threads=False):
