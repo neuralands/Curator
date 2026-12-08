@@ -23,14 +23,12 @@ httpx>=0.28.1
 huggingface-hub>=1.21.0
 humanfriendly>=10.0
 jax==0.11.1
-marin-iris-native>=0.1.17.dev44059082845
 msgspec==0.20.0
 msgspec>=0.18.0
 msgspec>=0.20.0
 numpy==2.3.5
 numpy>=2.0
 packaging>=24
-polars>=1.41.0
 protobuf>=5.0
 psutil>=7.2.2
 pyarrow==23.0.1
@@ -50,9 +48,11 @@ starlette>=0.50.0
 tabulate>=0.9.0
 typing-extensions>=4.0
 uvicorn[standard]>=0.23.0
-vortex-data>=0.61.0
-xxhash>=3.4
 zstandard>=0.18.0
 zstandard>=0.22
 zstandard>=0.22.0
 marin-dupekit-native @ https://files.pythonhosted.org/packages/3d/cc/b6e03e90b5d6fe5b37749d906e2f86e92cb45c47b04c3a0e8f2c77c41433/marin_dupekit_native-0.1.14.dev44059082845-cp312-abi3-manylinux_2_28_x86_64.whl#sha256=6324205e4408c499550bdefdc49e4a6911d1e6eefe8042d764d90753c87b0edd
+marin-iris-native @ https://files.pythonhosted.org/packages/38/df/4aabb1000761e9703eaa066b91e2ba00be29d5127736b26438e9a064dbd3/marin_iris_native-0.1.17.dev44059082845-cp312-abi3-manylinux_2_28_x86_64.whl#sha256=4c3ab275b27eac301b149f3291400b81dca455da9eaa448647d2324cf5a666d7
+polars==1.42.1
+vortex-data==0.61.0
+xxhash==3.6.0

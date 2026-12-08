@@ -1,5 +1,7 @@
 # 预训练数据与组件贡献指南
 
+> **本分支的 Marin 原生 CPU 对照路线**：见 [运行、参数与速度比较说明](MARIN_CPU.md)。新增 `run-marin`；现有 NeMo `run` 保留，结果一致性通过后再解释耗时。
+
 **第一次使用：[从 L0 开始的操作顺序、默认规则、可选过滤与陷阱](START_HERE.md)。** 下文按数据、组件和基础设施贡献说明接口与交付要求；参数集中在 [PARAMETERS.md](PARAMETERS.md)，逐层标签集中在 [LAYERS.md](LAYERS.md)。
 
 **准备贡献：[先查你的配置和代码应该改在哪里](#contribution-locations)。** 模块分工、已落地目录和兼容入口见 [仓库设计说明](REPOSITORY_DESIGN.md)；目录迁移与实际功能、规模验收分别报告。

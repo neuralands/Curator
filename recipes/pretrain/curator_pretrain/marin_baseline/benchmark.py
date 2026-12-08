@@ -15,6 +15,7 @@ import pyarrow.parquet as pq
 from curator_pretrain.core.contracts import ContractError, digest, file_sha256
 from curator_pretrain.marin_baseline.tracking import Journal, save_json
 from curator_pretrain.orchestration.config import load_config
+from curator_pretrain.registry.profiles import common_policy, source_profile
 from curator_pretrain.stages.s01_normalize.source_adapter import source_inventory
 
 if TYPE_CHECKING:
@@ -30,6 +31,7 @@ def run_nemo(config_path: Path, output: Path, until: str) -> dict:
     from curator_pretrain.orchestration.pipeline import MainPipeline
 
     config = load_config(config_path)
+    started = time.perf_counter()
     output = output.expanduser().resolve()
     if output.exists():
         msg = "A benchmark report directory must be fresh"
@@ -41,10 +43,14 @@ def run_nemo(config_path: Path, output: Path, until: str) -> dict:
         {
             "backend": "nemo",
             "config": config,
+            "policy": common_policy(config),
+            "sources": config["sources"],
+            "source_policies": {s["source_id"]: source_profile(config, s["source_id"]) for s in config["sources"]},
             "source_files": {s["source_id"]: source_inventory(s) for s in config["sources"]},
             "eval_manifest_sha256": config.get("eval_manifest_sha256"),
             "reference_pool_artifact_id": config["dedup"].get("reference_pool_artifact_id"),
         },
+        started=started,
     )
     try:
         pipeline = MainPipeline(config)
@@ -106,7 +112,7 @@ def _output_rows(report: dict) -> Iterator[dict]:
                         yield {"source": source or row["trace_source_id"], "id": row["id"], "text": row["text"]}
 
 
-def compare(marin_path: Path, nemo_path: Path, output: Path) -> dict:  # noqa: C901
+def compare(marin_path: Path, nemo_path: Path, output: Path) -> dict:
     left, right = json.loads(marin_path.read_text()), json.loads(nemo_path.read_text())
     if output.exists():
         msg = "Comparison output must be fresh"
@@ -135,19 +141,7 @@ def compare(marin_path: Path, nemo_path: Path, output: Path) -> dict:  # noqa: C
             db.commit()
             counts.append(count)
         differences = db.execute("SELECT COUNT(*), COALESCE(SUM(ABS(n)),0) FROM docs WHERE n != 0").fetchone()
-    reasons = []
-    if left["identity"]["source_files"] != right["identity"]["source_files"]:
-        reasons.append("raw_input_inventory_differs")
-    if left["status"] != right["status"]:
-        reasons.append("different_layer_boundary")
-    if left["identity"].get("eval_manifest_sha256") != right["identity"].get("eval_manifest_sha256"):
-        reasons.append("different_eval_scope")
-    if left["identity"].get("reference_pool") != right["identity"].get("reference_pool"):
-        reasons.append("different_frozen_reference_pool")
-    if differences[0]:
-        reasons.append("retained_document_multisets_differ")
-    if any(left["host"].get(key) != right["host"].get(key) for key in ("hostname", "cpu_affinity")):
-        reasons.append("host_or_cpu_affinity_differs")
+    reasons = _comparison_reasons(left, right, differences[0])
     result = {
         "schema": "l012-speed-comparison-v1",
         "status": "comparable_outputs" if not reasons else "not_a_valid_speedup_claim",
@@ -165,6 +159,26 @@ def compare(marin_path: Path, nemo_path: Path, output: Path) -> dict:  # noqa: C
     }
     save_json(output / "comparison.json", result)
     return result
+
+
+def _comparison_reasons(left: dict, right: dict, differing_keys: int) -> list[str]:
+    reasons = []
+    if left["identity"]["source_files"] != right["identity"]["source_files"]:
+        reasons.append("raw_input_inventory_differs")
+    for key in ("policy", "source_policies", "sources"):
+        if left["identity"].get(key) != right["identity"].get(key):
+            reasons.append("different_" + key)
+    if left["status"] != right["status"]:
+        reasons.append("different_layer_boundary")
+    if left["identity"].get("eval_manifest_sha256") != right["identity"].get("eval_manifest_sha256"):
+        reasons.append("different_eval_scope")
+    if left["identity"].get("reference_pool") != right["identity"].get("reference_pool"):
+        reasons.append("different_frozen_reference_pool")
+    if differing_keys:
+        reasons.append("retained_document_multisets_differ")
+    if any(left["host"].get(key) != right["host"].get(key) for key in ("hostname", "cpu_affinity")):
+        reasons.append("host_or_cpu_affinity_differs")
+    return reasons
 
 
 def main(argv: list[str] | None = None) -> int:

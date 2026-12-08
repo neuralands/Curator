@@ -24,8 +24,9 @@ Exact，不会免除 Global Exact 或 Decontam。16 个 fuzzy 保留来源仍参
 
 正文、ID、代表选择、空白处理及大小簇算法均不由新 Python 内存算法重写。来源转换
 继续复用项目已经迁入并配置的 Marin 方法，**不是重新运行上游下载任务**；不会下载
-NuminaMath 等示例语料。Zephyr 支持的格式由上游 Reader 读取；额外的原始封装格式
-使用现有来源 Reader 做薄适配，其开销记录在 `source_prepare`。
+NuminaMath 等示例语料。Zephyr 支持的格式由上游 Reader 读取。上游 Reader 不支持的 WARC/HTML 等封装
+先保留 L0，明确停止；须接入该来源原生 Marin 的下载/提取转换后再 Normalize，
+不自动用 NeMo 提取器替代，不声称已经覆盖这些额外原始格式。来源准备开销单独计时。
 
 ## 环境与运行
 
@@ -62,8 +63,7 @@ curator-pretrain run-marin --config /personal/main.json --marin-root /personal/m
 上一次的步骤结果。失败结果和日志保留，修复后换新输出目录。
 
 边界选择：`normalize` 完成 L1；`dedup` 只完成去重，仍是 L1；`decontam` 才能完成
-L2。L2 无新评分、无聚类、无 Qwen 训练分词。没有实际封存的 eval union 时，保留
-已计算结果并明确失败，不能生成“已去污 L2”。不会以少量模拟题替代正式 eval。
+L2。L2 无新评分、无聚类、无 Qwen 训练分词。没有实际封存的 eval union 时，在算法执行前明确失败，不能生成“已去污 L2”。不会以少量模拟题替代正式 eval。
 
 默认使用上游 Fray `LocalClient`，Zephyr worker 在一个进程内以线程运行，这是上游
 本地模式。Iris 任务中由上游 `current_client()` 自动选择分布式客户端。**Crater
@@ -73,7 +73,7 @@ L2。L2 无新评分、无聚类、无 Qwen 训练分词。没有实际封存的
 ## 参数在哪里、表示什么
 
 语义参数继续读主配置所选择的
-[`01-ingestion-normalization.json`](configs/stages/01-ingestion-normalization.json)、
+[`01-normalize.json`](configs/stages/01-normalize.json)、
 [`02-clean-dedup-decontam.json`](configs/stages/02-clean-dedup-decontam.json) 和
 [`marin-profiles.json`](configs/sources/marin-profiles.json)。各来源的字段、正文构造、
 `bare`、`drop_fields`、源内 `dedup_mode` 由
@@ -137,6 +137,9 @@ python -m curator_pretrain.marin_baseline.benchmark compare --marin-report /pers
 不能把一次只完成 L1 和另一次完成 L2 的时间相除。
 
 `run.json` 记录输入 SHA、源码身份、有效配置、依赖版本、主机、逐步骤 wall time。
+这里顺序提交各阶段，阶段内部由原生 Zephyr 并行；不把单机本地模式的耗时称为
+Marin 生产集群的调度表现。NeMo 专用的 `execution/limits/automation` 设置不用于
+原生路线的行数截断或 worker 调度；后者由单独的 `marin-cpu.json` 控制。
 原生 `algorithm` 时间包含上游算法自己的读写；项目封存、来源准备、标签、证据另列。
 NeMo operation 时间包含其既有追踪/校验，报告不冒称这些是纯 kernel 时间。
 

@@ -12,12 +12,10 @@ import pyarrow.parquet as pq
 
 from curator_pretrain.core.contracts import ContractError, digest
 from curator_pretrain.registry.source_recipes import require_source_recipe
-from curator_pretrain.stages.s01_normalize.source_adapter import read_raw_records
 from curator_pretrain.stages.s01_normalize.source_preparation import SourcePrepareFunction
-from curator_pretrain.stages.s01_normalize.source_readers import ReaderOptions
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Iterator
+    from collections.abc import Callable, Iterable, Iterator
 
 
 def write_rows(
@@ -55,6 +53,7 @@ def write_rows(
 EVIDENCE = pa.schema(
     [
         ("raw_record_id", pa.string()),
+        ("raw_file_sha256", pa.string()),
         ("raw_locator", pa.large_string()),
         ("source_id", pa.string()),
         ("content_id", pa.string()),
@@ -76,40 +75,48 @@ def prepare_file(task: dict) -> dict:
 
     source, item = task["source"], task["file"]
     recipe = require_source_recipe(source)
+    if recipe["transform"]["name"] != "marin_source_preparation":
+        msg = "Custom source-preparation code is outside the pinned Marin baseline"
+        raise ContractError(msg)
     transform = SourcePrepareFunction(recipe["transform"]["parameters"])
     policy = task["policy"]
     normalize = _make_normalize_fn(
-        source["text_field"], source.get("id_field") or "__absent_id__", policy["bare"], tuple(policy["drop_fields"])
+        source["text_field"], source.get("id_field"), policy["bare"], tuple(policy["drop_fields"])
     )
     compact = _make_whitespace_compactor(policy["max_whitespace_run_chars"])
     evidence = Path(task["output"]) / "lineage" / f"{item['file_order']:06d}.parquet"
     prepared = Path(task["output"]) / "inputs" / f"{item['file_order']:06d}.parquet"
     evidence.parent.mkdir(parents=True, exist_ok=True)
-    pending, count, accepted = [], 0, 0
+    pending, count, accepted, errors = [], 0, 0, 0
     with pq.ParquetWriter(evidence, EVIDENCE, compression="zstd") as writer:
 
         def records() -> Iterator[dict[str, Any]]:
-            nonlocal count, accepted
+            nonlocal count, accepted, errors
             for locator, payload, issue in _raw_rows(task):
                 result = transform(payload, issue)
-                reason = getattr(result.issue, "reason", str(result.issue)) if result.issue else None
-                candidate, cid = result.payload, None
-                if reason is None:
-                    value = candidate.get(source["text_field"])
-                    # This is exactly upstream has_text's string-conversion rule.
-                    if value is None or not _text_from_value(value).strip():
-                        reason = "missing_or_blank_text"
-                    else:
-                        cid = compact(normalize(candidate))["id"]
+                candidate = result.payload
+                cid, reason, is_error = _source_decision(
+                    result, source["text_field"], normalize, compact, _text_from_value
+                )
                 count += 1
                 accepted += reason is None
+                errors += is_error
                 pending.append(
                     {
-                        "raw_record_id": "raw_" + digest({"file": item["sha256"], "locator": locator}),
+                        "raw_record_id": "raw_"
+                        + digest(
+                            {
+                                "source": source["source_id"],
+                                "revision": source["revision"],
+                                "file": item["sha256"],
+                                "locator": locator,
+                            }
+                        ),
+                        "raw_file_sha256": item["sha256"],
                         "raw_locator": json.dumps(locator, sort_keys=True),
                         "source_id": source["source_id"],
                         "content_id": cid,
-                        "decision": "prepared" if reason is None else "rejected",
+                        "decision": "error" if is_error else "prepared" if reason is None else "rejected",
                         "reason": reason,
                         "payload_json": json.dumps(payload, ensure_ascii=True, default=str),
                     }
@@ -129,6 +136,9 @@ def prepare_file(task: dict) -> dict:
                 pass
         if pending:
             writer.write_table(pa.Table.from_pylist(pending, schema=EVIDENCE))
+    if errors:
+        msg = f"Source construction produced {errors} errors; complete evidence retained at {evidence}"
+        raise ContractError(msg)
     return {
         "file_order": item["file_order"],
         "rows": count,
@@ -140,21 +150,17 @@ def prepare_file(task: dict) -> dict:
 
 
 def _raw_rows(task: dict) -> Iterator[tuple[dict, object, object]]:
-    if task["native_reader"]:
-        from zephyr.readers import load_file
+    from zephyr.readers import load_file
 
-        item = task["file"]
-        path = Path(task["raw"]) / "raw" / f"{item['file_order']:06d}-{item['name']}"
-        for index, row in enumerate(load_file(str(path))):
-            yield {"file_order": item["file_order"], "file": item["name"], "row_index": index}, row, None
-    else:
-        yield from read_raw_records(
-            Path(task["raw"]),
-            [task["file"]],
-            source=task["source"],
-            options=ReaderOptions(enforce_file_budget=False),
-            extract=task["extract"],
-        )
+    item = task["file"]
+    path = Path(task["raw"]) / "raw" / f"{item['file_order']:06d}-{item['name']}"
+    if path.suffix == ".parquet":
+        from curator_pretrain.stages.s01_normalize.source_readers import reject_eval_reference
+
+        with pq.ParquetFile(path) as parquet:
+            reject_eval_reference(parquet)
+    for index, row in enumerate(load_file(str(path))):
+        yield {"file_order": item["file_order"], "file": item["name"], "row_index": index}, row, None
 
 
 def evidence_for_shard(task: dict) -> dict:  # noqa: C901
@@ -239,3 +245,76 @@ def evidence_for_shard(task: dict) -> dict:  # noqa: C901
             dw.write_table(pa.Table.from_pylist(decisions, schema=columns))
             rw.write_table(pa.Table.from_pylist(rejected, schema=body_schema))
     return {"input": task["input"], "rows": total, "retained": kept, "rejected": total - kept}
+
+
+def _source_decision(
+    result: object, field: str, normalize: Callable, compact: Callable, text_value: Callable
+) -> tuple:
+    reason = getattr(result.issue, "reason", str(result.issue)) if result.issue else None
+    cid = None
+    if reason is None:
+        value = result.payload.get(field)
+        if value is None or not text_value(value).strip():
+            reason = "missing_or_blank_text"
+        else:
+            cid = compact(normalize(result.payload))["id"]
+    return cid, reason, getattr(result.issue, "outcome", "reject") == "error"
+
+
+EVAL_REFERENCE_SCHEMA = pa.schema(
+    [
+        ("id", pa.string()),
+        ("text", pa.large_string()),
+        ("record_id", pa.string()),
+        ("reference_id", pa.string()),
+        ("benchmark", pa.string()),
+        ("split", pa.string()),
+        ("revision", pa.string()),
+    ],
+    metadata={b"curator_pretrain.data_role": b"evaluation_reference"},
+)
+
+
+def freeze_eval_original(source: Path, entry: dict, root: Path) -> Path:
+    import shutil
+
+    from curator_pretrain.core.contracts import file_sha256
+
+    if file_sha256(source) != entry["sha256"]:
+        msg = "Eval bytes changed before extraction"
+        raise ContractError(msg)
+    destination = root / "originals" / f"{entry['sha256']}.parquet"
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    if not destination.exists():
+        shutil.copyfile(source, destination)
+    if file_sha256(destination) != entry["sha256"]:
+        msg = "Evaluation input changed while it was being frozen"
+        raise ContractError(msg)
+    return destination
+
+
+def protected_eval_rows(
+    path: Path, entry: dict, require_match: bool, ngram: object, batch_rows: int
+) -> Iterator[dict]:
+    from marin.datakit.decon import _bloom_hash, _document_overlap_and_matches, _extract_features
+
+    with pq.ParquetFile(path) as parquet:
+        for batch in parquet.iter_batches(
+            batch_size=batch_rows, columns=[entry["record_id_field"], entry["text_field"]]
+        ):
+            for row in batch.to_pylist():
+                text = row[entry["text_field"]]
+                hashes = {_bloom_hash(feature) for feature in _extract_features(text, ngram)}
+                if require_match and (not hashes or not _document_overlap_and_matches(text, hashes, ngram)[1]):
+                    msg = "A required eval record has no matchable self-feature; repair its declared extraction policy"
+                    raise ContractError(msg)
+                record_id = row[entry["record_id_field"]]
+                yield {
+                    "id": digest({"reference_id": entry["reference_id"], "record_id": record_id}),
+                    "text": text,
+                    "record_id": record_id,
+                    "reference_id": entry["reference_id"],
+                    "benchmark": entry["dataset_id"],
+                    "split": entry["split"],
+                    "revision": entry["revision"],
+                }

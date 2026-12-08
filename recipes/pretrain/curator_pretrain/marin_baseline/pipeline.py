@@ -6,26 +6,33 @@ from __future__ import annotations
 import json
 import logging
 import shutil
+import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-import pyarrow as pa
 import pyarrow.parquet as pq
 
 from curator_pretrain.core.contracts import LEVEL_SCHEMA_VERSION, MARIN_COMMIT, ContractError, digest, file_sha256
 from curator_pretrain.core.file_labels import write_file_labels
 from curator_pretrain.core.labels import write_source_file_labels
-from curator_pretrain.marin_baseline.records import evidence_for_shard, prepare_file, write_rows
+from curator_pretrain.marin_baseline.records import (
+    EVAL_REFERENCE_SCHEMA,
+    evidence_for_shard,
+    freeze_eval_original,
+    prepare_file,
+    protected_eval_rows,
+    write_rows,
+)
 from curator_pretrain.marin_baseline.runtime import activate
 from curator_pretrain.marin_baseline.tracking import Journal, save_json
 from curator_pretrain.registry.eval_catalog import check_eval_manifest
 from curator_pretrain.registry.profiles import common_policy, source_profile
-from curator_pretrain.registry.source_recipes import needs_raw_text, validate_source_scope
+from curator_pretrain.registry.source_recipes import validate_source_scope
 from curator_pretrain.shared.paths import REPOSITORY
 from curator_pretrain.stages.s01_normalize.source_adapter import source_inventory
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator
+    from collections.abc import Callable
 
     from experiments.datakit.global_exact_dedup import GlobalExactDedupData
     from marin.processing.classification.deduplication.cluster_verify import ClusterVerifiedFuzzyDupsAttrData
@@ -69,6 +76,7 @@ class MarinPipeline:
     """Fresh native executions; no in-memory reference dedup or GPU fallback."""
 
     def __init__(self, config: dict, *, marin_root: Path, output: Path, settings: dict):
+        started = time.perf_counter()
         output = output.expanduser().resolve()
         if output.is_relative_to(REPOSITORY) or output.exists():
             msg = "Use a fresh output directory outside the source repository"
@@ -111,20 +119,32 @@ class MarinPipeline:
             "runtime": runtime,
             "settings": settings,
             "sources": config["sources"],
+            "source_policies": {s["source_id"]: source_profile(config, s["source_id"]) for s in config["sources"]},
             "source_files": self.inventory,
             "policy": self.policy,
             "project_code": _code_identity(),
             "eval_manifest_sha256": config.get("eval_manifest_sha256"),
         }
-        self.journal = Journal(output, identity)
+        self.journal = Journal(output, identity, started=started)
         save_json(output / "effective-config.json", config)
         self.normalized, self.source_paths = {}, {}
         self.df_inputs, self.reference_sources = {}, []
+        self.native_metadata = {}
 
-    def _native(self, name: str, fn: Callable[..., Any], **kwargs) -> tuple[Any, Path]:
+    def _native(
+        self, name: str, fn: Callable[..., Any], *, parents: list[str], role: str = "algorithm_attributes", **kwargs
+    ) -> tuple[Any, Path]:
         from marin.execution.artifact import write_artifact
 
         path = self.root / "native" / name
+        self.native_metadata[str(path)] = {
+            "parents": parents,
+            "role": role,
+            "artifact_kind": "attributes",
+            "level": None if role == "evaluation_reference" else "L1",
+            "native_function": fn.__module__ + "." + fn.__name__,
+            "effective_parameters": _jsonable(kwargs),
+        }
         with self.journal.stage(name):
             result = fn(output_path=str(path), **kwargs)
             write_artifact(result, str(path))
@@ -147,7 +167,8 @@ class MarinPipeline:
                 "level": "L0",
                 "level_schema_version": LEVEL_SCHEMA_VERSION,
                 "source_id": name,
-                "source_snapshot_id": "snapshot_" + digest(items),
+                "source_snapshot_id": "snapshot_"
+                + digest({"source": name, "revision": source["revision"], "files": items}),
                 "revision": source["revision"],
                 "files": items,
                 "data_types": source["data_types"],
@@ -168,7 +189,10 @@ class MarinPipeline:
         raw = self._raw(source)
         policy = source_profile(self.config, name)["policy"]["normalize"]
         identity = source["resolved_source_recipe"]["transform"]["parameters"]["method"] == "identity"
-        direct = identity and all(item["name"].endswith(SUPPORTED_EXTENSIONS) for item in self.inventory[name])
+        if not all(item["name"].endswith(SUPPORTED_EXTENSIONS) for item in self.inventory[name]):
+            msg = "Raw bytes are retained as L0. This format requires an upstream Marin source converter before Normalize; the CPU baseline will not substitute a NeMo reader"
+            raise ContractError(msg)
+        direct = identity
         prepared = self.root / "prepared" / slug
         tasks = [
             {
@@ -177,8 +201,6 @@ class MarinPipeline:
                 "raw": str(raw),
                 "output": str(prepared),
                 "materialize": not direct,
-                "native_reader": item["name"].endswith(SUPPORTED_EXTENSIONS),
-                "extract": needs_raw_text(source),
                 "policy": policy,
                 "batch_rows": self.settings["batch_rows"],
             }
@@ -194,6 +216,7 @@ class MarinPipeline:
         result, native = self._native(
             "normalize-" + slug,
             normalize_to_parquet,
+            parents=[str(input_path)],
             input_path=str(input_path),
             text_field=source["text_field"],
             id_field=source.get("id_field"),
@@ -210,7 +233,9 @@ class MarinPipeline:
             self.journal.seal(
                 prepared,
                 {
-                    "level": "L0",
+                    "level": None,
+                    "artifact_kind": "attributes",
+                    "subject_level": "L0",
                     "source_id": name,
                     "parents": [str(raw)],
                     "role": "source_preparation_evidence",
@@ -252,17 +277,25 @@ class MarinPipeline:
         )
         from marin.processing.classification.deduplication.materialize_cluster_text import materialize_cluster_text
 
-        exact, _ = self._native("global-exact", global_exact_deduplicate, sources=self.normalized, **self.kwargs)
-        minhash = []
+        exact, _ = self._native(
+            "global-exact",
+            global_exact_deduplicate,
+            parents=[str(p) for p in self.source_paths.values()],
+            sources=self.normalized,
+            **self.kwargs,
+        )
+        minhash, minhash_paths = [], []
         for name, normalized in self.normalized.items():
-            result, _ = self._native(
+            result, path = self._native(
                 "minhash-" + digest(name)[:16],
                 compute_minhash_attrs,
+                parents=[str(self.source_paths[name])],
                 source=normalized,
                 **self.policy["dedup"]["minhash"],
                 **self.kwargs,
             )
             minhash.append(result)
+            minhash_paths.append(str(path))
         observer = _CCObserver()
         logger = logging.getLogger("marin.processing.classification.deduplication.fuzzy_dups")
         logger.addHandler(observer)
@@ -270,6 +303,7 @@ class MarinPipeline:
             candidates, candidate_path = self._native(
                 "fuzzy-candidates",
                 compute_fuzzy_dups_attrs,
+                parents=minhash_paths,
                 inputs=minhash,
                 cc_max_iterations=self.settings["cc_max_iterations"],
                 max_parallelism=self.settings["max_workers"],
@@ -281,17 +315,19 @@ class MarinPipeline:
         if observer.incomplete:
             msg = "Upstream CC reached its iteration cap; retained candidate evidence, no complete L2 published"
             raise ContractError(msg)
-        plan, _ = self._native(
+        plan, plan_path = self._native(
             "large-cluster-plan",
             plan_large_clusters,
+            parents=[str(candidate_path)],
             prefix=str(self.root),
             candidates=str(candidate_path),
             params=LargeClusterParams(minimum_size=self.policy["dedup"]["limits"]["max_cluster_size"]),
             **self.kwargs,
         )
-        text, _ = self._native(
+        text, text_path = self._native(
             "cluster-text",
             materialize_cluster_text,
+            parents=[str(plan_path), str(candidate_path), *[str(p) for p in self.source_paths.values()]],
             prefix=str(self.root),
             plan=plan,
             normalized_sources=[
@@ -307,6 +343,7 @@ class MarinPipeline:
         verified, _ = self._native(
             "fuzzy-verified",
             verify_cluster_text,
+            parents=[str(text_path)],
             cluster_text=text.path,
             params=ClusterDedupParams(**self.policy["dedup"]["verification"]),
             limits=ClusterVerificationLimits(
@@ -327,34 +364,6 @@ class MarinPipeline:
         ):
             msg = "Eval scope changed after the benchmark configuration was frozen"
             raise ContractError(msg)
-        with self.journal.stage("eval_reference_parquet", "eval_io"):
-            root = self.root / "eval-references"
-            for index, entry in enumerate(evaluation["files"]):
-                path = Path(evaluation["manifest_directory"]) / entry["path"]
-                if file_sha256(path) != entry["sha256"]:
-                    msg = "Eval bytes changed before extraction"
-                    raise ContractError(msg)
-
-                def rows(path: Path = path, entry: dict = entry) -> Iterator[dict]:
-                    for batch in pq.ParquetFile(path).iter_batches(
-                        batch_size=self.settings["batch_rows"], columns=[entry["record_id_field"], entry["text_field"]]
-                    ):
-                        for row in batch.to_pylist():
-                            yield {
-                                "id": entry["reference_id"] + ":" + row[entry["record_id_field"]],
-                                "text": row[entry["text_field"]],
-                            }
-
-                write_rows(
-                    root / "data" / f"{index:06d}.parquet",
-                    rows(),
-                    pa.schema([("id", pa.string()), ("text", pa.large_string())]),
-                )
-            save_json(root / "frozen-eval-manifest.json", evaluation)
-            self.journal.seal(
-                root,
-                {"role": "evaluation_reference", "parents": [], "eval_manifest_sha256": evaluation["manifest_sha256"]},
-            )
         policy = self.policy["decontamination"]
         ngram = NGramConfig(
             **{
@@ -368,9 +377,29 @@ class MarinPipeline:
                 )
             }
         )
-        bloom, _ = self._native(
+        with self.journal.stage("eval_reference_parquet", "eval_io"):
+            root = self.root / "eval-references"
+            for index, entry in enumerate(evaluation["files"]):
+                path = Path(evaluation["manifest_directory"]) / entry["path"]
+                original = freeze_eval_original(path, entry, root)
+                require_match = evaluation["reference_validation_policies"][entry["reference_id"]][
+                    "require_self_match"
+                ]
+                write_rows(
+                    root / "data" / f"{index:06d}.parquet",
+                    protected_eval_rows(original, entry, require_match, ngram, self.settings["batch_rows"]),
+                    EVAL_REFERENCE_SCHEMA,
+                )
+            save_json(root / "frozen-eval-manifest.json", evaluation)
+            self.journal.seal(
+                root,
+                {"role": "evaluation_reference", "parents": [], "eval_manifest_sha256": evaluation["manifest_sha256"]},
+            )
+        bloom, bloom_path = self._native(
             "eval-bloom",
             build_eval_bloom,
+            parents=[str(root)],
+            role="evaluation_reference",
             eval_data_sources=str(root / "data"),
             ngram=ngram,
             estimated_doc_count=policy["estimated_feature_count"],
@@ -378,9 +407,10 @@ class MarinPipeline:
             **self.kwargs,
         )
         common = policy["common_features"]
-        drops, _ = self._native(
+        drops, drop_path = self._native(
             "common-features",
             build_all_source_drop_sets,
+            parents=[str(bloom_path), *self.df_inputs.values()],
             sources=[(digest(name)[:16], path) for name, path in sorted(self.df_inputs.items())],
             prebuilt_bloom_dir=bloom.bloom_dir,
             ngram=ngram,
@@ -397,6 +427,7 @@ class MarinPipeline:
             result, _ = self._native(
                 "decon-" + digest(name)[:16],
                 decon_to_parquet,
+                parents=[str(self.source_paths[name]), str(bloom_path), str(drop_path)],
                 normalized_data=normalized,
                 prebuilt_bloom_dir=bloom.bloom_dir,
                 ngram=ngram,
@@ -496,6 +527,8 @@ class MarinPipeline:
 
     def run(self, until: str = "decontam") -> dict:
         try:
+            if until == "decontam":
+                check_eval_manifest(self.config.get("eval_manifest"), Path(self.config["eval_catalog"]))
             for source in self.config["sources"]:
                 self._normalize(source)
             if until == "normalize":
@@ -517,9 +550,7 @@ class MarinPipeline:
                         self.journal.seal(
                             native,
                             {
-                                "role": "algorithm_attributes",
-                                "level": "L1",
-                                "parents": [str(path) for path in self.source_paths.values()],
+                                **self.native_metadata[str(native)],
                                 "pool_identity": digest(self.inventory),
                             },
                         )
@@ -527,6 +558,7 @@ class MarinPipeline:
             self.journal.report.update(status="failed", error=f"{type(exc).__name__}: {exc}")
             raise
         finally:
+            self.context.shutdown()
             self.journal.flush()
         return {"path": str(self.root), "report": str(self.root / "run.json"), "status": self.journal.report["status"]}
 
@@ -545,3 +577,19 @@ def _code_identity() -> dict:
         "working_diff_sha256": digest(patch),
         "baseline_sources_sha256": digest({p.name: file_sha256(p) for p in Path(__file__).parent.glob("*.py")}),
     }
+
+
+def _jsonable(value: object) -> object:
+    from dataclasses import asdict, is_dataclass
+
+    from pydantic import BaseModel
+
+    if isinstance(value, BaseModel):
+        return _jsonable(value.model_dump())
+    if is_dataclass(value) and not isinstance(value, type):
+        return _jsonable(asdict(value))
+    if isinstance(value, dict):
+        return {key: _jsonable(item) for key, item in value.items()}
+    if isinstance(value, list | tuple):
+        return [_jsonable(item) for item in value]
+    return value

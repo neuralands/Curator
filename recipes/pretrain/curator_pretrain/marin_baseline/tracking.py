@@ -45,8 +45,8 @@ def host_info() -> dict:
 
 
 class Journal:
-    def __init__(self, root: Path, identity: dict):
-        self.root, self.started = root, time.perf_counter()
+    def __init__(self, root: Path, identity: dict, *, started: float | None = None):
+        self.root, self.started = root, time.perf_counter() if started is None else started
         self.report = {
             "schema": "marin-cpu-benchmark-v1",
             "identity": identity,
@@ -113,9 +113,13 @@ class Journal:
                         "dup_doc",
                     }
                 ]
-                if not names:
-                    names = [parquet.schema_arrow.names[0]]
-                schema = pa.schema([parquet.schema_arrow.field(name) for name in names]).with_metadata(
+                fallback = pa.table({"target_path": [relative], "target_sha256": [checksum]}) if not names else None
+                base_schema = (
+                    fallback.schema
+                    if fallback is not None
+                    else pa.schema([parquet.schema_arrow.field(name) for name in names])
+                )
+                schema = base_schema.with_metadata(
                     {
                         CONTEXT_KEY: canonical_json(
                             {
@@ -125,6 +129,7 @@ class Journal:
                                 "target_sha256": checksum,
                                 "target_rows": parquet.metadata.num_rows,
                                 "artifact_level": metadata.get("level"),
+                                "artifact_kind": metadata.get("artifact_kind", "corpus"),
                                 "source": metadata.get("source_id"),
                                 "source_revision": metadata.get("revision"),
                                 "data_types": metadata.get("data_types"),
@@ -132,14 +137,17 @@ class Journal:
                                 "parents": metadata.get("parents", []),
                                 "lineage": metadata.get("lineage"),
                                 "representation": "text",
-                                "mode": "records",
+                                "mode": "file" if fallback is not None else "records",
                             }
                         )
                     }
                 )
                 with pq.ParquetWriter(labels, schema, compression="zstd") as writer:
-                    for batch in parquet.iter_batches(columns=names, batch_size=1024, use_threads=False):
-                        writer.write_table(pa.Table.from_batches([batch]).replace_schema_metadata(schema.metadata))
+                    if fallback is not None:
+                        writer.write_table(fallback.replace_schema_metadata(schema.metadata))
+                    else:
+                        for batch in parquet.iter_batches(columns=names, batch_size=1024, use_threads=False):
+                            writer.write_table(pa.Table.from_batches([batch]).replace_schema_metadata(schema.metadata))
                 count = parquet.metadata.num_rows
             files.append(
                 {
