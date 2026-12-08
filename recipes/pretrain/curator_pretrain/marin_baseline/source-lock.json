@@ -1,0 +1,15 @@
+{
+  "commit": "e19b29901a8da95c5898d38973448ecf61509fa2",
+  "trees": {
+    "lib/marin/src": "d5e242234f13f2fdc284acba5fc46ca8a3b27ad968ec294fcbb7f51941d16838",
+    "lib/zephyr/src": "3d27ebf661dd8fe6b71eac24204b518dae67be87d8aecb8108c2083f2536045d",
+    "lib/fray/src": "afa8a2a0d7cb975a7c19552f60923a01a6c42b249e8fc409af8665c9fbb15be2",
+    "lib/rigging/src": "33137d5e0f6c4e89ac47b59144ed59e70180d086593f1ffcd4a7d69b8dc3883b",
+    "lib/iris/src": "98dcfb00e2b00838f9cd499ebde6da37a446d9ed4e93e9d98f8e345ed469adef",
+    "lib/finestore/src": "00d741eb7e2b01d7b4b146cbac95518870ac3591735aed3e25bb937a9dcedcee",
+    "lib/finelog/src": "b9f0f8e9e4da09b48ab6f1e735a2b4d8cc504855611d7c3fb9c6b019c9d5b1df",
+    "lib/dupekit/src": "34d2c484d4d9f4a6ad4c265c810daaac33e33979c5ac98e3c8713d4c43a34b1c",
+    "experiments/datakit": "f155e4c433230267672b07825fcbef1ce89da85a7f56dcde218ac919062c063b",
+    "config": "d7b27cc7ce82f46949fa1458f0e35df7c508e5548604e6c021d33e5901fc4865"
+  }
+}

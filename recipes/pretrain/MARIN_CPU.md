@@ -1,0 +1,147 @@
+# Marin 原生 CPU：L0 → L2 对照路线
+
+本分支提供独立的 `run-marin`，用于和当前 NeMo 主线比较。算法源码固定为
+[`e19b29901a8da95c5898d38973448ecf61509fa2`](https://github.com/marin-community/marin/tree/e19b29901a8da95c5898d38973448ecf61509fa2)。
+不调用 NeMo 的去重 Workflow，不以 `run-reference` 的小数据内存算法代替分布式算法。
+现有 `run`、发布校验、来源例外和 L1/L2 定义继续保留。
+
+## 实际执行什么
+
+| 顺序 | 执行内容 | 使用的实现 |
+| --- | --- | --- |
+| L0 | 复制并校验原始字节、来源版本和逐文件标签 | 共用项目 SHA-256、标签和来源配置；单独计时 |
+| 来源准备 | 字段映射、Math 题答、仓库或轨迹正文构造，保留完整排除记录 | 项目已有的固定 Marin 来源转换移植；使用相同来源 profile，不按文件名分支 |
+| L1 | 正文、ID、空白、源内 Exact、排序和分片 | 原生 `marin.datakit.normalize.normalize_to_parquet` |
+| Global Exact | 跨来源精确重复标记 | 原生 `experiments.datakit.global_exact_dedup.global_exact_deduplicate` |
+| MinHash / LSH | 特征、桶、候选组与连通分量 | 原生 `compute_minhash_attrs`、`compute_fuzzy_dups_attrs`、Zephyr Hash-to-Min |
+| 大簇核验 | 行步长抽样、过大簇拆分、正文物化与 containment | 原生 `plan_large_clusters`、`materialize_cluster_text`、`verify_cluster_text` |
+| Decontam | Eval 特征和 Bloom、来源/全局 DF 常见特征排除、逐文档标记 | 原生 `build_eval_bloom`、`build_all_source_drop_sets`、`decon_to_parquet` |
+| L2 | 按 Exact、核验后的 Fuzzy、Decontam 属性实际删除 | 原生 `consolidate`；旁路写完整决定和被排除正文 |
+
+源内 Exact 是 L0→L1 内部步骤；Global Exact 是后续跨来源步骤。来源配置关闭源内
+Exact，不会免除 Global Exact 或 Decontam。16 个 fuzzy 保留来源仍参加检测和核验，
+只在最终选择时保留 fuzzy 标记记录。
+
+正文、ID、代表选择、空白处理及大小簇算法均不由新 Python 内存算法重写。来源转换
+继续复用项目已经迁入并配置的 Marin 方法，**不是重新运行上游下载任务**；不会下载
+NuminaMath 等示例语料。Zephyr 支持的格式由上游 Reader 读取；额外的原始封装格式
+使用现有来源 Reader 做薄适配，其开销记录在 `source_prepare`。
+
+## 环境与运行
+
+这是可选环境，不修改现有 NeMo `uv.lock`。需要 Linux x86_64、Python 3.12；
+不需要 CUDA、RAPIDS、PyTorch、Ray、Jupyter。原生 Marin 的 artifact 指纹模块会
+导入 CPU JAX，因此 CPU JAX 包仍在可选依赖中，不用于训练或 GPU 运算。
+
+1. 将固定 Marin checkout 保存在源码仓库外，例如个人共享盘 `marin-e19b2990/`。
+   `git clone https://github.com/marin-community/marin.git` 后 checkout 上述完整提交。
+   也可使用该提交的完整源码归档。执行前校验 `source-lock.json` 中的源码树 SHA-256；
+   不接受不同版本代码冒充固定提交。
+2. 在选定的 CPU Python 环境安装
+   [`environment/marin-cpu.txt`](environment/marin-cpu.txt)，再以 editable 方式安装本 recipe。
+   依赖输入定义见 [`environment/marin-cpu.in`](environment/marin-cpu.in)。Marin 的
+   Python 包直接从上述已校验 checkout 加载；不安装带训练/RL 全套依赖的 `marin-core`。
+3. 使用和主线相同的来源配置。`extensions.cleaner`、`after_clean`、额外 `rules` 不能
+   带入此基线；它们不是固定 Marin L0–L2 的默认清洗规则。
+
+关键安装步骤：
+
+```sh
+uv pip install --python /path/to/python -r recipes/pretrain/environment/marin-cpu.txt
+uv pip install --python /path/to/python -e recipes/pretrain
+```
+
+关键执行步骤：
+
+```sh
+curator-pretrain run-marin --config /personal/main.json --marin-root /personal/marin-e19b2990 --output /personal/bench/marin-01 --until decontam
+```
+
+独立 CPU 环境也可用 `python -m curator_pretrain.marin_baseline`，参数相同；这个入口
+不会导入 NeMo 执行层。输出必须是源码仓库外的新目录，每次运行都实际计算，不复用
+上一次的步骤结果。失败结果和日志保留，修复后换新输出目录。
+
+边界选择：`normalize` 完成 L1；`dedup` 只完成去重，仍是 L1；`decontam` 才能完成
+L2。L2 无新评分、无聚类、无 Qwen 训练分词。没有实际封存的 eval union 时，保留
+已计算结果并明确失败，不能生成“已去污 L2”。不会以少量模拟题替代正式 eval。
+
+默认使用上游 Fray `LocalClient`，Zephyr worker 在一个进程内以线程运行，这是上游
+本地模式。Iris 任务中由上游 `current_client()` 自动选择分布式客户端。**Crater
+多节点作业不会自动变成 Iris 集群**；多节点速度测试还需实际 Iris/Fray 部署和独立
+验收，不能把本地模式结果称为全量分布式集群吞吐。
+
+## 参数在哪里、表示什么
+
+语义参数继续读主配置所选择的
+[`01-ingestion-normalization.json`](configs/stages/01-ingestion-normalization.json)、
+[`02-clean-dedup-decontam.json`](configs/stages/02-clean-dedup-decontam.json) 和
+[`marin-profiles.json`](configs/sources/marin-profiles.json)。各来源的字段、正文构造、
+`bare`、`drop_fields`、源内 `dedup_mode` 由
+[`source-recipes.json`](configs/sources/source-recipes.json) 决定。没有额外的文件名分支。
+
+| 参数 | 定义与固定基线 |
+| --- | --- |
+| `target_partition_bytes` | 根据实际传给 Normalize 的输入文件字节数计算 `max(1, floor(bytes / target))` 个分片；默认 256 MiB。源转换写出新 Parquet 后，以新输入字节计数，不能假称与原始压缩包分片数相同 |
+| `max_whitespace_run_chars` | 连续空白超过此字符数时截短，默认 128；保留空白顺序并重新计算内容 ID |
+| `ngram_size / num_perms / num_bands / seed` | MinHash 字符 5-gram、286 个签名分量、26 个 band、seed 42；每 band 11 个分量，正文特征上限 `text_cap_chars=500000` 字符 |
+| containment | 最终核验按空白词 3-gram、成员覆盖比例至少 0.75；小簇精确扫描上限 256，索引 probe 32、优先 posting 上限 512、候选上限 32 |
+| 大簇 | 原生计数 stride 256，默认 100000 成员触发拆分；MinHash 拆分 5-gram、16 subdivisions、每输出 shard 8 groups。正文物化前缀上限 64 Mi 字符；核验前缀 8 Mi 字符，批簇上限 256 Mi 字符。完整原文保留在 L1，不用核验前缀覆盖原文 |
+| Decontam | 13 个空白词构成特征，stride 0 表示逐位置；段落分隔为双换行，overlap ≥0.5，通常至少两个命中特征；完整短记录的特征例外、纯数字/无字母特征过滤直接使用上游实现 |
+| DF | 每来源最多 5000 文档，来源阈值至少 5 且比例 0.005；全局最多 1000000，至少 50 文档和 3 个来源。按原生归一化分片/行序抽样；不是删除训练库中的所有常见短语 |
+| Bloom | 默认容量估计 50000000 个特征，误报率 `1e-9`；容量影响内存和误报，不能拿它替代完整 eval |
+
+工程参数单独在 [`configs/marin-cpu.json`](configs/marin-cpu.json)：
+
+- `max_workers=4`：每个原生步骤的 worker 上限，不是机器数。
+- `worker_cpu=2`、`worker_ram="8g"`、`worker_disk="16g"`：原生 ResourceConfig 的每 worker 资源声明；本地线程模式不等于操作系统硬隔离，应在作业层限制总资源。
+- `cc_max_iterations=10`：Hash-to-Min 最多迭代次数。原生在未收敛时只警告；这里记录警告并阻止声明完整 L2，保留原生候选产物供排查，不修改其计算结果。
+- `cluster_text_output_shards=8192`：与原生默认一致的簇正文输出分区数量；`verify_reduce_shards=1024` 是核验标记 reduce 分区上限。
+- `batch_rows=1024`：项目追踪表的流式读写批行数，不是去重阈值。
+
+可通过 `--settings /personal/cpu-settings.json` 选择同结构的版本化工程配置。小样例可
+显式减少输出分区以降低启动开销；必须在报告中保留该值，不把改参数后的耗时与
+另一套设置混称为相同实验。来源语义变更仍按贡献规范提 PR、对照验证。
+
+## 文件、标签与原始来源
+
+L0 保存原始格式与字节，L1/L2 和排除/决定/lineage 都是 Parquet。每个数据文件各有
+一个标签侧文件，另有 `file_label_index.parquet`；标签绑定目标 SHA-256 和行数，
+包含层级、来源版本、data_types、language、父产物和 lineage 入口。
+
+原生目录保持原生布局；标签不写入 `outputs/main` 或 `inputs`，避免被上游 glob
+当成训练正文再次读取。`prepared/<source>/lineage` 保留每个原始记录的来源定位、
+完整 payload、内容 ID、来源排除原因；L1 源内重复在原生 `outputs/dups`，L2
+完整排除正文和所有决定在 `evidence`。去污标记包含 `matched_hashes`，可连接
+`eval_hash_index.parquet` 追到受保护 eval 记录。
+
+若配置已有 `reference_pool_artifact_id`，先严格验证该快照，再用 Zephyr 按真实
+来源和原归一化分区导出排序的原生输入；参考源保留 fuzzy 政策。DF 回到原始已认证
+L1 布局，不用过滤后的参考文字冒充采样输入。候选与参考重叠同一 `source_id` 时
+明确拒绝，须先冻结无歧义的对照范围，不能靠改来源名字借用例外。
+
+原生算法结果使用自己的 `baseline-manifest.json` 和上游 `.artifact.json`，**不伪造
+现有 ArtifactStore 的正式入池凭据**。它们是完整算法对照产物；如要并入主采样池，
+仍须经项目 import/验收接口。未执行正式模型验收不等于训练准入。
+
+## 怎样比较速度
+
+现有 NeMo 路线也有一个计时包装入口；不替换它的算法、参考 Pool 或发布校验：
+
+```sh
+python -m curator_pretrain.marin_baseline.benchmark run-nemo --config /personal/main.json --output /personal/bench/nemo-01 --until decontam
+python -m curator_pretrain.marin_baseline.benchmark compare --marin-report /personal/bench/marin-01/run.json --nemo-report /personal/bench/nemo-01/run.json --output /personal/bench/compare-01
+```
+
+两边使用相同的 L0 原件、来源配置、固定参考 Pool、eval manifest、处理参数和层级
+边界。无 eval 时可先比较 `--until normalize`，或实际跑完去重后比较 dedup-only；
+不能把一次只完成 L1 和另一次完成 L2 的时间相除。
+
+`run.json` 记录输入 SHA、源码身份、有效配置、依赖版本、主机、逐步骤 wall time。
+原生 `algorithm` 时间包含上游算法自己的读写；项目封存、来源准备、标签、证据另列。
+NeMo operation 时间包含其既有追踪/校验，报告不冒称这些是纯 kernel 时间。
+
+比较器用磁盘 SQLite 核对保留的 `(source_id, id, text)` 多重集合，连重复次数也比较；
+边界、原始清单、参考池、eval 或结果不一致时不给 speedup。这个检查不替代逐候选
+召回/误删原因审计。操作系统文件缓存未自动清除：交替执行 A/B、至少重复三次并
+记录冷/热条件，再看中位数；不要把第一次导入/JIT 当成稳定吞吐。多节点、几十 TB
+规模与真实业务数据需要另外实测，不能从小样例外推。

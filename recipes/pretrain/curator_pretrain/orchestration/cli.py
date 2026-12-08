@@ -59,10 +59,20 @@ def _handoff_parsers(commands: argparse._SubParsersAction) -> None:
     execute.add_argument("--until", choices=["ingest", "normalize", "clean", "dedup", "decontam"], default="clean")
 
 
-def _parser() -> argparse.ArgumentParser:
+def _marin_parser(commands: argparse._SubParsersAction) -> None:
+    marin = commands.add_parser("run-marin", help="Execute the pinned upstream Marin CPU L0-L2 operators")
+    marin.add_argument("--config", type=Path, required=True)
+    marin.add_argument("--marin-root", type=Path, required=True)
+    marin.add_argument("--output", type=Path, required=True)
+    marin.add_argument("--settings", type=Path)
+    marin.add_argument("--until", choices=["normalize", "dedup", "decontam"], default="decontam")
+
+
+def _parser() -> argparse.ArgumentParser:  # noqa: PLR0915
     parser = argparse.ArgumentParser(prog="curator-pretrain")
     commands = parser.add_subparsers(dest="command", required=True)
     _handoff_parsers(commands)
+    _marin_parser(commands)
     scale = commands.add_parser(
         "scale-plan", help="Inspect Parquet layout and current scale blockers without running jobs"
     )
@@ -220,6 +230,13 @@ def _preflight_command(args: argparse.Namespace) -> dict:
 
 
 def _command(args: argparse.Namespace) -> dict:
+    if args.command == "run-marin":
+        from curator_pretrain.marin_baseline.pipeline import MarinPipeline, load_settings
+
+        settings = load_settings(args.settings) if args.settings else load_settings()
+        return MarinPipeline(
+            load_config(args.config), marin_root=args.marin_root, output=args.output, settings=settings
+        ).run(args.until)
     if args.command == "run-update":
         from curator_pretrain.orchestration.incremental import execute_update
 

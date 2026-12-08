@@ -1,5 +1,7 @@
 # 从 L0 开始：先读这一页
 
+> **Marin 原生 CPU 对照分支**：速度比较请看 [MARIN_CPU.md](MARIN_CPU.md)。`run-marin` 直接执行固定 Marin 的 L0–L2 算法；现有 `run` 继续使用 NeMo。两条路线分别计时并先检查结果一致性。
+
 这是贡献者的操作入口。默认配方提供 **Marin normalize＋源内 exact＋空白压缩＋非空选择**；额外的长度、重复率、字符/数字比例规则必须显式选择。处理代码复用 NeMo Stage 和原生 DocumentFilter。完成规则清洗只得到 L1，不代表已去污、已成为高质量数据或已准入训练。
 
 准备修改配置或代码时，先查 [贡献入口与现有文件](README.md#contribution-locations)；已落地的目录职责与维护位置见 [仓库设计说明](REPOSITORY_DESIGN.md)。数据、组件和 Infra 贡献各有路线，登记组件不等于主线已经执行。
