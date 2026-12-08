@@ -131,6 +131,11 @@ Exact 按来源名选代表，与 Fuzzy 按来源路径选代表保持一致；�
 成功 producer 的 `markers` 计数一致；丢失正例、未完成生产者和缺失去污属性仍应
 失败，不能用空表掩盖。`keep_if_missing` 只处理文件内缺行，不能放宽文件完整性。
 
+关闭源内 Exact 的来源还需审计同一分片内的重复 ID：这个固定版本的 Global Exact
+按 occurrence 选代表，但最终属性只按 ID 关联；同片重复可能导致同 ID 的记录一起
+被筛掉。这是继承的原生限制，本对照分支不会悄悄改写其结果。特别是 `dedup_mode=none`
+的来源，不能只凭“全局 Exact 已执行”就断言每组必定留下一个；应核对真实保留集合。
+
 若配置已有 `reference_pool_artifact_id`，先严格验证该快照，再用 Zephyr 按真实
 来源和原归一化分区导出排序的原生输入；参考源保留 fuzzy 政策。DF 回到原始已认证
 L1 布局，不用过滤后的参考文字冒充采样输入。候选与参考重叠同一 `source_id` 时
@@ -143,6 +148,9 @@ L1 布局，不用过滤后的参考文字冒充采样输入。候选与参考�
 ## 怎样比较速度
 
 现有 NeMo 路线也有一个计时包装入口；不替换它的算法、参考 Pool 或发布校验：
+
+`run-nemo` 仍须在匹配本 fork 的 NeMo 环境中执行；独立 Marin CPU 依赖不包含
+NeMo 执行器或 RAPIDS。`compare` 只读取报告和 Parquet，可以在 CPU 环境运行。
 
 ```sh
 python -m curator_pretrain.marin_baseline.benchmark run-nemo --config /personal/main.json --output /personal/bench/nemo-01 --until decontam
