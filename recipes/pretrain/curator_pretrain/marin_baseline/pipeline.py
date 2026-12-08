@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import shutil
 import time
 from pathlib import Path
@@ -259,6 +260,45 @@ class MarinPipeline:
                 },
             )
 
+    def _priority_inputs(self) -> None:
+        """Align native path priority with Global Exact's logical source order.
+
+        Cluster-text sorts source keys, while Global Exact sorts source names.
+        Hash-named paths can otherwise select opposite copies of an identical
+        document, so the union of duplicate flags would discard both copies.
+        Same-filesystem links preserve native bytes, shards and original DF input.
+        """
+        sources = {s["source_id"]: s for s in [*self.config["sources"], *self.reference_sources]}
+        ordered = sorted(self.normalized)
+        self.journal.report["identity"]["source_priority"] = ordered
+        with self.journal.stage("native_source_priority_views", "tracking_io"):
+            for rank, name in enumerate(ordered):
+                normalized = self.normalized[name]
+                original = Path(normalized.main_output_dir)
+                path = self.root / "dedup-inputs" / f"{rank:012d}-{digest(name)[:16]}"
+                main = path / "outputs" / "main"
+                main.mkdir(parents=True)
+                for shard in sorted(original.glob("*.parquet")):
+                    if shard.is_symlink() or not shard.resolve().is_relative_to(self.root):
+                        msg = "Priority views must link only this run's own materialized normalized inputs"
+                        raise ContractError(msg)
+                    os.link(shard, main / shard.name)
+                self.journal.seal(
+                    path,
+                    {
+                        "level": "L1",
+                        **{key: sources[name].get(key) for key in ("source_id", "revision", "data_types", "language")},
+                        "parents": [str(self.source_paths[name])],
+                        "source_priority": rank,
+                        "layout_preserved": True,
+                        "storage": "same_filesystem_hardlink_view",
+                        "lineage": sources[name].get("lineage")
+                        or str(self.root / "prepared" / digest(name)[:16] / "lineage"),
+                    },
+                )
+                self.normalized[name] = normalized.model_copy(update={"main_output_dir": str(main)})
+                self.source_paths[name] = path
+
     def _dedup(self) -> tuple[Any, Any, Any]:
         from experiments.datakit.global_exact_dedup import global_exact_deduplicate
         from marin.datakit.copartitioned import CopartitionedSource
@@ -437,6 +477,61 @@ class MarinPipeline:
             outputs[name] = result
         return outputs
 
+    def _fuzzy_selection_inputs(self, verified: ClusterVerifiedFuzzyDupsAttrData) -> dict[str, str]:
+        """Bridge native positive-only markers to consolidate's file-pair contract."""
+        from marin.datakit.source_key import datakit_source_key
+        from marin.processing.classification.deduplication.cluster_verify import (
+            CLUSTER_DUPLICATE_SCHEMA,
+            COUNTER_PREFIX,
+        )
+
+        expected = verified.counters[f"{COUNTER_PREFIX}/markers"]
+        actual = sum(
+            pq.read_metadata(shard).num_rows
+            for source in verified.sources.values()
+            for shard in Path(source.attr_dir).glob("*.parquet")
+        )
+        if actual != expected:
+            msg = "Native fuzzy marker files do not match the completed producer's marker count; missing evidence cannot be filled as empty"
+            raise ContractError(msg)
+        result = {}
+        with self.journal.stage("native_sparse_fuzzy_selection_views", "tracking_io"):
+            for name, normalized in self.normalized.items():
+                producer = Path(verified.sources[datakit_source_key(normalized.main_output_dir)].attr_dir)
+                names = {p.name for p in Path(normalized.main_output_dir).glob("*.parquet")}
+                if {p.name for p in producer.glob("*.parquet")} - names:
+                    msg = "Native fuzzy marker shards differ from the normalized source layout"
+                    raise ContractError(msg)
+                path = self.root / "fuzzy-selection-inputs" / digest(name)[:16]
+                data = path / "data"
+                data.mkdir(parents=True)
+                empty = []
+                for basename in sorted(names):
+                    source, destination = producer / basename, data / basename
+                    if source.exists():
+                        if source.is_symlink() or not source.resolve().is_relative_to(self.root):
+                            msg = "Sparse marker views may only link this run's native producer files"
+                            raise ContractError(msg)
+                        os.link(source, destination)
+                    else:
+                        write_rows(destination, (), CLUSTER_DUPLICATE_SCHEMA)
+                        empty.append(basename)
+                self.journal.seal(
+                    path,
+                    {
+                        "level": None,
+                        "artifact_kind": "attributes",
+                        "subject_level": "L1",
+                        "role": "verified_fuzzy_selection_input",
+                        "source_id": name,
+                        "parents": [str(producer)],
+                        "verified_marker_count_total": expected,
+                        "materialized_empty_shards": empty,
+                    },
+                )
+                result[name] = str(data)
+        return result
+
     def _select(
         self, exact: GlobalExactDedupData, verified: ClusterVerifiedFuzzyDupsAttrData, decon: dict | None
     ) -> dict:
@@ -445,6 +540,7 @@ class MarinPipeline:
         from zephyr.dataset import Dataset
 
         published = {}
+        fuzzy_inputs = self._fuzzy_selection_inputs(verified)
         for source in [*self.config["sources"], *self.reference_sources]:
             name, slug = source["source_id"], digest(source["source_id"])[:16]
             normalized = self.normalized[name]
@@ -454,7 +550,7 @@ class MarinPipeline:
                 keep_fuzzy = source_profile(self.config, name)["policy"]["dedup"]["keep_fuzzy_duplicates"]
             filters = [
                 {"kind": "exact", "attribute_path": exact.sources[key].attr_dir, "name": "dup_doc", "sparse": True},
-                {"kind": "fuzzy", "attribute_path": verified.sources[key].attr_dir, "name": "dup_doc", "sparse": True},
+                {"kind": "fuzzy", "attribute_path": fuzzy_inputs[name], "name": "dup_doc", "sparse": True},
             ]
             if decon is not None:
                 filters.append(
@@ -514,7 +610,7 @@ class MarinPipeline:
                         "lineage": source.get("lineage") or str(self.root / "prepared" / slug / "lineage"),
                         "keep_fuzzy_duplicates": keep_fuzzy,
                         "eval_manifest_sha256": self.config.get("eval_manifest_sha256") if decon is not None else None,
-                        "pool_identity": digest(self.inventory),
+                        "pool_identity": self._pool_identity(),
                         "admission": "benchmark_only_not_imported_into_project_pool",
                     },
                 )
@@ -524,6 +620,14 @@ class MarinPipeline:
                     "artifact_id": manifest["artifact_id"],
                 }
         return published
+
+    def _pool_identity(self) -> str:
+        return digest(
+            {
+                "sources": self.inventory,
+                "reference_pool": self.journal.report["identity"].get("reference_pool"),
+            }
+        )
 
     def run(self, until: str = "decontam") -> dict:
         try:
@@ -540,6 +644,7 @@ class MarinPipeline:
                 from curator_pretrain.marin_baseline.reference import import_reference
 
                 self.reference_sources = import_reference(self)
+                self._priority_inputs()
                 exact, _, verified = self._dedup()
                 decon = self._decon() if until == "decontam" else None
                 self.journal.report["outputs"] = self._select(exact, verified, decon)
@@ -551,7 +656,7 @@ class MarinPipeline:
                             native,
                             {
                                 **self.native_metadata[str(native)],
-                                "pool_identity": digest(self.inventory),
+                                "pool_identity": self._pool_identity(),
                             },
                         )
         except BaseException as exc:

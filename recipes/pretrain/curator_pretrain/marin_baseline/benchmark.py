@@ -55,7 +55,7 @@ def run_nemo(config_path: Path, output: Path, until: str) -> dict:
     try:
         pipeline = MainPipeline(config)
         pool_id = config["dedup"].get("reference_pool_artifact_id")
-        if pool_id:
+        if pool_id and until in {"dedup", "decontam"}:
             pool = pipeline.store.resolve(pool_id)
             pipeline.store.verify(pool)
             journal.report["identity"]["reference_pool"] = pool.to_dict()
