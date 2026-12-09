@@ -10,9 +10,13 @@ from typing import TYPE_CHECKING, Any
 import pyarrow as pa
 import pyarrow.parquet as pq
 
+from curator_pretrain.core.artifacts import table_from_rows
 from curator_pretrain.core.contracts import ContractError, digest
+from curator_pretrain.marin_baseline.record_index import native_row_key
 from curator_pretrain.registry.source_recipes import require_source_recipe
+from curator_pretrain.stages.s01_normalize.source_adapter import iter_normalized_records, read_raw_records
 from curator_pretrain.stages.s01_normalize.source_preparation import SourcePrepareFunction
+from curator_pretrain.stages.s01_normalize.source_readers import ReaderOptions
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Iterator
@@ -64,7 +68,7 @@ EVIDENCE = pa.schema(
 )
 
 
-def prepare_file(task: dict) -> dict:
+def prepare_file(task: dict) -> dict:  # noqa: C901,PLR0915
     """Run the versioned one-to-one source adapter before native Normalize.
 
     This project adapter is the pinned Marin source-conversion port already used
@@ -87,31 +91,58 @@ def prepare_file(task: dict) -> dict:
     evidence = Path(task["output"]) / "lineage" / f"{item['file_order']:06d}.parquet"
     prepared = Path(task["output"]) / "inputs" / f"{item['file_order']:06d}.parquet"
     evidence.parent.mkdir(parents=True, exist_ok=True)
-    pending, count, accepted, errors = [], 0, 0, 0
+    pending, project_rows, count, accepted, errors = [], [], 0, 0, 0
+    project_part = 0
+    current = []
+
+    def project_flush() -> None:
+        nonlocal project_part
+        if project_rows:
+            path = Path(task["output"]) / "project-records" / f"{item['file_order']:06d}-{project_part:06d}.parquet"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            pq.write_table(table_from_rows(project_rows), path, compression="zstd")
+            project_rows.clear()
+            project_part += 1
+
+    def prepared_records():  # noqa: ANN202
+        for locator, payload, issue in _raw_rows(task):
+            result = transform(payload, issue)
+            current[:] = [locator, payload, result]
+            yield locator, result, None
+
     with pq.ParquetWriter(evidence, EVIDENCE, compression="zstd") as writer:
 
         def records() -> Iterator[dict[str, Any]]:
             nonlocal count, accepted, errors
-            for locator, payload, issue in _raw_rows(task):
-                result = transform(payload, issue)
+            for channel, labelled in iter_normalized_records(
+                prepared_records(), source, task["provenance"], policy=policy, profile=task["profile"]
+            ):
+                locator, payload, result = current
                 candidate = result.payload
                 cid, reason, is_error = _source_decision(
                     result, source["text_field"], normalize, compact, _text_from_value
+                )
+                native = compact(normalize(candidate)) if reason is None else None
+                if channel == "data" and (
+                    native is None or native["id"] != labelled["id"] or native["text"] != labelled["text"]
+                ):
+                    msg = "Project labels and pinned Marin Normalize disagree on the constructed body"
+                    raise ContractError(msg)
+                is_error = is_error or labelled.get("normalization_outcome") == "error"
+                reason = reason or (labelled.get("reason_code") if channel != "data" else None)
+                project_rows.append(
+                    {
+                        **labelled,
+                        "_marin_channel": "data" if channel == "data" else "errors" if is_error else "rejected",
+                        "_marin_row_key": native_row_key(native) if native is not None else None,
+                    }
                 )
                 count += 1
                 accepted += reason is None
                 errors += is_error
                 pending.append(
                     {
-                        "raw_record_id": "raw_"
-                        + digest(
-                            {
-                                "source": source["source_id"],
-                                "revision": source["revision"],
-                                "file": item["sha256"],
-                                "locator": locator,
-                            }
-                        ),
+                        "raw_record_id": labelled["trace_record_id"],
                         "raw_file_sha256": item["sha256"],
                         "raw_locator": json.dumps(locator, sort_keys=True),
                         "source_id": source["source_id"],
@@ -124,6 +155,7 @@ def prepare_file(task: dict) -> dict:
                 if len(pending) >= task["batch_rows"]:
                     writer.write_table(pa.Table.from_pylist(pending, schema=EVIDENCE))
                     pending.clear()
+                    project_flush()
                 if reason is None:
                     yield candidate
 
@@ -136,6 +168,7 @@ def prepare_file(task: dict) -> dict:
                 pass
         if pending:
             writer.write_table(pa.Table.from_pylist(pending, schema=EVIDENCE))
+        project_flush()
     if errors:
         msg = f"Source construction produced {errors} errors; complete evidence retained at {evidence}"
         raise ContractError(msg)
@@ -150,17 +183,13 @@ def prepare_file(task: dict) -> dict:
 
 
 def _raw_rows(task: dict) -> Iterator[tuple[dict, object, object]]:
-    from zephyr.readers import load_file
-
     item = task["file"]
-    path = Path(task["raw"]) / "raw" / f"{item['file_order']:06d}-{item['name']}"
-    if path.suffix == ".parquet":
-        from curator_pretrain.stages.s01_normalize.source_readers import reject_eval_reference
-
-        with pq.ParquetFile(path) as parquet:
-            reject_eval_reference(parquet)
-    for index, row in enumerate(load_file(str(path))):
-        yield {"file_order": item["file_order"], "file": item["name"], "row_index": index}, row, None
+    yield from read_raw_records(
+        Path(task["raw"]),
+        [item],
+        source=task["source"],
+        options=ReaderOptions(batch_rows=task["batch_rows"], enforce_file_budget=False),
+    )
 
 
 def evidence_for_shard(task: dict) -> dict:  # noqa: C901
@@ -171,6 +200,8 @@ def evidence_for_shard(task: dict) -> dict:  # noqa: C901
     columns = pa.schema(
         [
             ("id", pa.string()),
+            ("native_row_index", pa.int64()),
+            ("native_row_key", pa.string()),
             ("source_id", pa.string()),
             ("decision", pa.string()),
             ("reason", pa.string()),
@@ -179,6 +210,13 @@ def evidence_for_shard(task: dict) -> dict:  # noqa: C901
             ("fuzzy_exempt", pa.bool_()),
             ("contaminated", pa.bool_()),
             ("matched_hashes", pa.list_(pa.uint64())),
+            ("dup_cluster_id", pa.string()),
+            ("dup_representative_id", pa.string()),
+            ("dup_representative_source_tag", pa.string()),
+            ("dup_containment", pa.float32()),
+            ("dup_jaccard", pa.float32()),
+            ("dup_novel_tokens", pa.int32()),
+            ("dup_comparisons", pa.int32()),
         ]
     )
     attributes = []
@@ -198,8 +236,9 @@ def evidence_for_shard(task: dict) -> dict:  # noqa: C901
         pq.ParquetWriter(destination / "rejected.parquet", body_schema, compression="zstd") as rw,
     ):
         total, kept = 0, 0
-        for row in load_file(task["input"]):
+        for native_row_index, row in enumerate(load_file(task["input"])):
             reason, marks = None, {"exact": False, "fuzzy": False, "decon": False}
+            fuzzy_proof = {}
             matched = []
             for state in attributes:
                 entry, iterator, right = state
@@ -210,6 +249,10 @@ def evidence_for_shard(task: dict) -> dict:  # noqa: C901
                 if found is not None:
                     marks[entry["kind"]] = bool(found.get(entry["name"], False))
                     matched = found.get("matched_hashes", matched)
+                    if entry["kind"] == "fuzzy":
+                        from curator_pretrain.marin_baseline.record_index import FUZZY_PROOF_FIELDS
+
+                        fuzzy_proof = {key: found.get(key) for key in FUZZY_PROOF_FIELDS}
                 filt = FilterConfig(
                     type=FilterType.REMOVE_DOC,
                     attribute_path=entry["attribute_path"],
@@ -224,6 +267,8 @@ def evidence_for_shard(task: dict) -> dict:  # noqa: C901
             decisions.append(
                 {
                     "id": row["id"],
+                    "native_row_index": native_row_index,
+                    "native_row_key": native_row_key(row),
                     "source_id": task["source_id"],
                     "decision": "retained" if reason is None else "rejected",
                     "reason": reason,
@@ -232,6 +277,7 @@ def evidence_for_shard(task: dict) -> dict:  # noqa: C901
                     "fuzzy_exempt": task["keep_fuzzy"],
                     "contaminated": marks["decon"],
                     "matched_hashes": matched,
+                    **fuzzy_proof,
                 }
             )
             if reason is not None:

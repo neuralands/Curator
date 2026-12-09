@@ -8,6 +8,25 @@ from pathlib import Path
 from curator_pretrain.core.contracts import ContractError, digest
 
 
+def prepare_reference(pipeline) -> None:  # noqa: ANN001
+    """Check the frozen Pool before parsing candidates, including empty sources."""
+    from curator_pretrain.orchestration.inputs import resolve_l1_inputs
+    from curator_pretrain.stages.s02_curation.decontamination import normalized_df_inputs
+
+    identity = pipeline.config["dedup"].get("reference_pool_artifact_id")
+    if identity is None:
+        return
+    store = pipeline.publication.store
+    reference = resolve_l1_inputs(store, [identity], allowed_levels=frozenset({"L1", "L2"}))[0]
+    normalized = normalized_df_inputs(store, reference)
+    historical = {store.verify(ref)["metadata"]["source_id"] for ref in normalized}
+    if historical & {source["source_id"] for source in pipeline.config["sources"]}:
+        msg = "Candidate and reference contain the same source_id, including sources with no surviving rows; freeze a non-overlapping scope"
+        raise ContractError(msg)
+    pipeline.reference_input = reference
+    pipeline.reference_df_inputs = normalized
+
+
 def export_partition(key: tuple[str, int], rows, output: str) -> dict:  # noqa: ANN001
     from zephyr.writers import write_parquet_file
 
@@ -46,14 +65,12 @@ def import_reference(pipeline) -> list[dict]:  # noqa: ANN001
     from marin.datakit.normalize import NormalizedData
     from zephyr.dataset import Dataset
 
-    from curator_pretrain.core.artifacts import ArtifactStore
-    from curator_pretrain.stages.s02_curation.decontamination import normalized_df_inputs
-
     identity = pipeline.config["dedup"].get("reference_pool_artifact_id")
     if not identity:
         return []
-    store = ArtifactStore(pipeline.config["tracking_root"], create=False)
-    reference = store.resolve(identity)
+    if pipeline.reference_input is None:
+        prepare_reference(pipeline)
+    store, reference = pipeline.publication.store, pipeline.reference_input
     manifest = store.verify(reference)
     if manifest["metadata"].get("level") not in {"L1", "L2"}:
         msg = "The frozen reference Pool must be a verified L1 or L2 snapshot"
@@ -97,17 +114,19 @@ def import_reference(pipeline) -> list[dict]:  # noqa: ANN001
             pipeline.journal.seal(
                 path,
                 {
-                    "level": "L1",
+                    "level": None,
+                    "subject_level": "L1",
                     **labels,
                     "parents": [reference.to_dict()],
                     "lineage": str(directory),
                     "reference_export": True,
                 },
             )
-    for ref in normalized_df_inputs(store, reference):
+    for ref in pipeline.reference_df_inputs:
         meta = store.verify(ref)["metadata"]
         name = meta["source_id"]
         pipeline.df_inputs[name] = str(store.root / ref.relative_path / "data")
+    pipeline.publication.reference_rows(reference, list(sources.values()))
     return [{**source, "lineage": str(directory)} for source in sources.values()]
 
 

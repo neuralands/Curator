@@ -320,7 +320,11 @@ def _evidence_levels(snapshot: Snapshot, metadata: dict) -> None:
 
 
 def _normalization_layout(snapshot: Snapshot, metadata: dict, proofs: dict) -> None:
-    from curator_pretrain.core.normalization import content_partition, normalization_layout
+    from curator_pretrain.core.normalization import (
+        content_partition,
+        native_normalization_layout,
+        normalization_layout,
+    )
 
     layout = metadata.get("normalization_layout")
     paths = sorted((snapshot.work / "data").glob("*.parquet"))
@@ -334,8 +338,23 @@ def _normalization_layout(snapshot: Snapshot, metadata: dict, proofs: dict) -> N
             and manifest["metadata"].get("source_snapshot_id") == layout.get("source_snapshot_id")
         ]
         require(len(raw) == 1, "Normalize layout must bind one consumed original source snapshot")
+        expected = normalization_layout(raw[0], metadata["processing_profile"])
+        if layout.get("schema_version") == "marin-native-source-layout-v1":
+            inputs = snapshot.application.parameters.get("native_normalization_inputs")
+            require(
+                snapshot.application.operation.startswith("normalize:marin_cpu:")
+                and isinstance(inputs, list)
+                and metadata.get("native_normalization_inputs") == inputs,
+                "Native source layout must consume its actual frozen normalization input receipt",
+            )
+            require(
+                isinstance(snapshot.application.parameters.get("native_receipt"), dict)
+                and metadata.get("native_receipt_sha256") == digest(snapshot.application.parameters["native_receipt"]),
+                "Native normalization metadata and completed operator receipt differ",
+            )
+            expected = native_normalization_layout(raw[0], metadata["processing_profile"], inputs)
         require(
-            layout == normalization_layout(raw[0], metadata["processing_profile"]),
+            layout == expected,
             "Normalize layout changed its source bytes, policy or routing",
         )
         require(
@@ -413,6 +432,14 @@ def validate_l012(snapshot: Snapshot, metadata: dict, proofs: dict) -> None:  # 
         )
         _input_cohort(snapshot, metadata, index)
         _evidence_levels(snapshot, metadata)
+        if snapshot.application.operation.startswith("normalize:marin_cpu:"):
+            require(
+                metadata.get("normalization_order_status") == "completed"
+                and metadata.get("source_local_exact_status") in {"completed", "disabled_by_profile"}
+                and metadata.get("normalization_layout") is not None,
+                "Native Normalize must finish source exact and certify its full original layout",
+            )
+            _normalization_layout(snapshot, metadata, proofs)
         if role == "record_map":
             require(
                 metadata.get("selection_status") == "pending",

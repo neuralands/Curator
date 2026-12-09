@@ -97,6 +97,28 @@ class ArrowSpool:
             msg = "Source batches have incompatible physical field types; declare an explicit source schema"
             raise ContractError(msg) from exc
 
+    def read_frame(self, offset: int) -> pa.Table:
+        """Read a bounded indexed frame without loading the rest of the spool."""
+        if not self.stream.closed or type(offset) is not int or not 0 <= offset < self.bytes:
+            msg = "Indexed spool reads require a closed stream and an actual frame offset"
+            raise ContractError(msg)
+        with self.path.open("rb") as reader:
+            reader.seek(offset)
+            header = reader.read(_LENGTH.size)
+            if len(header) != _LENGTH.size:
+                msg = "Truncated indexed Arrow frame header"
+                raise ContractError(msg)
+            length = _LENGTH.unpack(header)[0]
+            if length < 1 or offset + _LENGTH.size + length > self.bytes:
+                msg = "Indexed Arrow frame lies outside the completed spool"
+                raise ContractError(msg)
+            payload = reader.read(length)
+        if len(payload) != length:
+            msg = "Truncated indexed Arrow frame payload"
+            raise ContractError(msg)
+        with pa.ipc.open_stream(payload) as stream:
+            return stream.read_all()
+
     def tables(self, schema: pa.Schema) -> Iterator[pa.Table]:
         if not self.stream.closed:
             msg = "Only closed scratch streams can be consumed"

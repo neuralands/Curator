@@ -3,7 +3,9 @@
 本分支提供独立的 `run-marin`，用于和当前 NeMo 主线比较。算法源码固定为
 [`e19b29901a8da95c5898d38973448ecf61509fa2`](https://github.com/marin-community/marin/tree/e19b29901a8da95c5898d38973448ecf61509fa2)。
 不调用 NeMo 的去重 Workflow，不以 `run-reference` 的小数据内存算法代替分布式算法。
-现有 `run`、发布校验、来源例外和 L1/L2 定义继续保留。
+现有 `run`、发布校验、来源例外和 L1/L2 定义继续保留。CPU 路线通过同一个
+`ArtifactStore` 提交 L0、L1、去重证据和 L2，复用全量标签、cohort、lineage 和
+封存 eval 校验。算法的原生输出与项目正式产物分别保留，实际引用写入 `run.json`。
 
 ## 实际执行什么
 
@@ -42,8 +44,9 @@ NuminaMath 等示例语料。Zephyr 支持的格式由上游 Reader 读取。上
    [`environment/marin-cpu.txt`](environment/marin-cpu.txt)，再以 editable 方式安装本 recipe。
    依赖输入定义见 [`environment/marin-cpu.in`](environment/marin-cpu.in)。Marin 的
    Python 包直接从上述已校验 checkout 加载；不安装带训练/RL 全套依赖的 `marin-core`。
-3. 使用和主线相同的来源配置。`extensions.cleaner`、`after_clean`、额外 `rules` 不能
-   带入此基线；它们不是固定 Marin L0–L2 的默认清洗规则。
+3. 使用和主线相同的来源配置。额外 `modules/source_prepare/cleaner/after_clean/rules/dedup/decontamination`
+   extension slot 不能带入此基线；未支持的选择明确报错。来源差异通过同一份
+   versioned source recipe/profile 表达，不静默忽略所选组件。
 
 关键安装步骤：
 
@@ -66,6 +69,15 @@ curator-pretrain run-marin --config /personal/main.json --marin-root /personal/m
 独立 CPU 环境也可用 `python -m curator_pretrain.marin_baseline`，参数相同；这个入口
 不会导入 NeMo 执行层。输出必须是源码仓库外的新目录，每次运行都实际计算，不复用
 上一次的步骤结果。失败结果和日志保留，修复后换新输出目录。
+
+`tracking_root` 必须是源码仓库外的个人持久化目录，用于正式快照、状态和检查点；
+`--output` 则保存本次原生算子输出、原生旁表和计时报告。两者都不能指向团队数据
+目录或其别名。正式产物按 `execution_mode=marin_cpu` 记录，不冒用 NeMo 执行身份。
+
+到 `dedup/decontam` 时，配置 `dedup.reference_pool_artifact_id` 指向真实旧 Pool。
+第一次从完整来源集合建池时，显式添加 `--initial-pool`：它将本次**全部已列明来源**
+的合格 L1 并集封存为初始参考 Pool。此参数和旧 Pool 引用互斥；不填写二者时停止，
+不会把一次增量来源自动当成历史数据全集。已有 Pool 时无需这个参数。
 
 边界选择：`normalize` 完成 L1；`dedup` 只完成去重，仍是 L1；`decontam` 才能完成
 L2。L2 无新评分、无聚类、无 Qwen 训练分词。没有实际封存的 eval union 时，在算法执行前明确失败，不能生成“已去污 L2”。不会以少量模拟题替代正式 eval。
@@ -109,15 +121,37 @@ L2。L2 无新评分、无聚类、无 Qwen 训练分词。没有实际封存的
 
 ## 文件、标签与原始来源
 
-L0 保存原始格式与字节，L1/L2 和排除/决定/lineage 都是 Parquet。每个数据文件各有
-一个标签侧文件，另有 `file_label_index.parquet`；标签绑定目标 SHA-256 和行数，
-包含层级、来源版本、data_types、language、父产物和 lineage 入口。
+L0 原件通过共用 ingest 事务封存一次，原生 Reader 直接消费该快照的原件，不再复制
+第二份 L0。L1/L2 和排除/决定/lineage 都是 Parquet。每个数据文件各有一个标签侧文件，
+另有 `file_label_index.parquet`；正式产物和原生旁表复用同一个标签写入器。
+
+来源转换后复用主线的流式 Normalize 标签适配器和 `Sublabeler`：记录
+`trace_record_id/source_snapshot/locator/content_hash`、来源和 profile，以及子标签、
+子标签证据和政策指纹。这里不新增评分，也不改写原生 ID 或正文。原始记录与原生行
+按内容和完整原生记录签名逐个关联，包含重复次数；缺行或多重集合不一致均停止。
+完全相同的原生行对应多个原始 occurrence 时，以 `trace_record_id` 选项目追踪代表，
+其他原始行仍保留在排除和决策中。此规则补充原生输出没有保留的记录身份；不推断
+原生排序内部无法区分的物理来源。Parquet 补出的可选 null 字段不改变签名匹配。
+原始 Parquet 定位保留 row-group 内的行号，JSONL 保留物理行号和 byte offset。
+
+项目连接索引使用磁盘 SQLite 和有界 Arrow frame；不将全库文档放入 Python 列表。
+沿用 `execution.batch_decoded_bytes`（默认 64 MiB，每 frame 的逻辑 Arrow 字节预算）、
+`execution.spill_quota_bytes`（默认 64 GiB，每来源 Arrow 暂存预算）和
+`artifact_io.sqlite_cache_kib`（SQLite 页缓存 KiB）。SQLite 索引还需额外磁盘空间；
+这些是工程预算，不能把增加预算视为已验证几十 TB 吞吐。
 
 原生目录保持原生布局；标签不写入 `outputs/main` 或 `inputs`，避免被上游 glob
 当成训练正文再次读取。`prepared/<source>/lineage` 保留每个原始记录的来源定位、
 完整 payload、内容 ID、来源排除原因；L1 源内重复在原生 `outputs/dups`，L2
 完整排除正文和所有决定在 `evidence`。去污标记包含 `matched_hashes`，可连接
 `eval_hash_index.parquet` 追到受保护 eval 记录。
+原生标记继续保存 uint64；正式项目表沿用主线的 `matched_hashes_uint64` 十进制字符串
+列表，避免大于有符号 int64 上限的哈希在 Arrow 推断时溢出，不改变任何哈希值。
+
+正式去重证据保留 exact 代表的项目记录 ID、fuzzy 的 cluster、原生代表内容 ID 与
+source tag、关联后的项目代表 ID、containment/Jaccard、novel-token 与比较次数。
+正例缺少代表或核验依据时拒绝发布。完整参数、原生 producer 收据及文件校验记录
+进入正式 manifest/report；`trace` 可沿共同 lineage 回到原件与逐文件标签。
 
 去重前在 `dedup-inputs/` 建立同一文件系统上的硬链接视图：按来源名称的字典序加
 优先级前缀，保持 Parquet 字节、分片名与行序不变，DF 继续读取原始 L1。这样 Global
@@ -134,16 +168,35 @@ Exact 按来源名选代表，与 Fuzzy 按来源路径选代表保持一致；�
 关闭源内 Exact 的来源还需审计同一分片内的重复 ID：这个固定版本的 Global Exact
 按 occurrence 选代表，但最终属性只按 ID 关联；同片重复可能导致同 ID 的记录一起
 被筛掉。这是继承的原生限制，本对照分支不会悄悄改写其结果。特别是 `dedup_mode=none`
-的来源，不能只凭“全局 Exact 已执行”就断言每组必定留下一个；应核对真实保留集合。
+的来源，不能只凭“全局 Exact 已执行”就断言每组必定留下一个。发布适配会跨来源核对
+每个 exact 内容组仍有代表；发现整组被原生属性删除时，保留原生结果并拒绝正式发布，
+不静默更改固定算法或将其包装为合格 L2。
 
 若配置已有 `reference_pool_artifact_id`，先严格验证该快照，再用 Zephyr 按真实
 来源和原归一化分区导出排序的原生输入；参考源保留 fuzzy 政策。DF 回到原始已认证
 L1 布局，不用过滤后的参考文字冒充采样输入。候选与参考重叠同一 `source_id` 时
 明确拒绝，须先冻结无歧义的对照范围，不能靠改来源名字借用例外。
 
-原生算法结果使用自己的 `baseline-manifest.json` 和上游 `.artifact.json`，**不伪造
-现有 ArtifactStore 的正式入池凭据**。它们是完整算法对照产物；如要并入主采样池，
-仍须经项目 import/验收接口。未执行正式模型验收不等于训练准入。
+原生算法结果保留 `baseline-manifest.json` 和上游 `.artifact.json`，旁表中以
+`subject_level` 表示操作对象，不授予项目数据等级。正式产物使用共用事务生成的
+`manifest.json/_SUCCESS` 和实际 `ArtifactRef`；报告中的
+`project_publication.artifacts.L0/L1` 按来源列出引用，`dedup_evidence/dedup_result`
+列出去重标记和选择结果，`L2` 是正式去污选择后的并集。
+
+复用发布后的 L2 时，将 `L2.artifact_id` 填入下一次配置的
+`dedup.reference_pool_artifact_id`，并使用同一个 `tracking_root`。NeMo 和 CPU 路线
+都通过已有固定输入检查读取该引用；未选择完的诊断快照不能作参考池。已有 L1
+也可按相同规则作原参考 Pool，不要求为了首次去重预先拥有 L2。
+
+正式 L1 对应原生分片，含空片；记录实际送入 Normalize 的文件 SHA、字节数和
+`marin-native-source-layout-v1` 布局。来源构造改变输入文件大小时，分片数按该真实
+输入计算，不冒称原始压缩字节。原生 equal-ID 文档的项目追踪按业务 ID 排序；同一
+内容的正文不变。后续 DF 始终消费原始、清洗前的已认证 Normalize 视图。
+
+正式 L2 先发布完整 dedup 标记和选择结果，再把原生去污属性关联到该精确保留集合。
+发布器冻结实际 eval Parquet 和 coverage 报告，调用既有验收器核对同一 dedup 输入、
+eval 版本、完整保留/排除/决定及 lineage。全流程成功才返回正式 L2 引用；它仍无
+评分、无聚类、未分词，并保持 `eligible_for_training=false`。模型效果验收属于后续流程。
 
 ## 怎样比较速度
 
@@ -174,16 +227,21 @@ NeMo operation 时间包含其既有追踪/校验，报告不冒称这些是纯 
 记录冷/热条件，再看中位数；不要把第一次导入/JIT 当成稳定吞吐。多节点、几十 TB
 规模与真实业务数据需要另外实测，不能从小样例外推。
 
+对 L2 比较还须有相同的 `df_source_layouts` 证据：每个原始归一化来源的物理分片数
+和记录数。来源构造后分片数不同会改变 DF 前缀抽样，即使共同参数和最终记录碰巧
+相同，也不能据此宣称是同一去污工作负载。缺失或不同的布局证据会阻止速度比输出。
+
 ## 验收范围
 
 | 检查 | 当前证据与边界 |
 | --- | --- |
-| 原生 Linux CPU | 小样本实际执行 Normalize、Global Exact、MinHash、Hash-to-Min、簇规划/正文物化/核验及 `consolidate`；未导入 NeMo、Ray、Torch 或 cuDF，使用 CPU JAX |
+| 原生 Linux CPU | 既有算子版本已实际执行 Normalize、Global Exact、MinHash、Hash-to-Min、簇规划/正文物化/核验及 `consolidate`；本轮正式发布连接的 Linux 联调仍待授权，不以旧报告覆盖新代码 |
+| 共用发布连接 | 本地真实 ArtifactStore 的 L0/L1/dedup、多片和空片、sublabel、原件定位、完整 lineage、Fuzzy 代表和高位 uint64 哈希保存回归通过；篡改标签/分片、未选中 Pool、空历史来源身份冲突、Exact 整组无代表均拒绝 |
 | 来源转换 | Numina 题答与固定源码的 transcript 函数逐项对照；同题不同解法保留，Code 的 `bare` 和字段映射生效。这不是所有注册来源已验证的声明 |
 | 选择接线 | 使用来源名与哈希顺序相反的跨源重复样例，验证只保留一个代表；零 Fuzzy 标记片补齐文件契约，正例证据缺失仍拒绝 |
 | 去污算子 | 合成受保护参考验证 Bloom、来源/全局 DF、命中 hash、实际排除；真实 eval 缺少绑定时在 L0 处理前拒绝完成 L2 |
 | L1 排序发布 | 两种 NeMo 排序 producer 清除旧 selection 父引用，保留真实排序父链；真实 ArtifactStore 的 bounded、单片、多片/空片发布回归通过，篡改和旧父引用仍拒绝 |
-| 尚未覆盖 | 原生大簇溢出规模、多节点 Iris/Fray、真实业务速度对比；NeMo 执行器及原 UltraData Math 作业的本轮复跑。正式 L2 需要绑定已物化封存的 eval union，合成样例不替代它 |
+| 尚未覆盖 | 本轮原生算子＋共用发布的 Linux 联调、原生大簇溢出规模、多节点 Iris/Fray、真实业务速度对比；NeMo 执行器及原 UltraData Math 作业的本轮复跑。正式 L2 需要绑定已物化封存的 eval union，合成样例不替代它 |
 
 临时输入、测试脚本、缓存和报告均保留在源码仓库外；运行报告记录实际源码身份、
 原始文件 SHA-256、参数、输出路径与验收范围。未执行的范围不能因参数相同而标为通过。

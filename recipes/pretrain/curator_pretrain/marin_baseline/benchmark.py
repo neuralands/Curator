@@ -26,6 +26,26 @@ if TYPE_CHECKING:
 BATCH_ROWS = 1024
 
 
+def df_source_layouts(store, refs: tuple[ArtifactRef, ...]) -> dict:  # noqa: ANN001
+    """DF sampling depends on physical normalized partitions, not only policies."""
+    from curator_pretrain.stages.s02_curation.decontamination import normalized_df_inputs
+
+    layouts = {}
+    for parent in refs:
+        for ref in normalized_df_inputs(store, parent):
+            manifest = store.verify(ref)
+            name = manifest["metadata"]["source_id"]
+            value = {
+                "partitions": len(list((store.root / ref.relative_path / "data").glob("*.parquet"))),
+                "records": manifest["counts"]["data"],
+            }
+            if name in layouts and layouts[name] != value:
+                msg = "A speed comparison cannot mix normalized layouts for one source"
+                raise ContractError(msg)
+            layouts[name] = value
+    return layouts
+
+
 def run_nemo(config_path: Path, output: Path, until: str) -> dict:
     """Keep NeMo's executor, artifact validation and fixed reference-Pool gate."""
     config = load_config(config_path)
@@ -94,6 +114,10 @@ def run_nemo(config_path: Path, output: Path, until: str) -> dict:
                 msg = f"Verified NeMo output did not reach the requested {until} boundary"
                 raise ContractError(msg)  # noqa: TRY301
             journal.report["outputs"].append(str(folder / "data"))
+        if until == "decontam":
+            journal.report["identity"]["df_source_layouts"] = df_source_layouts(
+                pipeline.store, tuple(pipeline.store.resolve(ref["artifact_id"]) for ref in result["artifacts"])
+            )
     except BaseException as exc:
         journal.report.update(status="failed", error=f"{type(exc).__name__}: {exc}")
         raise
@@ -175,6 +199,16 @@ def compare(marin_path: Path, nemo_path: Path, output: Path) -> dict:
     return result
 
 
+def _df_layout_reason(left: dict, right: dict) -> str | None:
+    if left["status"] != "completed_L2" or right["status"] != "completed_L2":
+        return None
+    if not left["identity"].get("df_source_layouts") or not right["identity"].get("df_source_layouts"):
+        return "missing_normalized_df_layout_evidence"
+    if left["identity"]["df_source_layouts"] != right["identity"]["df_source_layouts"]:
+        return "different_normalized_df_layouts"
+    return None
+
+
 def _comparison_reasons(left: dict, right: dict, differing_keys: int) -> list[str]:
     reasons = []
     if left["identity"]["source_files"] != right["identity"]["source_files"]:
@@ -188,6 +222,8 @@ def _comparison_reasons(left: dict, right: dict, differing_keys: int) -> list[st
         reasons.append("different_eval_scope")
     if left["identity"].get("reference_pool") != right["identity"].get("reference_pool"):
         reasons.append("different_frozen_reference_pool")
+    if reason := _df_layout_reason(left, right):
+        reasons.append(reason)
     if differing_keys:
         reasons.append("retained_document_multisets_differ")
     if any(left["host"].get(key) != right["host"].get(key) for key in ("hostname", "cpu_affinity")):

@@ -13,9 +13,7 @@ from typing import TYPE_CHECKING, Any
 
 import pyarrow.parquet as pq
 
-from curator_pretrain.core.contracts import LEVEL_SCHEMA_VERSION, MARIN_COMMIT, ContractError, digest, file_sha256
-from curator_pretrain.core.file_labels import write_file_labels
-from curator_pretrain.core.labels import write_source_file_labels
+from curator_pretrain.core.contracts import MARIN_COMMIT, ContractError, digest, file_sha256
 from curator_pretrain.marin_baseline.records import (
     EVAL_REFERENCE_SCHEMA,
     evidence_for_shard,
@@ -76,7 +74,7 @@ class _CCObserver(logging.Handler):
 class MarinPipeline:
     """Fresh native executions; no in-memory reference dedup or GPU fallback."""
 
-    def __init__(self, config: dict, *, marin_root: Path, output: Path, settings: dict):
+    def __init__(self, config: dict, *, marin_root: Path, output: Path, settings: dict, initial_pool: bool = False):
         started = time.perf_counter()
         output = output.expanduser().resolve()
         if output.is_relative_to(REPOSITORY) or output.exists():
@@ -89,10 +87,21 @@ class MarinPipeline:
             msg = "Eval reference sources cannot enter the training source pool"
             raise ContractError(msg)
         extensions = config["extensions"]
-        if extensions.get("cleaner") or extensions.get("after_clean") or extensions.get("rules"):
-            msg = "Marin baseline does not run extra NeMo/project cleaners; disable explicit extensions.rules"
+        if any(
+            extensions.get(key)
+            for key in ("modules", "source_prepare", "cleaner", "after_clean", "rules", "dedup", "decontamination")
+        ):
+            msg = "Marin CPU baseline uses pinned source profiles; arbitrary L0-L2 extension slots are not executed and must be disabled"
             raise ContractError(msg)
         self.config, self.root, self.settings = config, output, settings
+        self.initial_pool = initial_pool
+        if initial_pool and config["dedup"].get("reference_pool_artifact_id"):
+            msg = "--initial-pool and an existing reference Pool describe different input scopes"
+            raise ContractError(msg)
+        tracking = Path(config["tracking_root"]).expanduser().resolve()
+        if tracking.is_relative_to(Path("/mnt/shared/team/Data").resolve()):
+            msg = "CPU comparison artifacts must use a personal tracking root"
+            raise ContractError(msg)
         self.policy = common_policy(config)
         decon = self.policy["decontamination"]
         if (
@@ -125,12 +134,18 @@ class MarinPipeline:
             "policy": self.policy,
             "project_code": _code_identity(),
             "eval_manifest_sha256": config.get("eval_manifest_sha256"),
+            "initial_pool": initial_pool,
         }
         self.journal = Journal(output, identity, started=started)
         save_json(output / "effective-config.json", config)
         self.normalized, self.source_paths = {}, {}
         self.df_inputs, self.reference_sources = {}, []
         self.native_metadata = {}
+        self.reference_input, self.reference_df_inputs = None, ()
+        self.source_tags = {}
+        from curator_pretrain.marin_baseline.publication import ProjectPublication
+
+        self.publication = ProjectPublication(self)
 
     def _native(
         self, name: str, fn: Callable[..., Any], *, parents: list[str], role: str = "algorithm_attributes", **kwargs
@@ -142,7 +157,8 @@ class MarinPipeline:
             "parents": parents,
             "role": role,
             "artifact_kind": "attributes",
-            "level": None if role == "evaluation_reference" else "L1",
+            "level": None,
+            "subject_level": None if role == "evaluation_reference" else "L1",
             "native_function": fn.__module__ + "." + fn.__name__,
             "effective_parameters": _jsonable(kwargs),
         }
@@ -153,33 +169,10 @@ class MarinPipeline:
 
     def _raw(self, source: dict) -> Path:
         name = source["source_id"]
-        path = self.root / "L0" / (digest(name)[:16])
         items = self.inventory[name]
         validate_source_scope(source, items)
         with self.journal.stage("L0:" + name, "tracking_io"):
-            for item, filename in zip(items, sorted(source["files"]), strict=True):
-                destination = path / "raw" / f"{item['file_order']:06d}-{item['name']}"
-                destination.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(filename, destination)
-                if file_sha256(destination) != item["sha256"] or file_sha256(Path(filename)) != item["sha256"]:
-                    msg = "L0 input changed while freezing the benchmark"
-                    raise ContractError(msg)
-            metadata = {
-                "level": "L0",
-                "level_schema_version": LEVEL_SCHEMA_VERSION,
-                "source_id": name,
-                "source_snapshot_id": "snapshot_"
-                + digest({"source": name, "revision": source["revision"], "files": items}),
-                "revision": source["revision"],
-                "files": items,
-                "data_types": source["data_types"],
-                "language": source["language"],
-                "source_label_schema_version": "source-file-labels-v1",
-            }
-            write_source_file_labels(path, metadata)
-            write_file_labels(path, metadata, "L0_" + digest(metadata), batch_rows=self.settings["batch_rows"])
-            save_json(path / "baseline-manifest.json", {"metadata": metadata})
-        return path
+            return self.publication.ingest(source, items)
 
     def _normalize(self, source: dict) -> None:
         from marin.datakit.normalize import DedupMode, normalize_to_parquet
@@ -203,6 +196,8 @@ class MarinPipeline:
                 "output": str(prepared),
                 "materialize": not direct,
                 "policy": policy,
+                "profile": source_profile(self.config, name),
+                "provenance": self.publication.provenance(source),
                 "batch_rows": self.settings["batch_rows"],
             }
             for item in self.inventory[name]
@@ -230,6 +225,8 @@ class MarinPipeline:
         )
         self.normalized[name], self.source_paths[name] = result, native
         self.df_inputs[name] = result.main_output_dir
+        with self.journal.stage("publication:L1:" + name, "tracking_io"):
+            project_ref = self.publication.normalize(source, prepared, native, input_path)
         with self.journal.stage("labels:L1:" + name, "tracking_io"):
             self.journal.seal(
                 prepared,
@@ -248,7 +245,9 @@ class MarinPipeline:
             self.journal.seal(
                 native,
                 {
-                    "level": "L1",
+                    "level": None,
+                    "subject_level": "L1",
+                    "project_artifact": project_ref.to_dict(),
                     "source_id": name,
                     "revision": source["revision"],
                     "data_types": source["data_types"],
@@ -286,7 +285,8 @@ class MarinPipeline:
                 self.journal.seal(
                     path,
                     {
-                        "level": "L1",
+                        "level": None,
+                        "subject_level": "L1",
                         **{key: sources[name].get(key) for key in ("source_id", "revision", "data_types", "language")},
                         "parents": [str(self.source_paths[name])],
                         "source_priority": rank,
@@ -317,6 +317,8 @@ class MarinPipeline:
         )
         from marin.processing.classification.deduplication.materialize_cluster_text import materialize_cluster_text
 
+        self.source_tags = {datakit_source_key(value.main_output_dir): name for name, value in self.normalized.items()}
+        self.journal.report["identity"]["native_source_tags"] = self.source_tags
         exact, _ = self._native(
             "global-exact",
             global_exact_deduplicate,
@@ -396,6 +398,13 @@ class MarinPipeline:
 
     def _decon(self) -> dict:
         from marin.datakit.decon import NGramConfig, build_all_source_drop_sets, build_eval_bloom, decon_to_parquet
+
+        from curator_pretrain.marin_baseline.benchmark import df_source_layouts
+
+        self.journal.report["identity"]["df_source_layouts"] = df_source_layouts(
+            self.publication.store,
+            (*self.publication.normalized.values(), *self.publication.references.values()),
+        )
 
         evaluation = check_eval_manifest(self.config.get("eval_manifest"), Path(self.config["eval_catalog"]))
         if (
@@ -598,10 +607,19 @@ class MarinPipeline:
                     msg = "Native consolidation and complete selection evidence disagree"
                     raise ContractError(msg)
                 stage["counts"] = evidence
+                index = self.publication.indexes[name]
+                index.load_marks(output / "evidence", self.settings["batch_rows"])
+                index.verify_selection(
+                    sorted((output / "data").glob("*.parquet")),
+                    keep_fuzzy=keep_fuzzy,
+                    decontam=decon is not None,
+                    batch_rows=self.settings["batch_rows"],
+                )
                 manifest = self.journal.seal(
                     output,
                     {
-                        "level": "L2" if decon is not None else "L1",
+                        "level": None,
+                        "subject_level": "L2" if decon is not None else "L1",
                         "source_id": name,
                         "revision": source["revision"],
                         "data_types": source["data_types"],
@@ -611,7 +629,7 @@ class MarinPipeline:
                         "keep_fuzzy_duplicates": keep_fuzzy,
                         "eval_manifest_sha256": self.config.get("eval_manifest_sha256") if decon is not None else None,
                         "pool_identity": self._pool_identity(),
-                        "admission": "benchmark_only_not_imported_into_project_pool",
+                        "admission": "native_result_project_publication_is_recorded_separately",
                     },
                 )
                 published[name] = {
@@ -630,9 +648,22 @@ class MarinPipeline:
         )
 
     def run(self, until: str = "decontam") -> dict:
+        return self.publication.run(until)
+
+    def _require_reference_scope(self, until: str) -> None:
+        if until != "normalize" and not (self.config["dedup"].get("reference_pool_artifact_id") or self.initial_pool):
+            msg = "Set the actual reference Pool, or explicitly choose --initial-pool for the first source collection"
+            raise ContractError(msg)
+        if until != "normalize" and self.config["dedup"].get("reference_pool_artifact_id"):
+            from curator_pretrain.marin_baseline.reference import prepare_reference
+
+            prepare_reference(self)
+
+    def _run_native(self, until: str = "decontam") -> dict:
         try:
             if until == "decontam":
                 check_eval_manifest(self.config.get("eval_manifest"), Path(self.config["eval_catalog"]))
+            self._require_reference_scope(until)
             for source in self.config["sources"]:
                 self._normalize(source)
             if until == "normalize":
@@ -648,6 +679,8 @@ class MarinPipeline:
                 exact, _, verified = self._dedup()
                 decon = self._decon() if until == "decontam" else None
                 self.journal.report["outputs"] = self._select(exact, verified, decon)
+                with self.journal.stage("publication:" + until, "tracking_io"):
+                    self.publication.publish(decontam=decon is not None)
                 self.journal.report["status"] = "completed_L2" if decon is not None else "completed_dedup_only_L1"
             for native in sorted((self.root / "native").iterdir()):
                 if not (native / "baseline-manifest.json").exists():
@@ -663,9 +696,20 @@ class MarinPipeline:
             self.journal.report.update(status="failed", error=f"{type(exc).__name__}: {exc}")
             raise
         finally:
+            self.journal.report["project_publication"] = {
+                "pipeline_run_id": self.publication.run_id,
+                "tracking_root": str(self.publication.store.root),
+                "artifacts": self.publication.results,
+                "eligible_for_training": False,
+            }
             self.context.shutdown()
             self.journal.flush()
-        return {"path": str(self.root), "report": str(self.root / "run.json"), "status": self.journal.report["status"]}
+        return {
+            "path": str(self.root),
+            "report": str(self.root / "run.json"),
+            "status": self.journal.report["status"],
+            "project_publication": self.journal.report["project_publication"],
+        }
 
 
 def _code_identity() -> dict:

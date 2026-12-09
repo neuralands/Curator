@@ -65,6 +65,11 @@ def _marin_parser(commands: argparse._SubParsersAction) -> None:
     marin.add_argument("--marin-root", type=Path, required=True)
     marin.add_argument("--output", type=Path, required=True)
     marin.add_argument("--settings", type=Path)
+    marin.add_argument(
+        "--initial-pool",
+        action="store_true",
+        help="Explicitly freeze the first full source collection as its initial comparison Pool",
+    )
     marin.add_argument("--until", choices=["normalize", "dedup", "decontam"], default="decontam")
 
 
@@ -235,7 +240,11 @@ def _command(args: argparse.Namespace) -> dict:
 
         settings = load_settings(args.settings) if args.settings else load_settings()
         return MarinPipeline(
-            load_config(args.config), marin_root=args.marin_root, output=args.output, settings=settings
+            load_config(args.config),
+            marin_root=args.marin_root,
+            output=args.output,
+            settings=settings,
+            initial_pool=args.initial_pool,
         ).run(args.until)
     if args.command == "run-update":
         from curator_pretrain.orchestration.incremental import execute_update

@@ -1,6 +1,6 @@
 # 预训练数据与组件贡献指南
 
-> **本分支的 Marin 原生 CPU 对照路线**：见 [运行、参数与速度比较说明](MARIN_CPU.md)。新增 `run-marin`；现有 NeMo `run` 保留，结果一致性通过后再解释耗时。
+> **本分支的 Marin 原生 CPU 对照路线**：见 [运行、参数与速度比较说明](MARIN_CPU.md)。`run-marin` 使用固定 Marin 算子，复用同一标签、sublabel 和 ArtifactStore 验收；正式引用在 `run.json` 的 `project_publication` 中。现有 NeMo `run` 保留，结果一致性通过后再解释耗时。
 
 **第一次使用：[从 L0 开始的操作顺序、默认规则、可选过滤与陷阱](START_HERE.md)。** 下文按数据、组件和基础设施贡献说明接口与交付要求；参数集中在 [PARAMETERS.md](PARAMETERS.md)，逐层标签集中在 [LAYERS.md](LAYERS.md)。
 
@@ -30,7 +30,7 @@
 
 **本轮实际执行范围为 L0 → L2。** 先查[来源选择指南](SOURCE_RECIPES.md)与[292 项来源对照表](MARIN_SOURCE_INVENTORY.md)，再选择完整来源配方。Math 的题答、Code 的仓库、Agentic 的消息必须先构造正文，再检查非空、计算内容 ID 和执行源内 exact；标签不等于已经执行了来源配方。后面的 L3/L4、质量与 Data Mix 是独立接口和待验收路线。
 
-本项目以 NVIDIA NeMo Curator 的组件与执行器为基础，Marin 提供去重、去污和聚类标准，CLIMB 提供 Data Mix 结构。`curator_pretrain` 是项目的配方、追踪与必要适配层；正式计算通过 NeMo Stage 编排。
+本项目以 NVIDIA NeMo Curator 的组件与执行器为基础，Marin 提供去重、去污和聚类标准，CLIMB 提供 Data Mix 结构。`curator_pretrain` 是项目的配方、追踪与必要适配层；默认计算通过 NeMo Stage 编排。独立的 `run-marin` 直接运行原生 CPU 算子，外围复用相同的项目提交与验收接口。
 
 图示为逻辑处理依赖：源内 Exact 可先按同一内容键分组，最终物理 P 片与排序随后落实；当前全局 Exact/MinHash 顺序调用，图中的并行分支不构成并发性能声明。
 
@@ -355,7 +355,7 @@ python -m curator_pretrain compare --root /absolute/path/pretrain-data \
 - `attributes` 保留去重等检测属性；正文变更后内容 hash 与正文一致。
 - `manifest.json`、`files.jsonl`、`_SUCCESS` 和校验和一致；旧版本未被覆盖。
 
-检查正式产物的 `execution_mode` 为 `nemo_xenna` 或 `nemo_ray_data`；`cpu_reference` 只代表参考执行。原生清洗与有界 dedup/decontam 已接线，其运行验证和生产范围见开头的状态表；不要把参考 `dedup_preview` 当成正式处理结果，它带 `eval_pending` 和 `eligible_for_training=false`，只用于检测审计。
+NeMo 产物的 `execution_mode` 为 `nemo_xenna` 或 `nemo_ray_data`；原生 CPU 对照路线为 `marin_cpu`，两者都须通过实际层级验收。`cpu_reference` 仍只代表有界参考执行。原生清洗与有界 dedup/decontam 已接线，其运行验证和生产范围见开头的状态表；不要把参考 `dedup_preview` 当成正式处理结果，它带 `eval_pending` 和 `eligible_for_training=false`，只用于检测审计。
 
 #### A6. 验证并提交新数据贡献
 

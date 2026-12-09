@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 from curator_pretrain._vendor.marin_cluster import ClusterDedupParams
 from curator_pretrain.core.contracts import MARIN_COMMIT, ArtifactRef, ContractError
 from curator_pretrain.core.labels import decision_record
+from curator_pretrain.core.labels import write_lineage as _lineage
 from curator_pretrain.orchestration.tracked_run import TrackedRun
 from curator_pretrain.registry.profiles import common_policy, source_profile
 from curator_pretrain.stages.s01_normalize.source_adapter import (
@@ -33,25 +34,6 @@ from curator_pretrain.stages.s02_curation.dedup import (
 
 if TYPE_CHECKING:
     from curator_pretrain.core.artifacts import Snapshot
-
-
-def _lineage(snapshot: Snapshot, input_ref: ArtifactRef, rows: list[dict[str, Any]], role: str = "data") -> None:
-    snapshot.write_rows(
-        "lineage",
-        [
-            {
-                "input_artifact_id": input_ref.artifact_id,
-                "input_manifest_sha256": input_ref.manifest_sha256,
-                "input_record_id": row["trace_record_id"],
-                "output_artifact_id": snapshot.application.artifact_id,
-                "output_record_id": row["trace_record_id"],
-                "output_role": role,
-                "application_id": snapshot.application.application_id,
-                "relation": "derived_from",
-            }
-            for row in rows
-        ],
-    )
 
 
 def _merge_attributes(rows: list[dict[str, Any]], attributes: list[dict[str, Any]]) -> list[dict[str, Any]]:

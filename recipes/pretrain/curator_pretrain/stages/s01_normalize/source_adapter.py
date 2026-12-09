@@ -148,17 +148,33 @@ def normalize_records(  # noqa: PLR0913
     profile: dict[str, Any] | None = None,
     apply_text_policy: bool = True,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    rows, errors = [], []
+    for channel, row in iter_normalized_records(
+        records, source, provenance, policy=policy, profile=profile, apply_text_policy=apply_text_policy
+    ):
+        if len(rows) + len(errors) >= maximum_records:
+            msg = "Bounded record limit exceeded; configure a distributed adapter for larger data"
+            raise ContractError(msg)
+        (rows if channel == "data" else errors).append(row)
+    return rows, errors
+
+
+def iter_normalized_records(  # noqa: PLR0913
+    records: Iterator[tuple[dict[str, Any], Any, RecordIssue | str | None]],
+    source: dict[str, Any],
+    provenance: dict[str, Any],
+    *,
+    policy: dict[str, Any] | None = None,
+    profile: dict[str, Any] | None = None,
+    apply_text_policy: bool = True,
+) -> Iterator[tuple[str, dict[str, Any]]]:
     policy = policy or {"bare": False, "drop_fields": [], "max_whitespace_run_chars": 128}
     reader_hash = digest(reader_policy(source.get("reader")))
     sublabels = Sublabeler(
         source.get("resolved_sublabel_profile") or resolve_sublabel_profile(source, load_sublabel_profiles())
     )
-    rows, errors = [], []
     for locator, record_payload, record_issue in records:
         payload, error = record_payload, record_issue
-        if len(rows) + len(errors) >= maximum_records:
-            msg = "Bounded record limit exceeded; configure a distributed adapter for larger data"
-            raise ContractError(msg)
         original = payload
         if isinstance(payload, PreparedSourceRecord):
             original, payload, error = payload.original, payload.payload, payload.issue
@@ -194,19 +210,20 @@ def normalize_records(  # noqa: PLR0913
         )
         base.update(sublabels(original, text))
         if error or not isinstance(payload, dict):
-            errors.append(
+            yield (
+                "rejected",
                 {
                     **base,
                     "reason_code": error.reason if isinstance(error, RecordIssue) else error or "invalid_record",
                     "normalization_outcome": error.outcome if isinstance(error, RecordIssue) else "error",
-                }
+                },
             )
             continue
         if text is None:
-            errors.append({**base, "reason_code": "empty_text", "normalization_outcome": "reject"})
+            yield "rejected", {**base, "reason_code": "empty_text", "normalization_outcome": "reject"}
             continue
         if not text.strip():
-            errors.append({**base, "reason_code": "empty_text", "normalization_outcome": "reject"})
+            yield "rejected", {**base, "reason_code": "empty_text", "normalization_outcome": "reject"}
             continue
         if apply_text_policy:
             text = limit_whitespace(text, policy["max_whitespace_run_chars"])
@@ -218,7 +235,7 @@ def normalize_records(  # noqa: PLR0913
             if original_id is not None:
                 original_id.encode("utf-8")
         except UnicodeEncodeError:
-            errors.append({**base, "reason_code": "invalid_unicode_fields", "normalization_outcome": "error"})
+            yield "rejected", {**base, "reason_code": "invalid_unicode_fields", "normalization_outcome": "error"}
             continue
         replaced = (
             PROTECTED_COLUMNS
@@ -244,7 +261,8 @@ def normalize_records(  # noqa: PLR0913
                 if key not in replaced and not key.startswith("trace_") and key not in policy["drop_fields"]
             }
         )
-        rows.append(
+        yield (
+            "data",
             {
                 **auxiliary,
                 **base,
@@ -262,9 +280,8 @@ def normalize_records(  # noqa: PLR0913
                 "trace_keep_fuzzy_duplicates": profile["policy"]["dedup"]["keep_fuzzy_duplicates"]
                 if profile
                 else False,
-            }
+            },
         )
-    return rows, errors
 
 
 def limit_whitespace(text: str, cap: int) -> str:

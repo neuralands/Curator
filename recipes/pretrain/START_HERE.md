@@ -1,6 +1,6 @@
 # 从 L0 开始：先读这一页
 
-> **Marin 原生 CPU 对照分支**：速度比较请看 [MARIN_CPU.md](MARIN_CPU.md)。`run-marin` 直接执行固定 Marin 的 L0–L2 算法；现有 `run` 继续使用 NeMo。两条路线分别计时并先检查结果一致性。
+> **Marin 原生 CPU 对照分支**：使用与速度比较见 [MARIN_CPU.md](MARIN_CPU.md)。`run-marin` 直接执行固定 Marin 算法，并通过同一 ArtifactStore 发布带完整标签和 sublabel 的产物；实际 L0/L1/L2 引用见报告 `project_publication`。首批建池显式用 `--initial-pool`，增量处理固定旧 Pool。现有 `run` 继续使用 NeMo。
 
 这是贡献者的操作入口。默认配方提供 **Marin normalize＋源内 exact＋空白压缩＋非空选择**；额外的长度、重复率、字符/数字比例规则必须显式选择。处理代码复用 NeMo Stage 和原生 DocumentFilter。完成规则清洗只得到 L1，不代表已去污、已成为高质量数据或已准入训练。
 

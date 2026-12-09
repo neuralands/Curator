@@ -23,7 +23,7 @@ import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Iterable, Iterator
     from typing import BinaryIO
 
 from curator_pretrain.core.contracts import (
@@ -290,6 +290,26 @@ class Snapshot:
         with self._partition_output(channel) as (_, writer):
             pq.write_table(table, writer, compression="zstd")
         self.counts[channel] = self.counts.get(channel, 0) + table.num_rows
+
+    def write_tables(self, channel: str, tables: Iterable[pa.Table], schema: pa.Schema) -> None:
+        """Stream one physical partition, preserving explicit empty partitions."""
+        if self._closed or channel not in CHANNELS:
+            msg = "Cannot write a closed snapshot or an unknown channel"
+            raise ContractError(msg)
+        from curator_pretrain.infra.arrow_spool import align_table
+
+        count = 0
+        with (
+            self._partition_output(channel) as (_, output),
+            pq.ParquetWriter(output, schema, compression="zstd") as writer,
+        ):
+            for batch_table in tables:
+                table = align_table(batch_table, schema)
+                if channel == "data" and "text" in table.column_names:
+                    validate_tracing_columns(table)
+                writer.write_table(table)
+                count += table.num_rows
+        self.counts[channel] = self.counts.get(channel, 0) + count
 
     def copy_raw(self, source: Path, relative_name: str, expected_sha256: str) -> None:
         if self._closed:

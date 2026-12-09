@@ -16,7 +16,7 @@ from curator_pretrain.core.handoffs import row_fingerprint
 from curator_pretrain.core.labels import source_file_labels
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Iterable, Iterator
 
 SCHEMA = "file-labels-v1"
 INDEX = "file_label_index.parquet"
@@ -150,7 +150,25 @@ def _projection(
     return table.schema, iter(table.to_batches()), "file"
 
 
-def write_file_labels(folder: Path, metadata: dict, artifact_id: str, *, batch_rows: int) -> None:
+def _explicit_targets(folder: Path, relatives: Iterable[str]) -> Iterator[_Target]:
+    for relative in relatives:
+        path = _confined(folder, relative)
+        if path.suffix != ".parquet":
+            msg = "Explicit label targets must be Parquet tables"
+            raise ContractError(msg)
+        with pq.ParquetFile(path) as parquet:
+            yield _Target(relative, file_sha256(path), path.stat().st_size, parquet.metadata.num_rows)
+
+
+def write_file_labels(  # noqa: PLR0913
+    folder: Path,
+    metadata: dict,
+    artifact_id: str,
+    *,
+    batch_rows: int,
+    relative_targets: Iterable[str] | None = None,
+    extra_context: dict | None = None,
+) -> None:
     """Project labels only; no body/model/tokenization computation is performed."""
     if type(batch_rows) is not int or batch_rows < 1:
         msg = "File-label batch_rows must be a positive integer"
@@ -159,16 +177,20 @@ def write_file_labels(folder: Path, metadata: dict, artifact_id: str, *, batch_r
     index_schema = INDEX_SCHEMA.with_metadata(
         {CONTEXT_KEY: canonical_json({"schema_version": SCHEMA, "artifact_id": artifact_id})}
     )
+    targets = _targets(folder, metadata) if relative_targets is None else _explicit_targets(folder, relative_targets)
     with (
         _confined(folder, INDEX).open("xb") as output,
         pq.ParquetWriter(output, index_schema, compression="zstd") as index,
     ):
-        for target in _targets(folder, metadata):
+        for target in targets:
             schema, batches, mode = _projection(folder, target, batch_rows=batch_rows)
             relative = label_path(target.relative)
             path = _confined(folder, relative)
             path.parent.mkdir(parents=True, exist_ok=True)
-            schema = schema.with_metadata({CONTEXT_KEY: canonical_json(_context(target, metadata, artifact_id, mode))})
+            context = _context(target, metadata, artifact_id, mode)
+            if extra_context is not None:
+                context["native_context"] = extra_context
+            schema = schema.with_metadata({CONTEXT_KEY: canonical_json(context)})
             count = 0
             with path.open("xb") as destination, pq.ParquetWriter(destination, schema, compression="zstd") as writer:
                 for batch in batches:

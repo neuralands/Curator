@@ -14,11 +14,10 @@ if TYPE_CHECKING:
     from collections.abc import Iterator
     from pathlib import Path
 
-import pyarrow as pa
 import pyarrow.parquet as pq
 
 from curator_pretrain.core.contracts import canonical_json, digest, file_sha256
-from curator_pretrain.core.file_labels import CONTEXT_KEY, label_path
+from curator_pretrain.core.file_labels import write_file_labels
 
 
 def save_json(path: Path, value: object) -> None:
@@ -87,89 +86,16 @@ class Journal:
 
     def seal(self, path: Path, metadata: dict) -> dict:
         """Retain native bytes and bind a separate labels file to every Parquet."""
-        files = []
         artifact_id = "marin_" + digest({"run": self.root.name, "path": str(path), "metadata": metadata})
-        for table_path in sorted(path.rglob("*.parquet")):
-            relative = table_path.relative_to(path).as_posix()
-            if relative.startswith("labels/") or relative == "file_label_index.parquet":
-                continue
-            checksum = file_sha256(table_path)
-            labels = path / label_path(relative)
-            labels.parent.mkdir(parents=True, exist_ok=True)
-            with pq.ParquetFile(table_path) as parquet:
-                names = [
-                    key
-                    for key in parquet.schema_arrow.names
-                    if key
-                    in {
-                        "id",
-                        "source_id",
-                        "raw_record_id",
-                        "raw_locator",
-                        "content_id",
-                        "decision",
-                        "reason",
-                        "matched_hashes",
-                        "dup_doc",
-                    }
-                ]
-                fallback = pa.table({"target_path": [relative], "target_sha256": [checksum]}) if not names else None
-                base_schema = (
-                    fallback.schema
-                    if fallback is not None
-                    else pa.schema([parquet.schema_arrow.field(name) for name in names])
-                )
-                schema = base_schema.with_metadata(
-                    {
-                        CONTEXT_KEY: canonical_json(
-                            {
-                                "schema_version": "file-labels-v1",
-                                "artifact_id": artifact_id,
-                                "target_path": relative,
-                                "target_sha256": checksum,
-                                "target_rows": parquet.metadata.num_rows,
-                                "artifact_level": metadata.get("level"),
-                                "artifact_kind": metadata.get("artifact_kind", "corpus"),
-                                "source": metadata.get("source_id"),
-                                "source_revision": metadata.get("revision"),
-                                "data_types": metadata.get("data_types"),
-                                "language": metadata.get("language"),
-                                "parents": metadata.get("parents", []),
-                                "lineage": metadata.get("lineage"),
-                                "representation": "text",
-                                "mode": "file" if fallback is not None else "records",
-                            }
-                        )
-                    }
-                )
-                with pq.ParquetWriter(labels, schema, compression="zstd") as writer:
-                    if fallback is not None:
-                        writer.write_table(fallback.replace_schema_metadata(schema.metadata))
-                    else:
-                        for batch in parquet.iter_batches(columns=names, batch_size=1024, use_threads=False):
-                            writer.write_table(pa.Table.from_batches([batch]).replace_schema_metadata(schema.metadata))
-                count = parquet.metadata.num_rows
-            files.append(
-                {
-                    "target_path": relative,
-                    "target_sha256": checksum,
-                    "target_rows": count,
-                    "labels_path": label_path(relative),
-                    "labels_sha256": file_sha256(labels),
-                }
-            )
-        index_schema = pa.schema(
-            [
-                ("target_path", pa.string()),
-                ("target_sha256", pa.string()),
-                ("target_rows", pa.int64()),
-                ("labels_path", pa.string()),
-                ("labels_sha256", pa.string()),
-            ]
+        targets = [
+            table.relative_to(path).as_posix()
+            for table in sorted(path.rglob("*.parquet"))
+            if "labels" not in table.relative_to(path).parts and table.name != "file_label_index.parquet"
+        ]
+        write_file_labels(
+            path, metadata, artifact_id, batch_rows=1024, relative_targets=targets, extra_context=metadata
         )
-        pq.write_table(
-            pa.Table.from_pylist(files, schema=index_schema), path / "file_label_index.parquet", compression="zstd"
-        )
+        files = pq.read_table(path / "file_label_index.parquet").to_pylist()
         manifest = {
             "artifact_id": artifact_id,
             "metadata": metadata,

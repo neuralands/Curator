@@ -11,6 +11,8 @@ from curator_pretrain.core.sublabel_contract import LABEL_FIELDS as SUBLABEL_FIE
 if TYPE_CHECKING:
     from pathlib import Path
 
+    from curator_pretrain.core.artifacts import Snapshot
+
 KEEP_FIELD = "trace_clean_keep"
 
 POLICY_LABEL_FIELDS = frozenset(
@@ -42,6 +44,26 @@ def decision_record(row: dict[str, Any], parent: ArtifactRef, decision: str, rea
         "decision": decision,
         "reason_code": reason,
     }
+
+
+def write_lineage(snapshot: Snapshot, parent: ArtifactRef, rows: list[dict], role: str = "data") -> None:
+    """Bind emitted rows to their actual immutable input and producing application."""
+    snapshot.write_rows(
+        "lineage",
+        [
+            {
+                "input_artifact_id": parent.artifact_id,
+                "input_manifest_sha256": parent.manifest_sha256,
+                "input_record_id": row["trace_record_id"],
+                "output_artifact_id": snapshot.application.artifact_id,
+                "output_record_id": row["trace_record_id"],
+                "output_role": role,
+                "application_id": snapshot.application.application_id,
+                "relation": "derived_from",
+            }
+            for row in rows
+        ],
+    )
 
 
 L0_LABEL_SCHEMA = "source-file-labels-v1"
