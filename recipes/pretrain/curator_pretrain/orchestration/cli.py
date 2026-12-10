@@ -59,10 +59,14 @@ def _handoff_parsers(commands: argparse._SubParsersAction) -> None:
     execute.add_argument("--until", choices=["ingest", "normalize", "clean", "dedup", "decontam"], default="clean")
 
 
-def _parser() -> argparse.ArgumentParser:
+def _parser() -> argparse.ArgumentParser:  # noqa: PLR0915
     parser = argparse.ArgumentParser(prog="curator-pretrain")
     commands = parser.add_subparsers(dest="command", required=True)
     _handoff_parsers(commands)
+    domain = commands.add_parser(
+        "domain-plan", help="Show resolved Domain steps, policies, parameter origins and environment identities"
+    )
+    domain.add_argument("--config", type=Path, required=True)
     scale = commands.add_parser(
         "scale-plan", help="Inspect Parquet layout and current scale blockers without running jobs"
     )
@@ -248,6 +252,9 @@ def _command(args: argparse.Namespace) -> dict:
             args.resume_run_id,
         ).run("ingest")
     readers = {
+        "domain-plan": lambda: load_config(args.config, check_files=False, require_sources=False)[
+            "resolved_domain_plan"
+        ],
         "environment-report": lambda: _environment_report(args),
         "model-defaults": lambda: model_choices(load_config(args.config, check_files=False, require_sources=False)),
         "status": lambda: ExecutionJournal.status(args.root, args.run_id),

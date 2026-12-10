@@ -1,5 +1,8 @@
 # 域与索引的逐文档溯源接口
 
+本说明的domain/评分/tokenized属于L3及以后。L0–L2原生Dedup/GPU去污不提前生成这些属性，去污DF也不等于语义domain或quality。
+
+
 这两个接口接收外部执行器的结果，复用 `Snapshot` 校验与提交，不运行聚类、Qwen 分词或训练。映射产物是无 `level` 的 `artifact_kind=handoff`；不能靠映射把 L2 升为 L3，也不授予训练资格。
 
 | 边界 | 输入与关键调用 | 封存结果 |

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import hashlib
 import sqlite3
+import sys
 from contextlib import closing, contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -18,7 +19,7 @@ from curator_pretrain.core.contracts import ArtifactRef, ContractError, file_sha
 from curator_pretrain.core.handoffs import publish_control, read_control, require_corpus
 from curator_pretrain.core.reports import DOMAIN_COUNT
 from curator_pretrain.infra.artifact_io import io_parameters
-from curator_pretrain.stages.s04_data_mix.workflow_index import read_domain_index
+from curator_pretrain.stages.s03_data_mix.workflow_index import read_domain_index
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -439,3 +440,8 @@ def publish_index_map(metadata: dict, snapshot: Snapshot, mapping: ArtifactRef) 
         index_validation="cpu_verified",
     )
     metadata.update(publish_control(snapshot, metadata))
+
+
+# Old plugin imports resolve to this implementation without an eager package import.
+sys.modules[__name__.replace(".s03_data_mix.", ".s04_data_mix.")] = sys.modules[__name__]
+sys.modules[__name__.replace(".s04_data_mix.", ".s03_data_mix.")] = sys.modules[__name__]

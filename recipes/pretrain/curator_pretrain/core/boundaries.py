@@ -81,7 +81,7 @@ def _raw(snapshot: Snapshot, metadata: dict[str, Any]) -> None:
     validate_source_file_labels(snapshot.work, metadata)
     labels = snapshot.application.parameters.get("source_labels", snapshot.application.parameters)
     require(
-        all(metadata.get(key) == labels.get(key) for key in ("data_types", "language", "role")),
+        all(metadata.get(key) == labels.get(key) for key in ("data_types", "language", "role", "processing_domain")),
         "L0 labels must match the effective source contribution parameters",
     )
     assert_level("L0", metadata.get("data_types", []))
@@ -295,6 +295,7 @@ def _locator_bounds(
 def _l2_dependencies(
     snapshot: Snapshot, metadata: dict[str, Any], proofs: dict
 ) -> tuple[ArtifactRef, ArtifactRef, ArtifactRef]:
+    _global_domain_exact(snapshot, metadata, proofs)
     pool, pool_manifest = _consumed(
         proofs, metadata.get("dedup_reference_pool_artifact_id"), "L2 requires the consumed original reference Pool"
     )
@@ -344,6 +345,27 @@ def _l2_dependencies(
     frozen = snapshot.store.run_info(decon_manifest["pipeline_run_id"])["config"].get("frozen_policy_files", {})
     verify_frozen_eval(evaluation, snapshot.store.root / decon.relative_path, frozen)
     return marked, selected, decon
+
+
+def _global_domain_exact(snapshot: Snapshot, metadata: dict, proofs: dict) -> None:
+    if not snapshot.store.run_info(snapshot.application.pipeline_run_id)["config"].get("resolved_domain_plan"):
+        return
+    identity = metadata.get("global_exact_evidence_artifact_id")
+    _, detection = _consumed(proofs, identity, "Domain L2 requires its actual whole-pool Global Exact evidence")
+    require(
+        detection["operation"]["name"].startswith("nemo_global_exact")
+        and detection["metadata"].get("processing_role") == "exact_detection",
+        "A Domain-local Exact cannot replace the common Global Exact",
+    )
+    require(
+        any(
+            manifest["operation"]["name"].startswith("nemo_global_exact_select")
+            and manifest["metadata"].get("selection_parent_artifact_id") == identity
+            and manifest["operation"]["effective_parameters"].get("scope") == "all_domains_candidates_and_reference"
+            for _, manifest in proofs.values()
+        ),
+        "Global Exact attributes require actual whole-pool selection before Domain processing",
+    )
 
 
 def _l3(snapshot: Snapshot, metadata: dict[str, Any], data: dict, proofs: dict) -> None:
@@ -488,6 +510,18 @@ def _l4(snapshot: Snapshot, metadata: dict[str, Any], data: dict, proofs: dict) 
 
 
 def _corpus_view_parent(snapshot: Snapshot, metadata: dict[str, Any], proofs: dict) -> ArtifactRef:
+    if metadata.get("view_domains") is not None:
+        from curator_pretrain.registry.domain_catalog import DOMAIN_KEYS
+
+        domains = metadata["view_domains"]
+        require(
+            isinstance(domains, list)
+            and bool(domains)
+            and all(isinstance(d, str) for d in domains)
+            and len(set(domains)) == len(domains)
+            and set(domains) <= DOMAIN_KEYS,
+            "A Domain view requires complete named routes, never a template or unknown domain",
+        )
     parent, manifest = _consumed(
         proofs, metadata.get("view_parent_artifact_id"), "A corpus view needs its exact parent"
     )
@@ -505,14 +539,17 @@ def _corpus_view_parent(snapshot: Snapshot, metadata: dict[str, Any], proofs: di
         "identity_index",
         "view_parent_artifact_id",
         "view_source_id",
+        "view_domains",
         "artifact_io",
     }
     require(
         original.get("artifact_kind", "corpus") == "corpus"
         and original.get("publication_schema_version") == PUBLICATION_SCHEMA_VERSION
         and all(metadata.get(key) == value for key, value in original.items() if key not in overrides)
-        and isinstance(metadata.get("view_source_id"), str)
-        and bool(metadata["view_source_id"]),
+        and (
+            bool(metadata.get("view_domains"))
+            or (isinstance(metadata.get("view_source_id"), str) and bool(metadata["view_source_id"]))
+        ),
         "A view cannot change its parent's level, representation, policy or acceptance evidence",
     )
     schemas = [

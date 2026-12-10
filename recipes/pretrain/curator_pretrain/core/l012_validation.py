@@ -244,6 +244,13 @@ def _input_cohort(snapshot: Snapshot, metadata: dict, index: EvidenceIndex) -> N
             for channel in ("data", "rejected", "errors", "decisions")
             for row in channel_rows(snapshot, snapshot.work, channel)
         ):
+            domain = snapshot.application.parameters.get("domain_execution")
+            if domain is not None:
+                require(
+                    row.get("processing_domain") == domain["domain"]
+                    and row.get("trace_domain_recipe_sha256") == domain["recipe"]["sha256"],
+                    "Normalization Domain labels must match the executed frozen recipe",
+                )
             if sublabel_policy is not None:
                 from curator_pretrain.core.sublabel_contract import validate_sublabel_record
 
@@ -267,6 +274,8 @@ def _input_cohort(snapshot: Snapshot, metadata: dict, index: EvidenceIndex) -> N
     )
     if metadata.get("processing_role") == "normalization_order":
         fields = fields - LAYOUT_FIELDS
+    if snapshot.application.operation.startswith("nemo_domain_routes"):
+        fields -= {"processing_domain", "trace_active_domain_recipe_sha256"}
     _indexed(
         index,
         "input_cohort",
@@ -368,6 +377,7 @@ def validate_l012(snapshot: Snapshot, metadata: dict, proofs: dict) -> None:  # 
     from curator_pretrain.core.boundaries import _consumed, _l2_dependencies
 
     with EvidenceIndex(cache_kib=io_parameters(snapshot)["sqlite_cache_kib"]) as index:
+        _domain_routing(snapshot)
         verifier = LocatorVerifier(snapshot, index)
         role = metadata.get("processing_role")
         if role == "corpus_view":
@@ -375,7 +385,7 @@ def validate_l012(snapshot: Snapshot, metadata: dict, proofs: dict) -> None:  # 
 
             parent = _corpus_view_parent(snapshot, metadata, proofs)
             require(
-                metadata.get("source_id") == metadata.get("view_source_id"),
+                bool(metadata.get("view_domains")) or metadata.get("source_id") == metadata.get("view_source_id"),
                 "A source view cannot change its declared source",
             )
             index.add(
@@ -383,7 +393,11 @@ def validate_l012(snapshot: Snapshot, metadata: dict, proofs: dict) -> None:  # 
                 (
                     (row["trace_record_id"], row_fingerprint(row), None)
                     for row in snapshot.store.iter_rows(parent)
-                    if row["trace_source_id"] == metadata["view_source_id"]
+                    if (
+                        row.get("processing_domain") in metadata["view_domains"]
+                        if metadata.get("view_domains")
+                        else row["trace_source_id"] == metadata["view_source_id"]
+                    )
                 ),
             )
             index.add(
@@ -422,6 +436,8 @@ def validate_l012(snapshot: Snapshot, metadata: dict, proofs: dict) -> None:  # 
             fields = (PROTECTED_COLUMNS - {"trace_content_hash", "level"}) | (
                 STABLE_FIELDS - {"text", "id", "trace_content_hash", "level"}
             )
+            if snapshot.application.operation.startswith("nemo_domain_routes"):
+                fields -= {"processing_domain", "trace_active_domain_recipe_sha256"}
             _indexed(index, "map_current", channel_rows(snapshot, snapshot.work), fields)
             _indexed(index, "map_parent", snapshot.store.iter_rows(parent), fields)
             require(
@@ -475,3 +491,19 @@ def validate_l012(snapshot: Snapshot, metadata: dict, proofs: dict) -> None:  # 
                     (raw.artifact_id, entry["file_order"], policy_hash), (raw, entry, policy if policy_hash else None)
                 )
         verifier.verify(full_raw_cohort=full_raw_cohort)
+
+
+def _domain_routing(snapshot: Snapshot) -> None:
+    if not snapshot.application.operation.startswith("nemo_domain_routes"):
+        return
+    frozen = snapshot.store.run_info(snapshot.application.pipeline_run_id)["config"].get("resolved_domain_plan")
+    actual = snapshot.application.parameters.get("domain_plan")
+    require(bool(frozen) and actual == frozen, "Routing must consume the exact frozen Domain assignment plan")
+    for row in channel_rows(snapshot, snapshot.work):
+        domain = frozen["source_routes"].get(row["trace_source_id"])
+        require(
+            domain is not None
+            and row.get("processing_domain") == domain
+            and row.get("trace_active_domain_recipe_sha256") == frozen["recipes"][domain]["sha256"],
+            "Derived route/recipe label does not match its source assignment",
+        )

@@ -23,6 +23,7 @@ if TYPE_CHECKING:
 EXACT_SCHEMA = pa.schema(
     [
         ("trace_record_id", pa.string()),
+        ("trace_native_dedup_id", pa.int64()),
         ("exact_duplicate", pa.bool_()),
         ("exact_group", pa.string()),
         ("exact_representative_record_id", pa.string()),
@@ -60,7 +61,7 @@ class DetectionIndex:
 
     def quota(self) -> None:
         self.db.commit()
-        if self.path.stat().st_size > self.quota_bytes:
+        if self.path.stat().st_size + getattr(self, "mapping_bytes", 0) > self.quota_bytes:
             msg = "Detection scratch quota exhausted; no detection result is published"
             raise ContractError(msg)
 
@@ -73,12 +74,13 @@ class DetectionIndex:
         include_text: bool = False,
         text_cap: int | None = None,
         verification_chars: int | None = None,
+        source_priority: tuple[str, ...] = (),
     ) -> None:
         columns = {"trace_record_id", "trace_content_hash", "trace_source_id", "trace_source_locator"}
         self.paths = sorted((store.root / parent.relative_path / "data").glob("*.parquet"))
         for file, path in enumerate(self.paths):
             with pq.ParquetFile(path) as parquet:
-                selected = columns | ({"text", "trace_keep_fuzzy_duplicates"} if include_text else set())
+                selected = columns | {"trace_keep_fuzzy_duplicates"} | ({"text"} if include_text else set())
                 selected |= {name for name in parquet.schema_arrow.names if name.startswith("trace_normalize_")}
                 ordinal = 0
                 for batch in parquet.iter_batches(
@@ -98,7 +100,7 @@ class DetectionIndex:
                             )
                         else:
                             position = f"{locator.get('row_group', 0):020d}:{locator['row_index']:020d}"
-                        payload = None
+                        payload = canonical_json(row).decode()
                         if include_text:
                             payload = canonical_json(
                                 {
@@ -131,8 +133,11 @@ class DetectionIndex:
                         msg = "Duplicate occurrence identity in frozen dedup input"
                         raise ContractError(msg) from exc
                     self.quota()
+        cases = " ".join("WHEN ? THEN ?" for _ in source_priority)
+        order = f"CASE source {cases} ELSE {len(source_priority)} END," if cases else ""
         self.db.execute(
-            "CREATE TABLE documents AS SELECT row_number() OVER (ORDER BY source,part,position,identity)-1 AS numeric_id,* FROM raw"
+            f"CREATE TABLE documents AS SELECT row_number() OVER (ORDER BY {order}source,part,position,identity)-1 AS numeric_id,* FROM raw",  # noqa: S608 -- SQL fragments are fixed syntax; all source IDs are bound parameters.
+            tuple(value for rank, source in enumerate(source_priority) for value in (source, rank)),
         )
         self.db.execute("CREATE UNIQUE INDEX document_numeric_id ON documents(numeric_id)")
         self.db.execute("CREATE UNIQUE INDEX document_identity ON documents(identity)")
@@ -140,6 +145,65 @@ class DetectionIndex:
         self.db.execute("DROP TABLE raw")
         self.count = self.db.execute("SELECT COUNT(*) FROM documents").fetchone()[0]
         self.quota()
+
+    def native_input_tasks(self, *, target_bytes: int, shard_rows: int) -> list:
+        """Persist small ID maps; text stays in the original frozen Parquet files."""
+        from nemo_curator.stages.deduplication.id_generator import CURATOR_DEDUP_ID_STR
+        from nemo_curator.stages.text.io.writer.parquet import ParquetWriter
+        from nemo_curator.tasks import DocumentBatch, FileGroupTask
+
+        if hasattr(self, "_native_tasks"):
+            return self._native_tasks
+        folder = self.folder / "native-id-maps"
+        writer = ParquetWriter(path=str(folder), write_kwargs={"compression": "zstd"})
+        tasks = []
+        for file, path in enumerate(self.paths):
+            with pq.ParquetFile(path) as parquet:
+                metadata = parquet.metadata
+                projected = sum(
+                    metadata.row_group(g).column(c).total_uncompressed_size
+                    for g in range(metadata.num_row_groups)
+                    for c in range(metadata.num_columns)
+                    if metadata.schema.column(c).path in {"text", "trace_record_id"}
+                )
+                rows_per_task = min(
+                    shard_rows, max(1, target_bytes // max(1, 4 * projected // max(1, metadata.num_rows)))
+                )
+            cursor = self.db.execute(
+                "SELECT numeric_id,identity,row FROM documents WHERE file=? ORDER BY row", (file,)
+            )
+            while values := cursor.fetchmany(rows_per_task):
+                start = values[0][2]
+                if [value[2] for value in values] != list(range(start, start + len(values))):
+                    msg = "Native ID map is not a complete contiguous source range"
+                    raise ContractError(msg)
+                destination = folder / f"file-{file:09d}-row-{start:015d}.parquet"
+                table = pa.table(
+                    {
+                        "trace_record_id": [v[1] for v in values],
+                        CURATOR_DEDUP_ID_STR: pa.array([v[0] for v in values], type=pa.int64()),
+                    }
+                )
+                writer.write_data(DocumentBatch(dataset_name="native_occurrence_ids", data=table), str(destination))
+                self.mapping_bytes = getattr(self, "mapping_bytes", 0) + destination.stat().st_size
+                self.quota()
+                tasks.append(
+                    FileGroupTask(
+                        dataset_name="native_original_parquet",
+                        data=[str(path)],
+                        _metadata={
+                            "native_occurrence_mapping": {
+                                "path": str(destination),
+                                "sha256": file_sha256(destination),
+                                "start": start,
+                                "rows": len(values),
+                                "budget_bytes": target_bytes,
+                            },
+                        },
+                    )
+                )
+        self._native_tasks = tasks
+        return tasks
 
     def input_tasks(
         self, *, text_chars: int | None, target_bytes: int, shard_rows: int, include_text: bool = False
@@ -231,18 +295,25 @@ def task_rows(tasks: list) -> Iterator[dict]:
                     yield from batch.to_pylist()
 
 
-def native_exact(index: DetectionIndex, *, target_bytes: int, shard_rows: int) -> None:
+def native_exact(index: DetectionIndex, *, target_bytes: int, shard_rows: int, precomputed: bool = False) -> None:
     from nemo_curator.stages.deduplication.exact.workflow import ExactDeduplicationWorkflow
     from nemo_curator.stages.deduplication.id_generator import CURATOR_DEDUP_ID_STR
 
-    tasks = index.input_tasks(text_chars=None, target_bytes=target_bytes, shard_rows=shard_rows)
+    if precomputed:
+        tasks = index.input_tasks(text_chars=None, target_bytes=target_bytes, shard_rows=shard_rows)
+        factory = ExactDeduplicationWorkflow
+    else:
+        from curator_pretrain.stages.s02_curation.native_inputs import exact_workflow
+
+        tasks = index.native_input_tasks(target_bytes=target_bytes, shard_rows=shard_rows)
+        factory = exact_workflow
     index.db.execute("CREATE TABLE excluded (numeric_id INTEGER PRIMARY KEY) WITHOUT ROWID")
     if tasks:
-        result = ExactDeduplicationWorkflow(
+        result = factory(
             output_path=str(index.folder / "native-exact"),
             assign_id=False,
             id_field=CURATOR_DEDUP_ID_STR,
-            precomputed_hash_field="trace_content_hash",
+            precomputed_hash_field="trace_content_hash" if precomputed else None,
             order_fields=[CURATOR_DEDUP_ID_STR],
         ).run(initial_tasks=tasks)
         try:
@@ -276,11 +347,12 @@ def native_exact(index: DetectionIndex, *, target_bytes: int, shard_rows: int) -
 
 
 def exact_attributes(index: DetectionIndex) -> Iterator[dict]:
-    for identity, content, excluded, representative in index.db.execute(
-        "SELECT d.identity,d.hash,e.numeric_id,r.identity FROM documents d JOIN winners w ON d.hash=w.hash JOIN documents r ON w.representative=r.numeric_id LEFT JOIN excluded e ON d.numeric_id=e.numeric_id ORDER BY d.numeric_id"
+    for numeric, identity, content, excluded, representative in index.db.execute(
+        "SELECT d.numeric_id,d.identity,d.hash,e.numeric_id,r.identity FROM documents d JOIN winners w ON d.hash=w.hash JOIN documents r ON w.representative=r.numeric_id LEFT JOIN excluded e ON d.numeric_id=e.numeric_id ORDER BY d.numeric_id"
     ):
         yield {
             "trace_record_id": identity,
+            "trace_native_dedup_id": numeric,
             "exact_group": content,
             "exact_duplicate": excluded is not None,
             "exact_representative_record_id": representative,
@@ -313,7 +385,7 @@ FUZZY_SCHEMA = pa.schema(
 )
 
 
-def native_fuzzy(index: DetectionIndex, policy: dict, *, target_bytes: int, shard_rows: int) -> None:
+def legacy_fuzzy(index: DetectionIndex, policy: dict, *, target_bytes: int, shard_rows: int) -> None:
     """Native signatures/LSH/CC, disk completeness checks, then whole-cluster verification."""
     from nemo_curator.backends.ray_actor_pool import RayActorPoolExecutor
     from nemo_curator.pipeline import Pipeline
@@ -471,7 +543,8 @@ def _signature_proof(index: DetectionIndex, signatures: list, params: MinHashPar
                 signature = batch[CURATOR_DEFAULT_MINHASH_FIELD]
                 if (
                     not pa.types.is_list(signature.type)
-                    or signature.type.value_type != pa.uint64()
+                    or signature.type.value_type
+                    != (pa.uint64() if getattr(params, "use_64_bit_hash", True) else pa.uint32())
                     or signature.null_count
                     or signature.flatten().null_count
                     or pc.any(pc.not_equal(pc.list_value_length(signature), params.num_perms)).as_py()

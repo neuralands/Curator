@@ -37,7 +37,7 @@ def _with_mirror_transport(template: str, domestic_mirrors: bool, tuna_mirrors: 
     return template
 
 
-def render(  # noqa: PLR0913
+def render(  # noqa: PLR0913, C901
     revision: str,
     profile: str,
     *,
@@ -97,7 +97,9 @@ def render(  # noqa: PLR0913
     template = template.replace(
         "ARG PREFETCH_BINARY_WHEELS=0", f"ARG PREFETCH_BINARY_WHEELS={int(prefetch_binary_wheels)}", 1
     )
-    template = template.replace("ARG WITH_NOTEBOOK=0", f"ARG WITH_NOTEBOOK={int(notebook)}", 1)
+    if notebook:
+        msg = "Jupyter is outside the L0-L2 runtime; notebook=True is no longer supported"
+        raise ValueError(msg)
     template = template.replace("ARG DEBIAN_SUITE=bookworm\n", "ARG DEBIAN_SUITE=" + debian_suite + "\n", 1)
     return template.replace("ARG CURATOR_REVISION\n", f"ARG CURATOR_REVISION={revision}\n", 1).replace(
         "ARG RUNTIME_PROFILE=cuda13\n", f"ARG RUNTIME_PROFILE={profile}\n", 1
@@ -115,7 +117,9 @@ def main() -> None:
         help="Use a verified local source context; requires a real Docker build context",
     )
     parser.add_argument("--python-image", help="Platform-readable Python 3.12 base, including its sha256 digest")
-    parser.add_argument("--notebook", action="store_true", help="Include JupyterLab for interactive development")
+    parser.add_argument(
+        "--notebook", action="store_true", help="Deprecated; rejected because Jupyter is outside the L0-L2 runtime"
+    )
     parser.add_argument(
         "--crater-mirror",
         action="store_true",

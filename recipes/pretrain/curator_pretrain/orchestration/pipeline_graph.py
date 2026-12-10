@@ -8,6 +8,8 @@ from typing import TYPE_CHECKING
 
 from curator_pretrain.core.contracts import ArtifactRef, ContractError, EvalPendingError, digest, require_eval
 from curator_pretrain.orchestration.dag import DependencyBlockedError, DependencyGraph, Node
+from curator_pretrain.orchestration.domain_dispatch import scoped_pipeline
+from curator_pretrain.registry.domain_catalog import execute_step
 from curator_pretrain.stages.s01_normalize.raw_formats import require_normalization_reader
 from curator_pretrain.stages.s01_normalize.source_adapter import source_inventory
 
@@ -43,6 +45,9 @@ class MainGraph:
             chain = [name]
             if until != "normalize":
                 source_id = pipeline.store.verify(ref)["metadata"].get("source_id", f"fixed_l1_{index}")
+                if not source_id:
+                    msg = "Fixed L1 cleaning inputs must be certified source views; partition a merged Pool into source views first"
+                    raise ContractError(msg)
                 clean = f"fixed_l1_{index}.clean"
                 self.nodes.append(
                     Node(clean, (name,), partial(self._clean, source={"source_id": source_id}, parent=name))
@@ -89,16 +94,26 @@ class MainGraph:
             ]:
                 msg = "Raw sources changed after update planning; no old snapshot or record IDs may be reused"
                 raise ContractError(msg)
-        return self.pipeline._ingest(source, inventory)
+        return self._domain_step(source, "ingest", source=source, inventory=inventory)
 
     def _normalize(self, inputs: dict, *, source: dict, parent: str) -> ArtifactRef:
         ref = inputs[parent]
         for item in self.pipeline.store.verify(ref)["metadata"]["files"]:
             require_normalization_reader(item["name"])
-        return self.pipeline._normalize(source, ref)
+        return self._domain_step(source, "normalize", source=source, parent=ref)
 
     def _clean(self, inputs: dict, *, source: dict, parent: str) -> ArtifactRef:
-        return self.pipeline._clean(source, inputs[parent])
+        return self._domain_step(source, "clean", source=source, parent=inputs[parent])
+
+    def _domain_step(self, selected_source: dict, step: str, **kwargs: object) -> ArtifactRef:
+        source_id = selected_source["source_id"]
+        domain = self.pipeline.config["resolved_domain_plan"]["source_routes"].get(source_id)
+        if domain is None:
+            msg = f"Fixed input source {source_id} needs an explicit Domain route"
+            raise ContractError(msg)
+        source = next((s for s in self.pipeline.config["sources"] if s["source_id"] == source_id), None)
+        scoped = scoped_pipeline(self.pipeline, domain, source=source)
+        return execute_step(scoped, self.pipeline.config["resolved_domain_plan"]["recipes"][domain], step, **kwargs)
 
     def _reference(self, _inputs: dict) -> ArtifactRef:
         if not self.pipeline.config.get("dedup", {}).get("reference_pool_artifact_id"):
@@ -124,12 +139,41 @@ class MainGraph:
         self.nodes.append(Node("merge", parents, self._merge))
         self.targets = ["merge"]
         if self.until in {"dedup", "decontam"}:
-            self.nodes.append(Node("dedup", ("merge", "reference_pool"), self._dedup))
-            self.targets = ["dedup"]
+            self.nodes.append(Node("global_exact", ("merge",), self._global_exact))
         if self.until == "decontam":
             self.nodes.append(Node("eval", (), self._eval))
-            self.nodes.append(Node("decontam", ("dedup", "merge", "reference_pool", "eval"), self._decontam))
-            self.targets = ["decontam"]
+        if self.until in {"dedup", "decontam"}:
+            plan = self.pipeline.config["resolved_domain_plan"]
+            groups = (
+                [tuple(sorted(plan["recipes"]))]
+                if plan["fuzzy_scope"] == "pool"
+                else [(d,) for d in sorted(plan["recipes"])]
+            )
+            self.targets = []
+            for domains in groups:
+                suffix = "+".join(domains)
+                view = "comparison_input." + suffix
+                self.nodes.append(
+                    Node(view, ("global_exact",), partial(self._view, parent="global_exact", domains=domains))
+                )
+                dedup = "dedup." + suffix
+                self.nodes.append(
+                    Node(dedup, (view, "reference_pool"), partial(self._dedup, parent=view, domain=domains[0]))
+                )
+                output = dedup
+                if self.until == "decontam":
+                    output = "decontam." + suffix
+                    self.nodes.append(
+                        Node(
+                            output,
+                            (dedup, "merge", "reference_pool", "eval"),
+                            partial(self._decontam, parent=dedup, domain=domains[0]),
+                        )
+                    )
+                for domain in domains:
+                    final = self.until + "_domain." + domain
+                    self.nodes.append(Node(final, (output,), partial(self._view, parent=output, domains=(domain,))))
+                    self.targets.append(final)
 
     def _merge(self, inputs: dict) -> ArtifactRef:
         reference = inputs.get("reference_pool")
@@ -144,13 +188,45 @@ class MainGraph:
         if self.candidate_bytes + reference_bytes > self.pipeline.max_input_bytes:
             msg = "Candidate and reference inputs exceed the current coordinator byte bound"
             raise ContractError(msg)
-        return self.pipeline._merge(tuple(inputs.values()))
+        from curator_pretrain.orchestration.domain_views import annotate_routes
 
-    def _dedup(self, inputs: dict) -> ArtifactRef:
-        return self.pipeline._dedup(inputs["merge"], inputs["reference_pool"])
+        return annotate_routes(self.pipeline, self.pipeline._merge(tuple(inputs.values())))
 
-    def _decontam(self, inputs: dict) -> ArtifactRef:
-        return self.pipeline._decontam(inputs["dedup"], inputs["merge"], inputs["reference_pool"])
+    def _global_exact(self, inputs: dict) -> ArtifactRef:
+        marked = self.pipeline._exact(inputs["merge"], "nemo_global_exact")
+        return self.pipeline._select(
+            "nemo_global_exact_select",
+            marked,
+            {"scope": "all_domains_candidates_and_reference"},
+            {"global_exact_evidence_artifact_id": marked.artifact_id},
+            reason_field="trace_selection_reason",
+        )
+
+    def _view(self, inputs: dict, *, parent: str, domains: tuple[str, ...]) -> ArtifactRef:
+        from curator_pretrain.orchestration.domain_views import domain_view
+
+        return domain_view(self.pipeline, inputs[parent], domains)
+
+    def _dedup(self, inputs: dict, *, parent: str, domain: str) -> ArtifactRef:
+        scoped = scoped_pipeline(self.pipeline, domain)
+        return execute_step(
+            scoped,
+            self.pipeline.config["resolved_domain_plan"]["recipes"][domain],
+            "dedup",
+            parent=inputs[parent],
+            reference=inputs["reference_pool"],
+        )
+
+    def _decontam(self, inputs: dict, *, parent: str, domain: str) -> ArtifactRef:
+        scoped = scoped_pipeline(self.pipeline, domain)
+        return execute_step(
+            scoped,
+            self.pipeline.config["resolved_domain_plan"]["recipes"][domain],
+            "decontam",
+            parent=inputs[parent],
+            sample=inputs["merge"],
+            reference=inputs["reference_pool"],
+        )
 
     def execute(self) -> dict:
         graph = DependencyGraph(self.pipeline, self.nodes).execute()

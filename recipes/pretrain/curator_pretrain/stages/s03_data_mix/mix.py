@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import sys
 from dataclasses import dataclass
 
 import numpy as np
@@ -104,3 +105,8 @@ def initial_mixtures(  # noqa: PLR0913
             return candidates
     msg = "Not enough feasible distinct mixtures; review budget, prior and exposure limits"
     raise ContractError(msg)
+
+
+# Old plugin imports resolve to this implementation without an eager package import.
+sys.modules[__name__.replace(".s03_data_mix.", ".s04_data_mix.")] = sys.modules[__name__]
+sys.modules[__name__.replace(".s04_data_mix.", ".s03_data_mix.")] = sys.modules[__name__]

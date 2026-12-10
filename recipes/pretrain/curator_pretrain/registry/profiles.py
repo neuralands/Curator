@@ -13,6 +13,7 @@ from curator_pretrain.core.contracts import MARIN_COMMIT, ContractError, digest,
 from curator_pretrain.registry.stage_parameters import load_stage_parameters, marin_defaults
 from curator_pretrain.shared.paths import RECIPE_DIR
 from curator_pretrain.stages.s02_curation.dedup import MinHashParams
+from curator_pretrain.stages.s02_curation.native_policy import NativeMinHashParams
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -52,8 +53,11 @@ def _validate_policy_shape(policy: dict[str, Any]) -> None:
             "bare",
             "drop_fields",
         },
-        "dedup": {"minhash", "verification", "limits", "keep_fuzzy_duplicates"},
+        "dedup": {"implementation", "minhash", "keep_fuzzy_duplicates"}
+        if policy.get("dedup", {}).get("implementation") == "nemo"
+        else {"minhash", "verification", "limits", "keep_fuzzy_duplicates"},
         "decontamination": {
+            *({"backend", "gpu"} if "backend" in policy.get("decontamination", {}) else set()),
             "mode",
             "ngram_length",
             "stride",
@@ -73,7 +77,11 @@ def _validate_policy_shape(policy: dict[str, Any]) -> None:
         msg = "Unknown or missing Marin semantic policy parameters"
         raise ContractError(msg)
     nested = (
-        (policy["dedup"]["limits"], {"maximum_document_chars", "maximum_cluster_chars", "max_cluster_size"}),
+        *(
+            [(policy["dedup"]["limits"], {"maximum_document_chars", "maximum_cluster_chars", "max_cluster_size"})]
+            if "limits" in policy["dedup"]
+            else []
+        ),
         (
             policy["decontamination"]["common_features"],
             {
@@ -107,14 +115,24 @@ def validate_policy(policy: dict[str, Any]) -> None:
         msg = "Invalid Marin normalization policy"
         raise ContractError(msg)
     dedup = policy["dedup"]
-    MinHashParams(**dedup["minhash"])
-    ClusterDedupParams(**dedup["verification"])
-    for name, value in dedup["limits"].items():
-        _positive(value, name)
+    if dedup.get("implementation") == "nemo":
+        NativeMinHashParams(**dedup["minhash"])
+    else:
+        MinHashParams(**dedup["minhash"])
+        ClusterDedupParams(**dedup["verification"])
+        for name, value in dedup["limits"].items():
+            _positive(value, name)
     if not isinstance(dedup["keep_fuzzy_duplicates"], bool):
         msg = "keep_fuzzy_duplicates must be a boolean"
         raise ContractError(msg)
-    decon = policy["decontamination"]
+    _validate_decontamination(policy["decontamination"])
+
+
+def _validate_decontamination(decon: dict) -> None:
+    if "backend" in decon:
+        from curator_pretrain.stages.s02_curation.gpu_decontamination.contracts import validate_backend
+
+        validate_backend(decon)
     for name in ("ngram_length", "min_matched_features", "estimated_feature_count", "min_short_exact_tokens"):
         _positive(decon[name], name)
     if (
@@ -187,9 +205,37 @@ def source_profile(config: dict[str, Any], source_id: str) -> dict[str, Any]:
         msg = f"Undefined processing profile: {name}"
         raise ContractError(msg)
     spec = profiles["profiles"][name]
-    policy = deepcopy(spec["policy"])
+    recipe = source.get("resolved_domain_recipe")
+    policy = deepcopy(profiles["defaults"])
+    from curator_pretrain.registry.domain_catalog import _leaves
+
+    origins = dict.fromkeys(_leaves(policy), "stage_defaults")
+    if recipe:
+        from curator_pretrain.registry.domain_catalog import overlay
+
+        policy = overlay(
+            policy,
+            {k: v for k, v in recipe["overrides"].items() if k in policy},
+            origin="domain:" + recipe["name"] + "@" + recipe["version"],
+            origins=origins,
+        )
+    policy = _overlay(policy, spec["overrides"])
+    origins.update(dict.fromkeys(_leaves(spec["overrides"]), "source_profile:" + name + "@" + spec["version"]))
     source_recipe = source.get("resolved_source_recipe", {})
     policy = _overlay(policy, {"normalize": source_recipe.get("normalize", {})})
+    origins.update({"normalize." + key: "source_recipe" for key in _leaves(source_recipe.get("normalize", {}))})
+    if recipe:
+        from curator_pretrain.registry.domain_catalog import overlay, permitted
+
+        policy = overlay(
+            policy,
+            {k: v for k, v in source.get("domain_overrides", {}).items() if k in policy},
+            origin="source:" + source_id,
+            origins=origins,
+        )
+        changes = config.get("domain_overrides", {}).get(recipe["name"], {})
+        permitted(changes, recipe["allowed_run_overrides"])
+        policy = overlay(policy, {k: v for k, v in changes.items() if k in policy}, origin="run", origins=origins)
     validate_policy(policy)
     return {
         "name": name,
@@ -197,14 +243,24 @@ def source_profile(config: dict[str, Any], source_id: str) -> dict[str, Any]:
         "policy_sha256": digest(policy),
         "policy": policy,
         "source_recipe_sha256": source_recipe.get("recipe_sha256"),
+        **({"domain_recipe_sha256": recipe["sha256"], "parameter_origins": origins} if recipe else {}),
     }
 
 
 def common_policy(config: dict[str, Any]) -> dict[str, Any]:
-    """Candidate generation and decontam have one policy across a comparison Pool."""
+    """Require compatible methods inside an actual comparison task, not across independent tasks."""
     profiles = config.get("resolved_processing_profiles") or load_profiles()
     base = profiles["profiles"][profiles["default_profile"]]["policy"]
-    for source in config.get("sources", []):
+    sources = config.get("sources", [])
+    if config.get("_comparison_sources") is not None:
+        sources = [s for s in sources if s["source_id"] in config["_comparison_sources"]]
+    elif config.get("resolved_domain_plan"):
+        # Full-run methods are checked by comparison_plan; callers executing a
+        # comparison use the scoped config assembled by DomainDispatch.
+        return deepcopy(base)
+    if sources:
+        base = source_profile(config, sources[0]["source_id"])["policy"]
+    for source in sources:
         policy = source_profile(config, source["source_id"])["policy"]
         left, right = deepcopy(base["dedup"]), deepcopy(policy["dedup"])
         left.pop("keep_fuzzy_duplicates")

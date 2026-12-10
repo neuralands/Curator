@@ -1,6 +1,8 @@
 # 从 L0 开始：先读这一页
 
-这是贡献者的操作入口。默认配方提供 **Marin normalize＋源内 exact＋空白压缩＋非空选择**；额外的长度、重复率、字符/数字比例规则必须显式选择。处理代码复用 NeMo Stage 和原生 DocumentFilter。完成规则清洗只得到 L1，不代表已去污、已成为高质量数据或已准入训练。
+先选 [六 Domain 配方](DOMAIN_RECIPES.md)，再选 [来源适配](SOURCE_RECIPES.md)。`processing_domain` 决定唯一 L0–L2 路线，`data_types` 保持多标签。用 `domain-plan --config ...` 核对完整步骤/参数/来源与环境。已有 L0 直接 `--from-l0`，不重复封存；原参考 Pool 的路由必须显式登记。
+
+这是贡献者的操作入口。当前 L0–L2 使用 NeMo 原生去重，Marin 来源转换参考与等价去污，项目负责标签/追溯。**已有封存 L0 直接引用，跳过重复封存**；源内 Exact 留在 L1，完整去重去污后才是 L2。
 
 准备修改配置或代码时，先查 [贡献入口与现有文件](README.md#contribution-locations)；已落地的目录职责与维护位置见 [仓库设计说明](REPOSITORY_DESIGN.md)。数据、组件和 Infra 贡献各有路线，登记组件不等于主线已经执行。
 
@@ -26,9 +28,9 @@ Infra 支撑各阶段的工程执行；业务步骤由 orchestration 编排，�
 
 ## 用已有环境执行五步
 
-1. 按[统一环境指南](ENVIRONMENT.md)使用已验收的Crater个人源码环境，或将**当前fork**的独立预训练锁安装到自己的Linux环境。默认完整运行组为`cuda13`，同时包含CPU组件和GPU去重；只装recipe不能运行主线。不要再追加根`deduplication_cuda13`，其通用26.8依赖会与本路线的Marin/Pandas2.2.2基线冲突。先执行`python -m curator_pretrain environment-report --check-dependencies`，再配置数据。
+1. 按[统一环境指南](ENVIRONMENT.md)使用同一 fork 的 Linux 环境和冻结锁；完整去重选择 cuda13，CPU去污保留cpu_reference。不安装Jupyter、不追加all/vLLM。先检查 environment-report，再按实际停止点 preflight；新CUDA后端未验收部分见[GPU去污说明](GPU_DECONTAMINATION.md)。
 2. 将 [configs/main.json](configs/main.json) 复制到仓库外，如 `/absolute/path/my-run.json`。填写 `tracking_root` 和每个来源的 `source_id/revision/files/text_field/id_field/language/data_types/processing_profile`；定义与例子见[参数说明](PARAMETERS.md#配置选择与来源差异)。`files` 使用实际上游原文件路径，不能照抄占位路径；只封存时不要求这些文件已经是 Parquet。
-3. 查看[四阶段参数文件及定义](PARAMETERS.md#每个阶段从哪个文件开始)，按需复制到仓库外并在stage_parameters选择。每阶段参数都须审查；来源差异用profile/reader覆盖，不能在算法中按路径特判。选择版本化处理政策。首次接入使用 `processing_profile=marin_default`；它不会自动启用下面的启发式过滤。需要额外规则时，在 `extensions.rules` 选择已登记组件，并明确适用语种和类型。
+3. 查看[四阶段参数文件及定义](PARAMETERS.md#每个阶段从哪个文件开始)，按需复制到仓库外并在stage_parameters选择。每阶段参数都须审查；来源差异用profile/reader覆盖，不能在算法中按路径特判。选择版本化处理政策。首次接入使用默认具名 profile（当前名称 marin_default@3，算法已为 NeMo 原生；名称保留来源配置兼容）；它不会自动启用下面的启发式过滤。需要额外规则时，在 `extensions.rules` 选择已登记组件，并明确适用语种和类型。
 4. 先查参数与真实输入，再运行：
 
 ```bash
@@ -47,7 +49,7 @@ python -m curator_pretrain run --config /absolute/path/my-run.json --until clean
 
 `preflight` 在 `ingest` 只检查原文件位置和物理字节预算，不解压、不解析记录；`normalize` 起检查 Parquet metadata/正文列，JSONL、压缩和容器等按阶段① `execution.preflight_sample_records_per_file`（默认128条/文件）做前缀探测。触及上限时 `rows_exact=false`，正式 Reader 仍检查全部记录。它还检查冻结输入、参考范围、规则参数和可发现的运行依赖，不启动 Ray、不下载模型、不授予训练资格。`selected_rule_policy` 显示实际选择；`effective_rule_filters` 展开内置规则参数，自定义组件依其自身定义校验。`--static-only` 跳过运行环境要求，成功也不表示可以在本机执行主线。输出有 `errors` 时退出码为 2，禁止继续；`static_checks_passed` 只说明所列前置检查通过，不代表 GPU、NFS 或逐条内容已经验收。
 
-只封存原件可用 `--until ingest`；重新 normalize 已封存原件用 `--from-l0 <artifact_id> --until normalize`，再清洗可从该 L1 使用 `--from-l1 <artifact_id> --until clean`。同一 L0/L1 的 A/B 必须另建派生版本；旧快照不改写。`--resume-run-id` 只用于代码、依赖、全部参数及输入完全相同的恢复，换规则不能 resume 旧实验。
+**已有L0优先 `--from-l0`，不要重新复制封存。** 只封存原件可用 `--until ingest`；重新 normalize 已封存原件用 `--from-l0 <artifact_id> --until normalize`，再清洗可从该 L1 使用 `--from-l1 <artifact_id> --until clean`。同一 L0/L1 的 A/B 必须另建派生版本；旧快照不改写。`--resume-run-id` 只用于代码、依赖、全部参数及输入完全相同的恢复，换规则不能 resume 旧实验。
 
 ## 如何增加 rule-based 过滤
 
@@ -82,7 +84,7 @@ python -m curator_pretrain run --config /absolute/path/my-run.json --until clean
 | 输入自带 `trace_*` 或 quality/domain 标签 | 原始值留在 payload；项目生成可信追踪字段，不继承源数据自报的规则通过/等级。 |
 | 空输出算成功就当数据可用 | 真正空输入和实验 Cleaner 的空结果保留追踪；非空原始来源在 normalize 中全部缺正文/空白时按 Marin 报错，不发布 L1。原生 Score 已保留空批的输出字段，空分片不能因缺规则列而中断。 |
 | 规则清洗后直接叫 L2/L3 | L2 必须按固定原 Pool 去重且按固定实际 eval 去污，且无 quality/domain；L3 才联合 score/20 域。看[逐层标签与验收](LAYERS.md)。 |
-| 不命中 dedup/decontam 就认为绝无重复/污染 | 有概率召回、前缀、大小写、标点、长段稀释等限制；读[去重反面案例](README.md#marin-dedup误删和漏检的反面案例)和[去污反面案例](README.md#marin-decontam不能把未命中等同于没有污染)。 |
+| 不命中 dedup/decontam 就认为绝无重复/污染 | 有概率召回、前缀、大小写、标点、长段稀释等限制；读[去重反面案例](README.md#nemo-dedup误删和漏检的反面案例)和[去污反面案例](README.md#marin-decontam不能把未命中等同于没有污染)。 |
 
 ## 交付和验证边界
 

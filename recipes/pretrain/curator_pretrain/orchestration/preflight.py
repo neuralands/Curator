@@ -7,7 +7,6 @@ import importlib.metadata
 import importlib.util
 import os
 import sys
-import tomllib
 from itertools import islice
 from pathlib import Path
 from typing import Any
@@ -36,44 +35,16 @@ from curator_pretrain.stages.s01_normalize.source_readers import (
 STOPS = ("ingest", "normalize", "clean", "dedup", "decontam")
 
 
-def _versions(required_gpu: bool, fuzzy: bool) -> list[str]:
-    from packaging.requirements import Requirement
+def _versions(required_gpu: bool, cpu_reference: bool = False) -> list[str]:
+    from curator_pretrain.infra.environment import runtime_policy_report
 
-    from curator_pretrain.infra.environment import marin_baseline_report
-
-    project = tomllib.loads((REPOSITORY / "pyproject.toml").read_text())["project"]
-    recipe = tomllib.loads((RECIPE_DIR / "pyproject.toml").read_text())["project"]
-    runtime = tomllib.loads((RECIPE_DIR / "environment/pyproject.toml").read_text())
-    cuda_major = "13"
-    names = {"ray", "cosmos-xenna", "pyarrow", "numpy", "pandas", "pydantic", "xxhash", "regex"}
-    if required_gpu:
-        names.update({f"cudf-cu{cuda_major}", f"rapidsmpf-cu{cuda_major}"})
-    if fuzzy:
-        names.add(f"pylibcugraph-cu{cuda_major}")
-    requirements = [
-        Requirement(text)
-        for text in [
-            *project["dependencies"],
-            *recipe["dependencies"],
-            *runtime["project"]["dependencies"],
-            *runtime["dependency-groups"]["cuda13"],
-        ]
-    ]
-    expected = {requirement.name: requirement.specifier for requirement in requirements if requirement.name in names}
-    problems = []
-    for name, requirement in expected.items():
-        try:
-            version = importlib.metadata.version(name)
-        except importlib.metadata.PackageNotFoundError:
-            problems.append(f"Required distribution/version metadata missing: {name}{requirement}")
-        else:
-            if version not in requirement:
-                problems.append(f"Incompatible {name}={version}; this fork requires {requirement}")
     packages = {dist.metadata["Name"]: dist.version for dist in importlib.metadata.distributions()}
-    return [*problems, *marin_baseline_report(RECIPE_DIR, packages)["errors"]]
+    return runtime_policy_report(RECIPE_DIR, packages, gpu=required_gpu, cpu_reference=cpu_reference)["errors"]
 
 
-def _runtime(required_gpu: bool, fuzzy: bool, selected_rules: list[dict[str, Any]], backend: str) -> list[str]:
+def _runtime(
+    required_gpu: bool, fuzzy: bool, selected_rules: list[dict[str, Any]], backend: str, cpu_reference: bool = False
+) -> list[str]:
     problems = []
     if sys.platform != "linux":
         problems.append(
@@ -83,7 +54,9 @@ def _runtime(required_gpu: bool, fuzzy: bool, selected_rules: list[dict[str, Any
     if required_gpu:
         packages.extend(["cudf", "cupy"])
     if fuzzy:
-        packages.extend(["pylibcugraph", "dupekit"])
+        packages.append("pylibcugraph")
+    if cpu_reference:
+        packages.append("dupekit")
     native = importlib.util.find_spec("nemo_curator")
     if native is None or not native.origin or Path(native.origin).resolve().parent != REPOSITORY / "nemo_curator":
         problems.append("NeMo and the recipe must resolve to the same fork checkout")
@@ -102,7 +75,7 @@ def _runtime(required_gpu: bool, fuzzy: bool, selected_rules: list[dict[str, Any
         problems.append(
             f"Native {backend} backend import failed: {exc}; repair declared dependencies in the existing environment"
         )
-    return [*problems, *_versions(required_gpu, fuzzy)]
+    return [*problems, *_versions(required_gpu, cpu_reference)]
 
 
 def _store(config: dict[str, Any]) -> ArtifactStore:
@@ -431,8 +404,21 @@ def preflight(
     except (ValueError, OSError, KeyError, ImportError, TypeError) as exc:
         errors.append(str(exc))
     if not static_only:
+        from curator_pretrain.infra.domain_environment import domain_environment_errors
+
+        errors.extend(domain_environment_errors(config.get("resolved_domain_plan", {})))
         errors.extend(
-            _runtime(required_gpu, until in {"dedup", "decontam"}, rules, config["execution"].get("backend", "xenna"))
+            _runtime(
+                required_gpu,
+                until in {"dedup", "decontam"},
+                rules,
+                config["execution"].get("backend", "xenna"),
+                until == "decontam"
+                and any(
+                    p["decontamination"].get("backend", "cpu") == "cpu"
+                    for p in config.get("resolved_domain_plan", {}).get("policies", {}).values()
+                ),
+            )
         )
     if rule_policy is None:
         warnings.append(

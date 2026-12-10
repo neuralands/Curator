@@ -55,7 +55,7 @@ def normalized_df_inputs(store: ArtifactStore, parent: ArtifactRef) -> tuple[Art
                 raise ContractError(msg)
             sources[source] = ref
         else:
-            if metadata.get("processing_role") == "corpus_view":
+            if metadata.get("processing_role") == "corpus_view" and not metadata.get("view_domains"):
                 view_source = metadata["view_source_id"]
                 if selected_source is not None and selected_source != view_source:
                     continue
@@ -120,10 +120,9 @@ def eval_feature_rows(
             yield {"hash": value, "target_id": entry["target_id"], "eval_id": row[entry["record_id_field"]]}
 
 
-def build_eval_index(  # noqa: C901
+def build_eval_index(  # noqa: C901, PLR0912, PLR0915
     manifest: dict[str, Any], folder: Path, policy: dict[str, Any], executor: BaseExecutor, *, batch_rows: int = 1024
 ) -> Path:
-    import dupekit
     from nemo_curator.pipeline import Pipeline
     from nemo_curator.stages.text.io.writer.parquet import ParquetWriter
     from nemo_curator.tasks import DocumentBatch, FileGroupTask
@@ -135,7 +134,21 @@ def build_eval_index(  # noqa: C901
     sealed = folder / "sealed-inputs"
     sealed.mkdir()
     _freeze_coverage_reports(manifest, folder / "sealed-coverage")
-    bloom = dupekit.Bloom(policy["estimated_feature_count"], policy["false_positive_rate"])
+    cuda = policy.get("backend", "cpu") == "cuda"
+    index_paths = []
+    if cuda:
+        from curator_pretrain.stages.s02_curation.gpu_decontamination.stages import (
+            GPUBloomBuildStage,
+            GPUFeatureIndexStage,
+        )
+
+        feature_stage = GPUFeatureIndexStage
+        bloom = None
+    else:
+        import dupekit
+
+        feature_stage = EvalFeatureStage
+        bloom = dupekit.Bloom(policy["estimated_feature_count"], policy["false_positive_rate"])
     features = 0
     reference_policies = manifest["reference_validation_policies"]
     for index, entry in enumerate(manifest["files"]):
@@ -156,7 +169,7 @@ def build_eval_index(  # noqa: C901
         outputs = Pipeline(
             name=f"marin_eval_index_{index}",
             stages=[
-                EvalFeatureStage(
+                feature_stage(
                     entry={
                         **entry,
                         "text_field": "protected_text",
@@ -177,6 +190,9 @@ def build_eval_index(  # noqa: C901
             raise ContractError(msg)
         for task in outputs:
             for filename in task.data:
+                if cuda:
+                    index_paths.append(filename)
+                    continue
                 for batch in pq.ParquetFile(filename).iter_batches(columns=["hash"]):
                     for value in batch["hash"].to_pylist():
                         bloom.add(value)
@@ -184,6 +200,15 @@ def build_eval_index(  # noqa: C901
         if file_sha256(path) != entry["sha256"]:
             msg = "Evaluation input changed while its index was being built"
             raise ContractError(msg)
+    if cuda:
+        cache = folder / "bloom-cache.parquet"
+        outputs = Pipeline(name="marin_cuda_bloom", stages=[GPUBloomBuildStage(policy, str(cache))]).run(
+            executor=executor, initial_tasks=[FileGroupTask(data=index_paths, dataset_name="eval_feature_union")]
+        )
+        if len(outputs or []) != 1 or outputs[0].data != [str(cache)] or not cache.is_file():
+            msg = "GPU Bloom build did not return its complete artifact"
+            raise ContractError(msg)
+        return cache
     if not features:
         msg = "The complete eval union emitted no matchable features"
         raise ContractError(msg)

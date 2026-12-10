@@ -1,6 +1,8 @@
 # 来源配方：从 L0 构造正文，再进入 L1
 
-本轮执行范围是 **L0 → L2**，参考 Marin `e19b29901a8da95c5898d38973448ecf61509fa2` 的注册表实际调用分支。不下载示例数据，不把源码示例自动并入 Pool。来源标签采用项目规则；公共算法与来源转换采用固定参考，新增适配明确记为项目扩展。
+来源适配先决定如何构造正文；[Domain 配方](DOMAIN_RECIPES.md) 决定整条 L0–L2 方法。`data_types` 不是已执行某条来源/Domain 政策的证明；六域继承 Default，不改变现有来源例外的绑定范围。
+
+本轮执行范围是 **L0 → L2**，参考 Marin `e19b29901a8da95c5898d38973448ecf61509fa2` 的注册表实际调用分支。不下载示例数据，不把源码示例自动并入 Pool。来源标签采用项目规则；来源转换保留固定参考，公共 Dedup 使用 NeMo 原生、Decontam 保持固定 Marin 语义，新增适配明确记为项目扩展。
 
 **操作顺序：L0原件 → 原字段与位置 → 来源过滤/正文构造 → Marin normalize/内容ID/源内exact → 后续清洗 → 跨源Dedup → Eval去污 → L2。** 构造正文发生在正文非空检查和源内exact之前。相同题目、不同解法先分别形成完整正文，不能先按题目合并。
 
@@ -38,7 +40,7 @@
 | `file_selection.include / exclude` | 大小写敏感glob列表；只接受匹配include且不匹配exclude的声明输入。不匹配时整次停止，不悄悄忽略文件。glob中的星号可跨目录，必须按给定upstream布局理解。 |
 | `file_selection.root_required / sources[].input_root` | 是否必须保留相对上游根目录，以及该根目录的绝对路径。封存清单保存relative_name；后续从固定L0执行也按封存名称验证，不能靠当前外部路径重新推断。 |
 
-公共5-gram/286签名/26 bands/seed42、word 3-gram containment 0.75、去污13-word/0.5等参数继续从[阶段②](configs/stages/02-clean-dedup-decontam.json)加载。批次、并发和内存预算是[工程参数](SCALING.md)，不能覆盖来源或匹配规则。L0→L2不进行Qwen训练分词。
+公共 Dedup 使用 NeMo 原生24字符/20×13签名与 keep-one，Exact 为 MD5；去污保留 Marin 13-word/overlap0.5 及完整例外。有效参数从[阶段②](configs/stages/02-clean-dedup-decontam.json)加载，来源构造不会强制恢复旧 Marin 公共去重算法。L0→L2不做Qwen训练分词。
 
 ## 记录函数的参数和语义
 

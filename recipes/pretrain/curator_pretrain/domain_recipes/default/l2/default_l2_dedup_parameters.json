@@ -1,0 +1,6 @@
+{
+  "schema_version": "1.0",
+  "authority": "default_l2_parameters.json",
+  "section": "dedup",
+  "note": "References only; effective overrides live in the selected Domain parameter file. Substring is selected through the extension contract."
+}

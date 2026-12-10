@@ -188,7 +188,12 @@ def _cached_artifacts(here: Path, output: Path) -> tuple[dict, list]:
     for package in lock["package"]:
         artifacts = [*package.get("wheels", []), *([package["sdist"]] if "sdist" in package else [])]
         for artifact in artifacts:
-            receipt = _cached_entry(artifact, cache, output, protected.get(package["name"]))
+            receipt = _cached_entry(
+                artifact,
+                cache,
+                output,
+                protected.get(package["name"]) if package["name"] == "marin-dupekit-native" else None,
+            )
             if receipt:
                 mapping[artifact["url"]] = receipt["install_uri"]
                 receipts.append({"package": package["name"], **receipt})
@@ -202,24 +207,21 @@ def _prefetch_binary_wheels(
         return {}, []
     specification = json.loads((here / "image-spec.json").read_text())
     settings = specification["artifact_range_download"]
-    baseline = json.loads((here / "marin-baseline.json").read_text())
-    sources = dict(baseline["nemo_binary_wheels"]) if profile == "cuda13" else {}
     lock = tomllib.loads((here / "uv.lock").read_text())
-    torch = [package for package in lock.get("package", []) if package.get("name") == "torch"]
-    if len(torch) != 1 or len(torch[0].get("wheels", [])) != 1:
-        msg = "PyTorch prefetch requires exactly one frozen direct wheel"
-        raise ValueError(msg)
-    wheel = torch[0]["wheels"][0]
-    if (
-        not isinstance(wheel.get("url"), str)
-        or not wheel["url"]
-        or wheel["url"] != torch[0].get("source", {}).get("url")
-        or not isinstance(wheel.get("hash"), str)
-        or not wheel["hash"].startswith("sha256:")
-    ):
-        msg = "PyTorch prefetch must retain the frozen direct source and SHA-256"
-        raise ValueError(msg)
-    sources["torch"] = {"url": wheel["url"], "sha256": wheel["hash"].removeprefix("sha256:")}
+    sources = {}
+    for package in lock.get("package", []):
+        if package["name"] not in (
+            {"torch", "pylibcugraph-cu13", "libcugraph-cu13"} if profile == "cuda13" else {"torch"}
+        ):
+            continue
+        candidates = [
+            wheel
+            for wheel in package.get("wheels", [])
+            if "x86_64" in wheel.get("url", "") and ("-cp312-" in wheel["url"] or "-py3-" in wheel["url"])
+        ]
+        if len(candidates) == 1:
+            wheel = candidates[0]
+            sources[package["name"]] = {"url": wheel["url"], "sha256": wheel["hash"].removeprefix("sha256:")}
     cache = Path(os.environ.get("UV_CACHE_DIR", "/opt/build-cache/uv")).parent / "binary-prefetch"
     mapping, receipts = {}, []
     for name, source in sources.items():
@@ -236,6 +238,9 @@ def _prefetch_binary_wheels(
 def install(
     profile: str, *, notebook: bool = False, directory: Path | None = None, output: Path | None = None
 ) -> None:
+    if notebook:
+        msg = "The L0-L2 batch runtime does not include Jupyter"
+        raise ValueError(msg)
     if profile not in {"cpu", "cuda13"}:
         msg = "Select cpu or cuda13"
         raise ValueError(msg)
@@ -280,7 +285,7 @@ def install(
             "--no-default-groups",
             "--group",
             "build",
-            *(["--group", "notebook"] if notebook else []),
+            *(["--group", "cpu_reference"] if profile == "cuda13" else []),
             "--group",
             profile,
             "--no-build-isolation",
@@ -313,6 +318,8 @@ def install(
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--profile", choices=["cpu", "cuda13"], required=True)
-    parser.add_argument("--notebook", action="store_true", help="Include JupyterLab and its kernel for development")
+    parser.add_argument(
+        "--notebook", action="store_true", help="Deprecated; rejected because Jupyter is outside the L0-L2 runtime"
+    )
     args = parser.parse_args()
     install(args.profile, notebook=args.notebook)

@@ -24,6 +24,7 @@ SLOTS = frozenset(
         "after_clean",
         "rules",
         "dedup",
+        "substring",
         "decontamination",
         "quality",
         "domains",
@@ -31,7 +32,7 @@ SLOTS = frozenset(
         "data_mix",
     }
 )
-ACTIVE_SLOTS = frozenset({"source_prepare", "cleaner", "after_clean", "rules"})
+ACTIVE_SLOTS = frozenset({"source_prepare", "cleaner", "after_clean", "rules", "substring"})
 _REGISTRY: dict[tuple[str, str, str], ComponentSpec] = {}
 
 

@@ -1,5 +1,10 @@
 # Eval 目录、实际材料与 verifier
 
+六域统一保护完整 sealed Eval；Domain 分流不自动缩成专项 benchmark。当前 Bloom/DF 在各任务内独立冻结，未来共享必须匹配 Eval、特征、完整归一化来源、样本和代码身份。参考加载覆盖与规定的逐记录 self-match 不是同一道门槛。
+
+CPU/CUDA去污使用相同保护范围与reference验证政策，不因后端变化缩减清单。GPU索引仍保留每个(hash,eval_id)，required self-match不能用全体eval的并集替代逐记录自己的特征。Eval、覆盖报告和Bloom/DF作为reference资产封存，不进入训练采样池。实现与反例见[GPU去污](GPU_DECONTAMINATION.md)。
+
+
 团队实际路径为 **`/mnt/shared/team/Data/Curator/eval_bench`**，与现有 L0–L4 同级；它在源码仓库外。[联合目录](configs/decontamination-union-catalog.json) 保留用户提供 JSON 的全部目标及 scope，按最新要求恢复 Marin 必需/尽力验收，固定 34 项具名要求、7 类留出集及 Marin 参考，共 379 个目录目标（268 个必需、111 个纯 best-effort）。目录是保护范围声明，不能替代实际评测记录。
 
 ## 四个对象分别负责什么

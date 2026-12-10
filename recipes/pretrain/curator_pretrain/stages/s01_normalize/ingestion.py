@@ -26,6 +26,7 @@ def ingest_source(run: TrackedRun, source: dict[str, Any], inventory: list[dict[
         "language": source.get("language"),
         "role": source.get("role", "training"),
         "upstream_level": source.get("upstream_level"),
+        **({"processing_domain": source["processing_domain"]} if source.get("processing_domain") else {}),
     }
 
     def apply(snapshot: Snapshot) -> dict[str, Any]:

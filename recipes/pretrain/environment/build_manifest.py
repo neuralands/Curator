@@ -12,11 +12,10 @@ import shutil
 import subprocess
 from pathlib import Path
 
-import dupekit
 from install_runtime import retain_artifact
 
 from curator_pretrain.core.contracts import file_sha256
-from curator_pretrain.infra.environment import marin_baseline_report, wheel_identity
+from curator_pretrain.infra.environment import runtime_policy_report, wheel_identity
 from curator_pretrain.stages.s02_curation.dedup import _check_native
 
 
@@ -49,18 +48,18 @@ def main() -> None:
     if python_series != specification["python_series"] or platform.machine() != "x86_64":
         msg = "Runtime requires the supported Python series and Linux amd64 wheel ABI"
         raise ValueError(msg)
-    source = json.loads((here / "native-wheel.json").read_text())
-    _check_native(dupekit)
     packages = {p.metadata["Name"]: p.version for p in importlib.metadata.distributions()}
-    baseline = marin_baseline_report(here.parent, packages)
+    baseline = runtime_policy_report(here.parent, packages, gpu=args.profile == "cuda13")
     if baseline["errors"]:
         raise ValueError("; ".join(baseline["errors"]))
-    _retain_native_wheel(args.output.parent / "wheels", source)
+    source = None
+    if "marin-dupekit-native" in packages:
+        import dupekit
+
+        _check_native(dupekit)
+        source = json.loads((here / "native-wheel.json").read_text())
+        _retain_native_wheel(args.output.parent / "wheels", source)
     wheels = sorted((args.output.parent / "wheels").glob("*.whl"))
-    expected_wheels = {"marin_dupekit", "marin_dupekit_native"}
-    if len(wheels) != len(expected_wheels) or {p.name.split("-")[0] for p in wheels} != expected_wheels:
-        msg = "The build must retain exactly the pinned Python and native dupekit wheels"
-        raise ValueError(msg)
     commit = subprocess.check_output(["git", "-C", str(repository), "rev-parse", "HEAD"], text=True).strip()  # noqa: S603,S607
     transport_path = args.output.parent / "transport.json"
     value = {
@@ -70,8 +69,8 @@ def main() -> None:
         "python": platform.python_version(),
         "architecture": platform.machine(),
         "lockfile_sha256": file_sha256(here / "uv.lock"),
-        "marin_baseline": baseline,
-        "marin_baseline_sha256": baseline["baseline_sha256"],
+        "runtime_policy": baseline,
+        "marin_baseline_sha256": file_sha256(here / "marin-baseline.json"),
         "image_spec": specification,
         "declared_base_image": os.environ.get("CURATOR_BUILD_BASE_IMAGE", specification["python_image"]),
         "debian_suite": os.environ.get("CURATOR_BUILD_DEBIAN_SUITE", "bookworm"),

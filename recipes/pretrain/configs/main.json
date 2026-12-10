@@ -7,7 +7,8 @@
   "extensions": {
     "modules": [],
     "cleaner": null,
-    "after_clean": []
+    "after_clean": [],
+    "substring": null
   },
   "tracking_root": "/absolute/path/personal/curator/tracking",
   "sources": [
@@ -26,7 +27,12 @@
       "upstream_level": null,
       "processing_profile": null,
       "sublabel_profile": null,
-      "reader": null
+      "reader": null,
+      "processing_domain": "web",
+      "domain_recipe": {
+        "name": "web",
+        "version": "1"
+      }
     }
   ],
   "dedup": {
@@ -38,5 +44,10 @@
   "eval_catalog": null,
   "stage_parameters": null,
   "source_recipes": null,
-  "sublabel_profiles": null
+  "sublabel_profiles": null,
+  "domain_routing": {
+    "fuzzy_scope": "pool",
+    "reference_sources": {}
+  },
+  "domain_overrides": {}
 }

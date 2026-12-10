@@ -1,0 +1,6 @@
+{
+  "schema_version": "1.0",
+  "authority": "../l1/default_l1_normalize_parameters.json",
+  "section": "normalize",
+  "note": "References only; effective overrides live in the selected Domain parameter file. Substring is selected through the extension contract."
+}

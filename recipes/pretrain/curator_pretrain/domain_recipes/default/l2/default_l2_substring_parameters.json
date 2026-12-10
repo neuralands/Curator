@@ -1,0 +1,6 @@
+{
+  "schema_version": "1.0",
+  "config_key": "extensions.substring",
+  "default": null,
+  "definition": "Optional versioned component selection; its registered parameters define the actual substring algorithm. No builtin substring algorithm is enabled."
+}

@@ -122,6 +122,8 @@ class NormalizeOperations:
                 "error_records": snapshot.counts["errors"],
                 "eligible_for_training": False,
                 "processing_profile": profile,
+                "processing_domain": source["processing_domain"],
+                "domain_recipe": source["resolved_domain_recipe"],
                 "reader": source["reader"],
                 "source_recipe": source["resolved_source_recipe"],
                 "source_local_exact_status": "pending"
@@ -138,9 +140,21 @@ class NormalizeOperations:
         parameters["sublabel_policy"] = source["resolved_sublabel_profile"]
         parameters["source_preparation_component"] = preparation.describe()
         mapped = self._execute("nemo_normalize:" + source["source_id"], parameters, (raw,), apply)
-        selected = mapped
+        from curator_pretrain.registry.domain_catalog import execute_step
+
+        selected = execute_step(
+            self, source["resolved_domain_recipe"], "source_exact", source=source, parent=mapped, profile=profile
+        )
+        return (
+            self._normalize_order_partitioned(source, selected, normalization_layout(provenance, profile))
+            if settings["data_mode"] == "partitioned"
+            else self._normalize_order(source, selected)
+        )
+
+    def _source_exact(self, source: dict[str, Any], parent: ArtifactRef, profile: dict) -> ArtifactRef:
+        selected = parent
         if profile["policy"]["normalize"]["dedup_mode"] == "exact":
-            marked = self._exact(mapped, "normalize_local_exact:" + source["source_id"])
+            marked = self._exact(parent, "normalize_local_exact:" + source["source_id"])
             selected = self._select(
                 "normalize_local_select:" + source["source_id"],
                 marked,
@@ -153,11 +167,7 @@ class NormalizeOperations:
                 },
                 reason_field="trace_selection_reason",
             )
-        return (
-            self._normalize_order_partitioned(source, selected, normalization_layout(provenance, profile))
-            if settings["data_mode"] == "partitioned"
-            else self._normalize_order(source, selected)
-        )
+        return selected
 
     def _normalize_order_partitioned(
         self, source: dict[str, Any], parent: ArtifactRef, layout: dict[str, Any]
@@ -170,7 +180,8 @@ class NormalizeOperations:
         from curator_pretrain.stages.s01_normalize.layout_stages import SourceLayoutStage
 
         settings = partitioned_settings(self.config["execution"])
-        metadata = self.store.verify(parent)["metadata"]
+        metadata = dict(self.store.verify(parent)["metadata"])
+        metadata.pop("selection_parent_artifact_id", None)
 
         def apply(snapshot: Snapshot) -> dict[str, Any]:
             files = [str(path) for path in sorted((self.store.root / parent.relative_path / "data").glob("*.parquet"))]
@@ -244,7 +255,8 @@ class NormalizeOperations:
 
         from curator_pretrain.stages.s01_normalize.native_stages import MarinNormalizationOrderStage
 
-        metadata = self.store.verify(parent)["metadata"]
+        metadata = dict(self.store.verify(parent)["metadata"])
+        metadata.pop("selection_parent_artifact_id", None)
 
         def apply(snapshot: Snapshot) -> dict[str, Any]:
             files = [str(path) for path in sorted((self.store.root / parent.relative_path / "data").glob("*.parquet"))]

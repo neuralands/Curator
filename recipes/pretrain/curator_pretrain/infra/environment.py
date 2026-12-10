@@ -211,7 +211,7 @@ def environment_report(recipe: Path, *, check_dependencies: bool = False) -> dic
     report = environment_identity(recipe)
     report["python"] = platform.python_version()
     report["packages"] = {dist.metadata["Name"]: dist.version for dist in importlib.metadata.distributions()}
-    report["marin_baseline"] = marin_baseline_report(recipe, report["packages"])
+    report["runtime_policy"] = runtime_policy_report(recipe, report["packages"])
     report["dependency_check"] = {"status": "not_run"}
     if check_dependencies:
         uv = shutil.which("uv")
@@ -225,14 +225,52 @@ def environment_report(recipe: Path, *, check_dependencies: bool = False) -> dic
             "status": "passed" if result.returncode == 0 else "failed",
             "details": (result.stdout + result.stderr).strip(),
         }
-    report["errors"] = list(report["marin_baseline"]["errors"])
+    report["errors"] = list(report["runtime_policy"]["errors"])
     if report["lock_matches_build"] is False:
         report["errors"].append("Mounted checkout lock differs from the image build; this is a derived environment")
-    if report["baseline_matches_build"] is False:
-        report["errors"].append("Mounted Marin baseline differs from the image build; revalidate this environment")
     if report["dependency_check"]["status"] == "failed":
         report["errors"].append("Installed package requirements are incompatible")
     return report
+
+
+def runtime_policy_report(
+    recipe: Path, packages: dict[str, str], *, gpu: bool | None = None, cpu_reference: bool = False
+) -> dict:
+    """Check native capability requirements; the historical Marin lock is not policy."""
+    runtime = tomllib.loads((recipe / "environment/pyproject.toml").read_text())
+    native = tomllib.loads((recipe.parents[1] / "pyproject.toml").read_text())
+    project = tomllib.loads((recipe / "pyproject.toml").read_text())
+    observed = {canonicalize_name(key): value for key, value in packages.items()}
+    if gpu is None:
+        gpu = "cudf-cu13" in observed
+    requirements = [
+        *runtime["project"]["dependencies"],
+        *project["project"]["dependencies"],
+        *native["project"]["dependencies"],
+    ]
+    if gpu:
+        requirements.extend(native["project"]["optional-dependencies"]["deduplication_cuda13"])
+        requirements.extend(value for value in runtime["dependency-groups"]["cuda13"] if isinstance(value, str))
+    if cpu_reference:
+        requirements.extend(runtime["dependency-groups"]["cpu_reference"])
+    errors = []
+    for text in requirements:
+        requirement = Requirement(text)
+        if requirement.marker is not None and not requirement.marker.evaluate():
+            continue
+        name = canonicalize_name(requirement.name)
+        version = observed.get(name)
+        if version is None:
+            errors.append(f"Required capability package missing: {name}")
+        elif version not in requirement.specifier:
+            errors.append(f"Runtime requires {requirement}; installed {version}")
+    return {
+        "status": "failed" if errors else "passed",
+        "policy": "nemo-native-marin-decon-v1",
+        "gpu_checked": gpu,
+        "cpu_reference_checked": cpu_reference,
+        "errors": sorted(set(errors)),
+    }
 
 
 def wheel_identity(path: Path) -> dict:
