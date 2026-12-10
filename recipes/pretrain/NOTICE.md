@@ -40,7 +40,6 @@ evaluation dataset or a sealed manifest.
 `gpu_decontamination/bloom.py` and `helpers.cuh` adapt the pinned Bloom protocol. Upstream notice:
 
 ```text
-/*
 MIT License
 
 Copyright (c) 2023-2025 Kenan Hanke
@@ -65,7 +64,4 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
-*/
-
-use pyo3::exceptions::PyValueError;
 ```
