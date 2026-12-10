@@ -29,6 +29,11 @@ BASE_LABEL_FIELDS = (
             "trace_source_revision",
             "data_types",
             "language",
+            "processing_domain",
+            "trace_domain_recipe",
+            "trace_domain_recipe_version",
+            "trace_domain_recipe_sha256",
+            "trace_active_domain_recipe_sha256",
         }
     )
 )
@@ -58,6 +63,7 @@ def source_file_labels(metadata: dict[str, Any]) -> list[dict[str, Any]]:
             "trace_source_revision": metadata.get("revision"),
             "data_types": metadata["data_types"],
             "language": metadata.get("language"),
+            **({"processing_domain": metadata["processing_domain"]} if metadata.get("processing_domain") else {}),
         }
         for entry in metadata["files"]
     ]

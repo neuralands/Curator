@@ -1,0 +1,12 @@
+{
+  "schema_version": "1.0",
+  "implementation": "shared_operations",
+  "required_evidence": [
+    "source_contract",
+    "layer_contracts",
+    "native_integration",
+    "exclusion_audit"
+  ],
+  "verified_sources": [],
+  "gpu_decontamination": "pending_device_acceptance"
+}

@@ -1,0 +1,64 @@
+{
+  "schema_version": "1.0",
+  "stage": 2,
+  "version": "3",
+  "parameters": {
+    "dedup": {
+      "implementation": "nemo",
+      "minhash": {
+        "char_ngrams": 24,
+        "num_bands": 20,
+        "minhashes_per_band": 13,
+        "seed": 42,
+        "use_64_bit_hash": false,
+        "normalize_text": false,
+        "bands_per_iteration": 5
+      },
+      "keep_fuzzy_duplicates": false
+    },
+    "decontamination": {
+      "mode": "word_ngram",
+      "ngram_length": 13,
+      "stride": 0,
+      "paragraph_delimiter": "\n\n",
+      "overlap_threshold": 0.5,
+      "min_matched_features": 2,
+      "min_short_exact_tokens": 3,
+      "feature_hash": "blake2b_64_big_endian",
+      "estimated_feature_count": 50000000,
+      "false_positive_rate": 1e-09,
+      "common_features": {
+        "source_sample_docs": 5000,
+        "source_common_fraction": 0.005,
+        "source_common_min_abs": 5,
+        "global_sample_docs": 1000000,
+        "global_common_min_abs": 50,
+        "global_common_min_sources": 3,
+        "sample_order": "normalized_shard_then_row"
+      },
+      "backend": "cpu",
+      "gpu": {
+        "batch_bytes": 67108864,
+        "feature_chunk_rows": 262144,
+        "max_batch_features": 16777216,
+        "max_evidence_hashes": 1048576,
+        "worker_cpus": 1,
+        "rmm_pool_bytes": null,
+        "shuffle_partitions": null
+      }
+    },
+    "rules": null,
+    "eval_reference": {
+      "batch_rows": 1024
+    },
+    "artifact_io": {
+      "parquet_batch_rows": 1024,
+      "mapping_batch_rows": 8192,
+      "partition_shard_rows": 65536,
+      "maximum_open_writers": 16,
+      "sqlite_cache_kib": 16384,
+      "index_chunk_sequences": 65536,
+      "max_evidence_bytes": 16777216
+    }
+  }
+}

@@ -4,5 +4,6 @@
 from pathlib import Path
 
 PACKAGE_DIR = Path(__file__).resolve().parents[1]
-RECIPE_DIR = PACKAGE_DIR.parent
-REPOSITORY = RECIPE_DIR.parents[1]
+CHECKOUT_RECIPE = PACKAGE_DIR.parent
+RECIPE_DIR = CHECKOUT_RECIPE if (CHECKOUT_RECIPE / "configs").is_dir() else PACKAGE_DIR / "resources"
+REPOSITORY = CHECKOUT_RECIPE.parents[1]

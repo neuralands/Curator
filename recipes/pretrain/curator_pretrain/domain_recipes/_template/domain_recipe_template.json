@@ -1,0 +1,29 @@
+{
+  "schema_version": "1.0",
+  "name": "REPLACE_WITH_SUPPORTED_DOMAIN",
+  "version": "NEXT_VERSION",
+  "extends": {
+    "name": "default",
+    "version": "1"
+  },
+  "steps": {},
+  "parameters": "REPLACE_parameters.json",
+  "fuzzy_scope": "pool",
+  "environment": "environment/REPLACE_runtime.json",
+  "acceptance": "validation/REPLACE_acceptance.json",
+  "allowed_source_overrides": [
+    "normalize",
+    "dedup.keep_fuzzy_duplicates",
+    "reader",
+    "extensions",
+    "execution"
+  ],
+  "allowed_run_overrides": [
+    "normalize",
+    "dedup",
+    "decontamination",
+    "reader",
+    "extensions",
+    "execution"
+  ]
+}

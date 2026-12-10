@@ -1,5 +1,10 @@
 # L0–L4 标签、产物与验收边界
 
+`processing_domain` 是六类 L0–L2 路由；`trace_domain_recipe*` 固定归一化时的配方，派生路由使用 `trace_active_domain_recipe_sha256` 并保存冻结分配。L3 的20域 `domain_id` 独立。已有 L0 后补路由不覆盖原标签。[六域字段与发布边界](DOMAIN_RECIPES.md)。L4 本轮暂缓，历史定义保留。
+
+L0–L2当前执行采用 NeMo 原生Dedup、Marin等价CPU/CUDA去污；层级与逐文件链接契约不变。源内Exact留在L1；仅标记或仅去重仍是L1。Eval/Bloom/DF参考资产有独立文件标签且不赋予训练正文层级，详见 [GPU去污](GPU_DECONTAMINATION.md)。已有封存L0可直接复用，不必再次封存。
+
+
 本文是[数据贡献路线 A2](README.md#路线-a贡献一个新数据集)的标签细则，也是组件提交接口的共同契约。四阶段流程和数据等级分别记录：**L0 → normalize → L1 → dedup＋decontam → L2 → score＋cluster → L3；专项验收通过后才可将对应 L3 发布为 L4。** 训练分词从联合 L3 开始，产生另一份 L3，不升级层级。
 
 这里的“验收”有三层意思：文件提交检查证明产物完整；方法验收证明改变清洗、评分或配方后有效；训练准入决定某个冻结 Pool/Mix 是否可以用于正式训练。`_SUCCESS` 只代表第一项。当前训练准入执行器尚未接通，所有产物的 `eligible_for_training` 必须为 `false`。

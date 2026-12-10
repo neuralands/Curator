@@ -24,3 +24,7 @@ extend = "../../pyproject.toml"
 
 [tool.ruff.lint]
 extend-ignore = ["INP001"]
+
+[tool.setuptools.package-data]
+"curator_pretrain.stages.s02_curation.gpu_decontamination" = ["*.cu", "*.cuh"]
+"curator_pretrain" = ["domain_recipes/**/*.json", "domain_recipes/**/*.md", "domain_recipes/**/*.in", "resources/configs/**/*.json", "resources/environment/uv.lock", "resources/environment/*.toml", "resources/environment/*.json"]

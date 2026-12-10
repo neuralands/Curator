@@ -23,7 +23,9 @@ INDEX = "file_label_index.parquet"
 DIRECTORY = "labels"
 CONTEXT_KEY = b"curator_pretrain.file_labels"
 MAX_FILENAME_BYTES = 255
-PAYLOAD_COLUMNS = frozenset({"text", "input_ids", "embedding", "source_payload_json", "payload_json"})
+PAYLOAD_COLUMNS = frozenset(
+    {"text", "protected_text", "payload", "input_ids", "embedding", "source_payload_json", "payload_json"}
+)
 INDEX_SCHEMA = pa.schema(
     [
         ("target_path", pa.string()),
@@ -92,7 +94,10 @@ def _targets(folder: Path, metadata: dict, verified: dict | None = None) -> Iter
             yield _Target(
                 relative, row["sha256"], row["bytes"], None, metadata.get("raw_storage", "artifact"), obj, row
             )
-    for channel in sorted(CHANNELS):
+    asset_channels = (
+        {"eval-index", "df-assets"} if metadata.get("decontamination_backend") in {"cpu", "cuda"} else set()
+    )
+    for channel in sorted(CHANNELS | asset_channels):
         for candidate in sorted((folder / channel).rglob("*.parquet")):
             relative = candidate.relative_to(folder).as_posix()
             path = _confined(folder, relative)
@@ -110,11 +115,12 @@ def _targets(folder: Path, metadata: dict, verified: dict | None = None) -> Iter
 
 
 def _context(target: _Target, metadata: dict, artifact_id: str, mode: str) -> dict:
+    reference = Path(target.relative).parts[0] in {"eval-index", "df-assets"}
     return {
         "schema_version": SCHEMA,
         "artifact_id": artifact_id,
-        "artifact_kind": metadata.get("artifact_kind", "corpus"),
-        "artifact_level": metadata.get("level"),
+        "artifact_kind": "decontamination_reference" if reference else metadata.get("artifact_kind", "corpus"),
+        "artifact_level": None if reference else metadata.get("level"),
         "representation": metadata.get("representation", "text") if metadata.get("level") != "L0" else "raw",
         "target_path": target.relative,
         "target_sha256": target.sha256,
@@ -123,6 +129,8 @@ def _context(target: _Target, metadata: dict, artifact_id: str, mode: str) -> di
         "storage": target.storage,
         "raw_object": target.raw_object,
         "mode": mode,
+        **({"processing_domain": metadata["processing_domain"]} if metadata.get("processing_domain") else {}),
+        **({"domain_plan_sha256": metadata["domain_plan_sha256"]} if metadata.get("domain_plan_sha256") else {}),
     }
 
 

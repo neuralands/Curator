@@ -1,3 +1,21 @@
+# 当前方法对照与验收边界
+
+本轮采用 NeMo 原生执行/去重，Marin 作为来源处理和等价去污参考；不再要求公共 Dedup 签名或环境与 Marin 位级相同。[六域设计](DOMAIN_RECIPES.md)、[GPU 去污](GPU_DECONTAMINATION.md)、[当前环境](ENVIRONMENT.md) 是当前入口。
+
+| 环节 | 当前主线 | 与 Marin 的边界 |
+| --- | --- | --- |
+| L0/L1 来源构造 | 复用 NeMo Reader、多输入 Modify、Score、Writer；来源适配由版本化配方指定 | 保留来源专用字段/过滤/正文与例外；不因域标签统一套数学或代码门槛 |
+| L1 源内 Exact | 原生 GPU MD5、完整源内范围、明确代表顺序 | 不强制 XXH3 充当原生去重键；XXH3 仍是现有来源内容追踪身份 |
+| 全局 Exact/Fuzzy | 全域 Exact 后原生字符24-gram、260签名、20×13 bands、seed42；原生 CC keep-one | 已获确认的方法变更；不再运行 CPU5-gram/containment 核验。来源优先级及16个 fuzzy 保留例外继续执行 |
+| GPU Decontam | 自定义薄 CUDA Stage/内核 + 原生 NeMo IO/聚合；CPU oracle 显式保留 | 固定 e19b2990 的特征、Bloom、DF、短文/fallback/因果命中语义；CUDA尚需真实设备/集成证据 |
+| 六域配方 | 已有解析、继承、路由、DAG、环境和追踪接口 | 继承/接线不证明每个真实来源已验证；逐源证据独立登记 |
+| 标签/发布 | 项目逐文件标签、完整保留/排除/lineage、层级门槛 | 项目要求，不冒充 Marin 原生数据格式 |
+
+主机 C++ 向量对照已覆盖实际 CUDA 源码的哈希、Bloom和特征/因果规则，但不是 NVRTC/cuDF/真实 NeMo GPU 验收。完整 L2、TB 吞吐和新镜像分别等待实际证据。下面保留旧发布记录，所有“通过”仅适用于各自版本/测试范围。
+
+<details>
+<summary>历史版本记录（不代表当前默认政策或验收）</summary>
+
 # L0–L2：Marin 最终对齐复查
 
 参考固定为 Marin **`e19b29901a8da95c5898d38973448ecf61509fa2`**，复查日期 2026-12-03。该提交是目前项目已经迁入并可核对的基准；不自动追随上游 main。L0–L4 等级、业务追踪 ID、完整排除记录，以及 L0 原始格式/L1 起 Parquet 的存储边界采用项目约定；L0–L2 的正文处理、匹配和判定采用此版本 Marin。参数定义见 [PARAMETERS.md](PARAMETERS.md)，层级边界见 [LAYERS.md](LAYERS.md)。
@@ -145,3 +163,5 @@ raw Parquet 改用 NeMo Reader 的 Arrow 批接口，按固定 Zephyr `iter_parq
 | 执行 / 提交 | NeMo 既有后端和 Ray 资源调度 | 项目不可变提交、文件校验与来源 DAG；不新增分布式执行引擎。大规模 join/重分片接线仍待完成。 |
 
 上游自带的质量/cluster 字段仅保存在原始 payload 或来源辅助字段，不提升为本项目 L3。L2 不新增数学正确性、代码编译或 agent 回放门槛；Qwen 训练 tokenization 从联合 L3 开始。
+
+</details>

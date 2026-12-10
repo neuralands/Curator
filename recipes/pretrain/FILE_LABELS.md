@@ -1,5 +1,10 @@
 # 每个文件都有独立标签：L0–L4 通用契约
 
+六域路由字段随正文、属性、决定和排除的逐文件标签投影保存；`processing_domain` 不替代 L3 `domain_id`。旧 L0 不重写，新增路由在派生表和运行计划中链接原父版本。Eval/DF 资产独立标为参考材料，不进入训练池。
+
+L0–L2当前执行采用 NeMo 原生Dedup、Marin等价CPU/CUDA去污；层级与逐文件链接契约不变。源内Exact留在L1；仅标记或仅去重仍是L1。Eval/Bloom/DF参考资产有独立文件标签且不赋予训练正文层级，详见 [GPU去污](GPU_DECONTAMINATION.md)。已有封存L0可直接复用，不必再次封存。
+
+
 **任何层级、任何来源，都按文件链接标签。** 每个原件或正式 Parquet 分片对应一个独立的 Parquet 标签文件；`file_label_index.parquet` 只是总目录，不替代逐文件标签。由统一的 `Snapshot.commit` 自动生成，来源 Adapter、Cleaner、Scorer 或分词组件不用各自再写一套。
 
 ## 文件怎样对应

@@ -1,0 +1,29 @@
+{
+  "schema_version": "1.0",
+  "name": "math",
+  "version": "1",
+  "extends": {
+    "name": "default",
+    "version": "1"
+  },
+  "steps": {},
+  "parameters": "math_parameters.json",
+  "fuzzy_scope": null,
+  "environment": "environment/math_runtime.json",
+  "acceptance": "validation/math_acceptance.json",
+  "allowed_source_overrides": [
+    "normalize",
+    "dedup.keep_fuzzy_duplicates",
+    "reader",
+    "extensions",
+    "execution"
+  ],
+  "allowed_run_overrides": [
+    "normalize",
+    "dedup",
+    "decontamination",
+    "reader",
+    "extensions",
+    "execution"
+  ]
+}

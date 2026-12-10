@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import importlib
+import inspect
 import math
 from copy import deepcopy
 from dataclasses import dataclass
@@ -25,6 +26,7 @@ class RuleSpec:
     implementation: str
     defaults: dict[str, Any]
     definitions: dict[str, str]
+    validate_parameters: Any = None
 
 
 RULES = {
@@ -71,6 +73,32 @@ RULES = {
         },
     ),
 }
+
+
+def register_rule(name: str, spec: RuleSpec) -> None:
+    """Add a version-named DocumentFilter through a tracked contribution module."""
+    validate_id(name)
+    if name in RULES:
+        msg = f"Rule already registered: {name}"
+        raise ContractError(msg)
+    if (
+        not isinstance(spec, RuleSpec)
+        or set(spec.defaults) != set(spec.definitions)
+        or any(not isinstance(value, str) or not value.strip() for value in spec.definitions.values())
+    ):
+        msg = "Every domain-rule parameter needs a default and a definition"
+        raise ContractError(msg)
+    if (
+        not spec.module.startswith("curator_pretrain.stages.s02_curation.domain_rules.")
+        or not spec.implementation.isidentifier()
+    ):
+        msg = "Domain rules must live in the tracked domain_rules package"
+        raise ContractError(msg)
+    if not inspect.isfunction(spec.validate_parameters) or spec.validate_parameters.__name__ == "<lambda>":
+        msg = "Domain rules need a named parameter-validation function"
+        raise ContractError(msg)
+    spec.validate_parameters(deepcopy(spec.defaults))
+    RULES[name] = deepcopy(spec)
 
 
 def _require(condition: bool, message: str) -> None:
@@ -121,7 +149,9 @@ def resolve_rules(parameters: dict[str, Any]) -> list[dict[str, Any]]:
         )
         effective = {**spec.defaults, **supplied}
         scope = _scope(entry.get("apply_to", {}))
-        if name == "word_count":
+        if spec.validate_parameters is not None:
+            spec.validate_parameters(effective)
+        elif name == "word_count":
             _require(
                 all(
                     isinstance(effective[key], int) and not isinstance(effective[key], bool)
@@ -218,17 +248,39 @@ def decision_reason(decision: dict[str, Any]) -> str:
     return decision["reason_code"]
 
 
+@dataclass(frozen=True)
+class ScopedRuleScore:
+    rule: dict[str, Any]
+    native: Any
+
+    def score(self, text: str, language: str | None, data_types: list[str]) -> object:
+        if not applies(self.rule, language, data_types):
+            return None
+        value = self.native.score_document(text)
+        if value is None:
+            msg = "Applicable domain filter returned no score"
+            raise ContractError(msg)
+        return value
+
+    def keep(self, value: object) -> bool:
+        return True if value is None else bool(self.native.keep_document(value))
+
+
 def build_rule_stages(parameters: dict[str, Any]) -> list[ProcessingStage]:
-    from nemo_curator.stages.text.filters.score_filter import Score
     from nemo_curator.stages.text.modifiers.modifier import Modify
 
     rules, stages = resolve_rules(parameters), []
     for index, rule in enumerate(rules):
         spec = RULES[rule["name"]]
         native = getattr(importlib.import_module(spec.module), spec.implementation)(**rule["parameters"])
-        score = Score(score_fn=native, score_field=f"trace_rule_score_{index}")
+        scoped = ScopedRuleScore(rule, native)
+        score = Modify(
+            modifier_fn=scoped.score,
+            input_fields=[["text", "language", "data_types"]],
+            output_fields=f"trace_rule_score_{index}",
+        )
         keep = Modify(
-            modifier_fn=native.keep_document,
+            modifier_fn=scoped.keep,
             input_fields=f"trace_rule_score_{index}",
             output_fields=f"trace_rule_pass_{index}",
         )

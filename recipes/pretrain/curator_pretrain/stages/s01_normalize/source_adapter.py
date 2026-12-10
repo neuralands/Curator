@@ -183,6 +183,16 @@ def normalize_records(  # noqa: PLR0913
             "trace_processing_profile": profile["name"] if profile else "marin_default",
             "trace_processing_profile_sha256": profile["policy_sha256"] if profile else None,
             "trace_keep_fuzzy_duplicates": profile["policy"]["dedup"]["keep_fuzzy_duplicates"] if profile else False,
+            **(
+                {
+                    "processing_domain": source["processing_domain"],
+                    "trace_domain_recipe": source["resolved_domain_recipe"]["name"],
+                    "trace_domain_recipe_version": source["resolved_domain_recipe"]["version"],
+                    "trace_domain_recipe_sha256": source["resolved_domain_recipe"]["sha256"],
+                }
+                if source.get("resolved_domain_recipe")
+                else {}
+            ),
         }
         text = payload.get(source.get("text_field", "text")) if isinstance(payload, dict) else None
         text = (

@@ -1,0 +1,12 @@
+{
+  "schema_version": "1.0",
+  "base": "shared-nemo-l012-v1",
+  "requirements": "agentic_requirements.in",
+  "resolved_lock": null,
+  "resources": {},
+  "capabilities": [
+    "nemo_cpu",
+    "native_gpu_dedup",
+    "decontamination_backend_selected"
+  ]
+}

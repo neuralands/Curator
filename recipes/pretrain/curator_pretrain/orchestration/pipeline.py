@@ -75,6 +75,18 @@ class MainPipeline(NativePipelineIO, NormalizeOperations, CurationOperations, Do
             if input_artifacts
             else ()
         )
+        from curator_pretrain.orchestration.domain_dispatch import comparison_plan
+
+        config = deepcopy(config)
+        # Fixed inputs retain their original labels. Route additions belong to
+        # this run's derived assignment, never to a rewrite of the sealed L0/L1.
+        assigned = config.setdefault("domain_routing", {}).setdefault("reference_sources", {})
+        for ref in self.l1_refs:
+            metadata = store.verify(ref)["metadata"]
+            source = metadata.get("source_id")
+            if source and source not in assigned and metadata.get("processing_domain"):
+                assigned[source] = metadata["processing_domain"]
+        config["resolved_domain_plan"] = comparison_plan(config)
         context = {
             "ray_state_controls": self.ray_state_controls,
             "source_update_snapshot": source_update_snapshot,
@@ -97,6 +109,22 @@ class MainPipeline(NativePipelineIO, NormalizeOperations, CurationOperations, Do
             input_artifacts=[ref.artifact_id for ref in self.l1_refs],
             raw_artifacts=[ref.artifact_id for ref in self.l0_refs],
         )
+        if until in {"dedup", "decontam"}:
+            from curator_pretrain.orchestration.preflight import _runtime
+
+            report["errors"].extend(
+                _runtime(
+                    True,
+                    True,
+                    [],
+                    self.backend,
+                    until == "decontam"
+                    and any(
+                        p["decontamination"].get("backend", "cpu") == "cpu"
+                        for p in self.config["resolved_domain_plan"]["policies"].values()
+                    ),
+                )
+            )
         self.store.event(self.run_id, "preflight_checked", report=report)
         if report["errors"]:
             msg = "Preflight blocked before execution: " + "; ".join(report["errors"])
@@ -151,7 +179,7 @@ class MainPipeline(NativePipelineIO, NormalizeOperations, CurationOperations, Do
             {"dedup", "decontamination"} if until == "decontam" else {"dedup"} if until == "dedup" else set()
         )
         if any(self.components[slot] for slot in reached_slots):
-            msg = "This global-workflow extension slot is registration-only; a selected replacement cannot be silently replaced by the builtin workflow"
+            msg = "Use Domain recipe step bindings for whole Dedup/Decontam workflows; Stage-only global replacements are unsupported"
             raise ContractError(msg)
         if self.l1_refs and until == "ingest":
             msg = "Fixed L1 inputs are already normalized; use normalize or clean, not the L0 ingest boundary"

@@ -1,5 +1,7 @@
 # 阶段①：L0 → L1
 
+权威默认文件位于 [Default L1](../curator_pretrain/domain_recipes/default/l1/default_l1_normalize_parameters.json)，旧阶段路径为兼容链接。源内 Exact 使用 NeMo GPU MD5；保存正文的 `id/trace_content_hash` 仍为既有 XXH3 内容身份，两者职责不同。已有封存 L0 可跳过复制。Domain覆盖顺序与逐项来源见 [DOMAIN_RECIPES](../DOMAIN_RECIPES.md)。
+
 建议值由 [01-normalize.json](../configs/stages/01-normalize.json) 实际加载；大输入的工程候选为 [01-normalize-partitioned.json](../configs/stages/01-normalize-partitioned.json)，在 `stage_parameters.normalize` 指向所选文件；来源差异写在 `sources[].reader`、字段映射与版本化 normalize profile 中。更改先建新配置/版本，不覆盖原件或恢复中的 run。WARC/HTML 的依赖来自 NeMo `text_cpu`；zstd 流使用 recipe 的 `raw_readers` 可选依赖，安装方式见[环境说明](../README.md)。
 
 同文件的 `automation` 是工程协调器配置；各键的定义、秒/次数/并发单位、建议值和失败行为见 [AUTOMATION.md](../AUTOMATION.md#所有权与参数)。它不修改下表的 Marin 处理语义。

@@ -78,6 +78,10 @@ class TrackedRun(ABC):
     ) -> ArtifactRef:
         from curator_pretrain.infra.operation_runner import OperationRunner
 
+        context = getattr(self, "domain_execution", None)
+        if context is not None and not operation.startswith(("ingest:", "import_l0:")):
+            operation += ":domain=" + context["domain"]
+            parameters = {**parameters, "domain_execution": context}
         return OperationRunner(self).execute(operation, parameters, inputs, callback, source_slug)
 
     def _ingest(self, source: dict[str, Any], inventory: list[dict[str, Any]]) -> ArtifactRef:
@@ -108,6 +112,12 @@ class TrackedRun(ABC):
         self.assert_frozen_request()
 
     def assert_frozen_request(self) -> None:
+        if getattr(self, "domain_parent", None) is not None:
+            if self.config != self.domain_config_snapshot:
+                msg = "Effective Domain settings changed during execution"
+                raise ContractError(msg)
+            self.domain_parent.assert_frozen_request()
+            return
         frozen = self.store.run_info(self.run_id)
         current, _, _ = capture_code(REPOSITORY, RECIPE_DIR)
         if self.config != frozen["config"] or code_identity(current) != code_identity(frozen["code"]):

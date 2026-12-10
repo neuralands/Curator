@@ -241,6 +241,11 @@ class L0ImportRun(TrackedRun):
                 "role": self.source.get("role", "training"),
                 "data_types": self.source.get("data_types", ["other"]),
                 "language": self.source.get("language"),
+                **(
+                    {"processing_domain": self.source["processing_domain"]}
+                    if self.source.get("processing_domain")
+                    else {}
+                ),
                 "level": "L0",
                 "normalization_status": "not_started",
                 "level_schema_version": LEVEL_SCHEMA_VERSION,
@@ -251,6 +256,9 @@ class L0ImportRun(TrackedRun):
 
         parameters = {key: value for key, value in prepared.items() if key != "evidence"}
         parameters["source_labels"] = {
+            **(
+                {"processing_domain": self.source["processing_domain"]} if self.source.get("processing_domain") else {}
+            ),
             "language": self.source.get("language"),
             "data_types": self.source.get("data_types", ["other"]),
             "role": self.source.get("role", "training"),

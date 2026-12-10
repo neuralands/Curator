@@ -4,12 +4,12 @@
   "default_profile": "marin_default",
   "profiles": {
     "marin_default": {
-      "version": "2",
-      "description": "Pinned Marin baseline, with complete provenance and rejection retention.",
+      "version": "3",
+      "description": "NeMo-native dedup; Marin source preparation and decontamination semantics; project provenance.",
       "overrides": {}
     },
     "marin_keep_fuzzy": {
-      "version": "2",
+      "version": "3",
       "description": "Marin reference source policy: retain marked fuzzy duplicates; exact and decontamination still apply.",
       "overrides": {
         "dedup": {
@@ -18,7 +18,7 @@
       }
     },
     "marin_bare": {
-      "version": "2",
+      "version": "3",
       "description": "Drop heterogeneous auxiliary columns in the normalized view; raw bytes and source payload remain preserved.",
       "overrides": {
         "normalize": {
@@ -27,7 +27,7 @@
       }
     },
     "marin_no_local_exact": {
-      "version": "2",
+      "version": "3",
       "description": "Explicit source normalization exception; global exact dedup still applies. Requires source-specific validation.",
       "overrides": {
         "normalize": {

@@ -1,5 +1,7 @@
 # Marin逐来源实现对照
 
+本表记录来源转换的接线，不把公共 Dedup 与 Marin 位级等同，也不自动证明六域真实来源验收。当前 [六域配方](DOMAIN_RECIPES.md) 共用 NeMo 原生去重，Marin 继续提供来源转换与去污语义参考。
+
 固定参考：`e19b29901a8da95c5898d38973448ecf61509fa2`。本表由注册表的单来源行、_rows_flat及_rows_nemotron实际调用展开，覆盖全部 **292** 项，而不是按math/code/agentic套同一规则。来源方法入口见[SOURCE_RECIPES](SOURCE_RECIPES.md)，通用算法和读取能力的并集见[MARIN_ALIGNMENT](MARIN_ALIGNMENT.md)。
 
 当前 **280** 项已有可加载配方与主线接线，**12** 项明确停止在L0。接线数量不等于真实数据验收数量；每个新来源仍需交付实际revision、split/子集、文件SHA、样本和完整处理报告。所有新配方的真实语料/CUDA/完整L2证据均不能从合成样本推断。
@@ -13,7 +15,7 @@
 
 本轮检查结果在最终PR的Validation中记录；缺少真实语料和GPU证据的行保持pending。没有下载本表所列示例数据。
 
-所有行的公共Normalize/Dedup/Decontam参数来自阶段①②；文件globs和详细method options由配方链接给出。16个fuzzy保留例外仍由marin-profiles.source_bindings逐项控制；这不免除exact/decontam。表中项目追踪字段与L0/L1/L2标签属于额外保留的项目契约。
+本表比较来源转换，不宣称公共 Dedup 仍逐字节复刻 Marin。当前原生 MD5/MinHash/CC 和 Marin 等价去污的参数来自阶段①②；文件globs和详细method options由配方链接给出。16个fuzzy保留例外仍由marin-profiles.source_bindings逐项控制；这不免除exact/decontam。表中项目追踪字段与L0/L1/L2标签属于额外保留的项目契约。
 
 | Marin来源 | 固定源码实际入口/分支 | 有效来源参数 | NeMo复用与项目薄适配 | 配方位置 | 当前状态 |
 | --- | --- | --- | --- | --- | --- |
@@ -316,4 +318,4 @@
 
 2026-12-01 的24项合成 CPU 对照已通过：直接调用固定 Marin 源码的实际文本转换分支作为 oracle，对照 NuminaMath、TIR、Stack、Terminal、SWE-ZERO、OpenHands、CoderForge、AgentTrove、CommonCorpus、FineTranslations、142个 Penfever 来源配置及其他已覆盖转换的正文、保留/排除、辅助字段和来源绑定；同时检查完整注册表、配置生效及 exact/fuzzy 共同代表存活。这些验证使用实际 NeMo `Modify`，没有下载或混入示例训练语料。
 
-这些证据属于**组件行为与配置验证**。每个真实来源仍须用自己的冻结 L0、输入子集和 profile 复验；默认源内 GPU exact、跨源 GPU/dupekit、完整实际 eval、正式 L2 及大规模故障/吞吐证据分别登记。缺少这些证据的来源保持“已配置、已接线”，不得手工改成“已验证”或训练准入。操作、所需证据和不支持时的停止位置见 [SOURCE_RECIPES.md](SOURCE_RECIPES.md) 与 [LAYERS.md](LAYERS.md)。
+这些证据属于**组件行为与配置验证**。每个真实来源仍须用自己的冻结 L0、输入子集和 profile 复验；默认源内 GPU exact、跨源 NeMo GPU 及 Marin 等价去污、完整实际 eval、正式 L2 及大规模故障/吞吐证据分别登记。缺少这些证据的来源保持“已配置、已接线”，不得手工改成“已验证”或训练准入。操作、所需证据和不支持时的停止位置见 [SOURCE_RECIPES.md](SOURCE_RECIPES.md) 与 [LAYERS.md](LAYERS.md)。

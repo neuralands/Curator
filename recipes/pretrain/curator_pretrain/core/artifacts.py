@@ -136,11 +136,15 @@ def capture_code(repository: Path, recipe_dir: Path) -> tuple[dict[str, Any], by
     commit = subprocess.check_output(["git", "-C", str(repository), "rev-parse", "HEAD"], text=True).strip()  # noqa: S603,S607
     patch = subprocess.check_output(["git", "-C", str(repository), "diff", "--binary", "HEAD"])  # noqa: S603,S607
     implementation_patch = subprocess.check_output(  # noqa: S603
-        ["git", "-C", str(repository), "diff", "--binary", "HEAD", "--", "*.py", "*.toml", "uv.lock"],  # noqa: S607
+        ["git", "-C", str(repository), "diff", "--binary", "HEAD", "--", "*.py", "*.toml", "*.cu", "*.cuh", "uv.lock"],  # noqa: S607
     )
     sources = {}
     for path in sorted(recipe_dir.rglob("*")):
-        if path.is_file() and path.suffix in {".py", ".toml", ".json"} and "__pycache__" not in path.parts:
+        if (
+            path.is_file()
+            and path.suffix in {".py", ".toml", ".json", ".cu", ".cuh", ".in"}
+            and "__pycache__" not in path.parts
+        ):
             sources[path.relative_to(repository).as_posix()] = path.read_bytes()
     versions = {}
     for name in (

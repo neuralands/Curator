@@ -28,7 +28,7 @@ from curator_pretrain.registry.stage_parameters import load_stage_parameters, ma
 from curator_pretrain.shared.paths import RECIPE_DIR
 from curator_pretrain.stages.s01_normalize.source_readers import reader_policy
 from curator_pretrain.stages.s02_curation.dedup import MinHashParams
-from curator_pretrain.stages.s04_data_mix.mix import DOMAIN_COUNT
+from curator_pretrain.stages.s03_data_mix.mix import DOMAIN_COUNT
 
 REPOSITORY = RECIPE_DIR.parents[1]
 MAX_BOUNDED_RECORDS = 100_000
@@ -38,7 +38,14 @@ SECTION_KEYS = {
     "execution": {"backend", "executor_config", "parquet_batch_rows", "arrow_use_threads", "ray_state_api_limit"}
     | set(PARTITIONED_KEYS),
     "limits": {"max_records", "max_input_bytes"},
-    "dedup": {"reference_commit", "max_whitespace_run_chars", "minhash", "verification", "reference_pool_artifact_id"},
+    "dedup": {
+        "reference_commit",
+        "max_whitespace_run_chars",
+        "minhash",
+        "verification",
+        "reference_pool_artifact_id",
+        "source_priority",
+    },
     "quality": {
         "profile",
         "alternative_profile",
@@ -294,22 +301,27 @@ def _frozen_json(path: Path, expected_sha256: str) -> dict[str, str]:
 
 
 def _validate_dedup_settings(config: dict[str, Any]) -> None:
+    priority = config.get("dedup", {}).get("source_priority", [])
+    if (
+        not isinstance(priority, list)
+        or any(not isinstance(s, str) or not s for s in priority)
+        or len(set(priority)) != len(priority)
+    ):
+        msg = "dedup.source_priority must be a unique ordered list of source IDs; other sources follow lexical order"
+        raise ContractError(msg)
     if config.get("dedup", {}).get("reference_commit", MARIN_COMMIT) != MARIN_COMMIT:
         msg = "This recipe is pinned to a specific Marin reference"
         raise ContractError(msg)
-    minhash = config.get("dedup", {}).get("minhash", {})
-    verification = config.get("dedup", {}).get("verification", {})
-    if (
-        not isinstance(minhash, dict)
-        or not isinstance(verification, dict)
-        or set(minhash) - set(MinHashParams.__dataclass_fields__)
-        or set(verification) - set(ClusterDedupParams.model_fields)
-    ):
-        msg = "Unknown dedup kernel parameter"
-        raise ContractError(msg)
-    MinHashParams(**minhash)
-    ClusterDedupParams(**verification)
     policy = common_policy(config)
+    if policy["dedup"].get("implementation") == "nemo":
+        if "minhash" in config.get("dedup", {}) or "verification" in config.get("dedup", {}):
+            msg = "Set native Dedup parameters in the stage-2 file, not legacy top-level overrides"
+            raise ContractError(msg)
+    else:
+        minhash = config.get("dedup", {}).get("minhash", {})
+        verification = config.get("dedup", {}).get("verification", {})
+        MinHashParams(**minhash)
+        ClusterDedupParams(**verification)
     legacy_dedup = config.get("dedup", {})
     for name in ("minhash", "verification"):
         if name in legacy_dedup and legacy_dedup[name] != policy["dedup"][name]:
@@ -348,7 +360,7 @@ def _validate_downstream_settings(config: dict[str, Any]) -> None:
             raise ContractError(msg)
 
 
-def load_config(path: Path, *, check_files: bool = True, require_sources: bool = True) -> dict[str, Any]:
+def load_config(path: Path, *, check_files: bool = True, require_sources: bool = True) -> dict[str, Any]:  # noqa: C901
     path = path.resolve(strict=True)
     config = json.loads(path.read_text(encoding="utf-8"))
     allowed = {
@@ -372,6 +384,8 @@ def load_config(path: Path, *, check_files: bool = True, require_sources: bool =
         "artifact_io",
         "source_recipes",
         "sublabel_profiles",
+        "domain_routing",
+        "domain_overrides",
     }
     if not isinstance(config, dict) or set(config) - allowed or config.get("schema_version") != "1.0":
         msg = "Unknown configuration keys or schema_version"
@@ -401,6 +415,9 @@ def load_config(path: Path, *, check_files: bool = True, require_sources: bool =
             "source_recipe",
             "input_root",
             "sublabel_profile",
+            "processing_domain",
+            "domain_recipe",
+            "domain_overrides",
         }
         if (
             not isinstance(source, dict)
@@ -422,10 +439,28 @@ def load_config(path: Path, *, check_files: bool = True, require_sources: bool =
                 raise ContractError(msg)
             source["input_root"] = str((path.parent / Path(source["input_root"]).expanduser()).resolve())
         bind_source_recipe(source, config["resolved_source_recipes"])
-        source["resolved_sublabel_profile"] = resolve_sublabel_profile(source, config["resolved_sublabel_profiles"])
-        source["reader"] = reader_policy(
-            source.get("reader"), defaults=config["resolved_stage_parameters"]["parameters"]["reader"]
+        from curator_pretrain.registry.domain_catalog import bind_domain, overlay
+
+        recipe = bind_domain(source)
+        origins = {}
+        reader = {"reader": config["resolved_stage_parameters"]["parameters"]["reader"]}
+        reader = overlay(
+            reader, {k: v for k, v in recipe["overrides"].items() if k == "reader"}, origin="domain", origins=origins
         )
+        reader = overlay(
+            reader,
+            {k: v for k, v in source.get("domain_overrides", {}).items() if k == "reader"},
+            origin="source",
+            origins=origins,
+        )
+        reader = overlay(
+            reader,
+            {k: v for k, v in config.get("domain_overrides", {}).get(recipe["name"], {}).items() if k == "reader"},
+            origin="run",
+            origins=origins,
+        )
+        source["resolved_sublabel_profile"] = resolve_sublabel_profile(source, config["resolved_sublabel_profiles"])
+        source["reader"] = reader_policy(source.get("reader"), defaults=reader["reader"])
         source.setdefault("role", "training")
         if source["role"] not in {"training", "evaluation_reference"}:
             msg = "Source role must be training or evaluation_reference"
@@ -433,6 +468,11 @@ def load_config(path: Path, *, check_files: bool = True, require_sources: bool =
         _source_metadata(source)
         source_profile(config, source["source_id"])
         _source_paths(source, path.parent, physical_files, check_files=check_files)
+    from curator_pretrain.orchestration.domain_dispatch import comparison_plan
+
+    config["resolved_domain_plan"] = comparison_plan(config)
+    for entry in config["resolved_domain_plan"]["effective_execution"].values():
+        _validate_sections({**config, **entry["settings"]})
     _validate_dedup_settings(config)
     _validate_downstream_settings(config)
     return config

@@ -7,7 +7,6 @@ ARG DEBIAN_SECURITY_MIRROR=https://snapshot.debian.org/archive/debian-security/2
 ARG PYPI_ARTIFACT_BASE=https://files.pythonhosted.org/packages
 ARG BUILD_TRANSPORT=upstream
 ARG PREFETCH_BINARY_WHEELS=0
-ARG WITH_NOTEBOOK=0
 FROM ${PYTHON_IMAGE} AS runtime
 ARG http_proxy
 ARG https_proxy
@@ -20,7 +19,6 @@ ARG DEBIAN_SECURITY_MIRROR
 ARG PYPI_ARTIFACT_BASE
 ARG BUILD_TRANSPORT
 ARG PREFETCH_BINARY_WHEELS
-ARG WITH_NOTEBOOK
 ENV DEBIAN_FRONTEND=noninteractive \
     UV_PROJECT_ENVIRONMENT=/opt/venv VIRTUAL_ENV=/opt/venv UV_CACHE_DIR=/opt/build-cache/uv UV_LINK_MODE=hardlink UV_NO_CACHE=1 TMPDIR=/opt/build-cache/tmp \
     UV_NO_SOURCES_PACKAGE=torch NO_VCS_VERSION=1 SOURCE_DATE_EPOCH=946684800 \
@@ -50,9 +48,7 @@ RUN test -n "$CURATOR_REVISION" && \
     GIT_LFS_SKIP_SMUDGE=1 git -C /opt/Curator checkout --detach FETCH_HEAD && \
     test "$(git -C /opt/Curator rev-parse HEAD)" = "$CURATOR_REVISION"
 WORKDIR /opt/Curator/recipes/pretrain/environment
-RUN case "$WITH_NOTEBOOK" in 0|1) ;; *) exit 2;; esac && \
-    set -- && if [ "$WITH_NOTEBOOK" = 1 ]; then set -- --notebook; fi && \
-    python install_runtime.py --profile "$RUNTIME_PROFILE" "$@" && \
+RUN python install_runtime.py --profile "$RUNTIME_PROFILE" && \
     uv pip check && \
     python build_manifest.py --profile "$RUNTIME_PROFILE" --output /opt/curator-runtime/build.json && \
     dpkg-query -W > /opt/curator-runtime/system-packages.txt && \

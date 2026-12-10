@@ -1,29 +1,75 @@
-# 阶段②：清洗 → 跨源去重 → Eval去污
+# 阶段②：领域清洗、NeMo Dedup 与 Marin 等价 Decontam
 
-建议值由 [02-clean-dedup-decontam.json](../configs/stages/02-clean-dedup-decontam.json) 加载。完整定义、单位及误删漏检提醒见[Dedup参数](../PARAMETERS.md#l1--去重后-l1跨来源-dedup)、[Decontam参数](../PARAMETERS.md#去重后-l1--l2decontam)与[源码比较](../MARIN_ALIGNMENT.md)。
+唯一建议值来源是 [02-clean-dedup-decontam.json](../configs/stages/02-clean-dedup-decontam.json)，当前版本3。复制到仓库外修改并由 stage_parameters.clean 选择，完整有效配置进入运行身份。来源差异通过具名 profile 和规则作用范围表达，不按文件名写条件。
 
-| 参数组 | 定义、建议值与修改边界 |
+## 清洗与可选步骤
+
+`rules=null` 表示没有额外启发式过滤；不是所有域都适用英文网页规则。选择 `nemo_heuristic_rules@1` 后，每条规则声明 id、name、parameters、apply_to.languages/data_types。适用域外不计算原生规则。内置词数、数字比例、重复率的定义见 [参数总表](../PARAMETERS.md#可选-rule-based-过滤原生-nemo-规则)。
+
+新领域规则放在 [domain_rules](../curator_pretrain/stages/s02_curation/domain_rules)，通过 register_rule、具名验证函数和参数定义接回原生 DocumentFilter/Modify。方法变化须独立验收。
+
+`extensions.substring=null` 默认不启用。选定的版本化组件必须逐条标记 keep/reason，保留正文及身份；框架执行实际筛选并保留排除证据。它不能恢复 Exact/Fuzzy 已排除的行。该接口不自带 Substring 算法；没有实现就不能宣称启用。需要片段删除/重建正文时，走新清洗方法路线，重新计算指纹并完成后续去重去污。
+
+## NeMo 原生 Dedup
+
+| 参数 | 定义、单位与默认 | 调整影响 |
+| --- | --- | --- |
+| implementation | 固定 nemo，选择原生 GPU 路线 | 新默认不调用 Marin CPU MinHash/LSH 或 containment |
+| minhash.char_ngrams | 字符 shingle 长度，正整数，24 | 不是空白词或 Qwen token；改变须重算签名并审计误删漏检 |
+| minhash.num_bands | LSH band 数，正整数，20 | 与每 band 分量共同影响候选概率和成本 |
+| minhash.minhashes_per_band | 每 band 签名分量数，正整数，13 | 签名总长度=20×13=260 |
+| minhash.seed | uint32 随机种子，42 | 改变签名身份 |
+| minhash.use_64_bit_hash | 布尔，false，使用原生32位签名 | 切换位宽须重建全部签名及 LSH |
+| minhash.normalize_text | 布尔，false | true 使用 NeMo 原生匹配视图归一化，不改写保存正文；不是 Marin CleanText |
+| minhash.bands_per_iteration | 每轮 shuffle 的 band 数，1到num_bands，5 | 影响显存/轮数，不改变完整 band 覆盖要求 |
+| keep_fuzzy_duplicates | 布尔，默认false，来源例外可true | 保留检测证据，仅改变 Fuzzy 实际排除；不豁免 Exact/Decontam |
+
+源内 Exact 留在 L1，跨源 Exact 比较候选+固定参考 Pool；两者默认使用 NeMo GPU MD5。项目正文/追溯内容指纹仍可保留 XXH3，不能把它误作 Exact 必须使用的键。
+
+最终 Fuzzy 采用原生连通分量 keep-one，来源/发生位置的冻结优先级在原生 GPU 选择之前应用。没有额外 word containment 门槛。链式 A≈B≈C 可能归入同簇，即使 A/C 不直接相似；短文本、模板与格式变化须审计，不能沿用旧 Marin containment 的误删保证。声明的来源 Fuzzy 例外保留，其余来源不能随意冒用身份。
+
+## Marin 等价 Decontam
+
+| 参数 | 定义与默认 |
 | --- | --- |
-| `rules` | 默认null，即不附加启发式过滤。选用`nemo_heuristic_rules@1`时，filters中每项阈值、适用语种/类型、输出分数均需登记，使用[原生规则定义](../PARAMETERS.md#可选-rule-based-过滤原生-nemo-规则)。这些不是Marin默认质量规则。 |
-| `dedup.minhash` | 字符5-gram、286签名分量、26个band（每band11分量）、seed42；原文先截前500000字符再CleanText。text_cap_chars=null表示不截签名视图；不改写保存正文。 |
-| `dedup.verification` | rule_version=`containment_ngram3_v2`；casefold后word 3-gram；成员集合被代表包含比例至少0.75。exact_scan_maximum=256是小簇文档数界；probe_ngrams=32是稀有特征探针数；maximum_posting_length=512是优先posting长度界，maximum_candidates=32是排除已删代表之前的候选数界。不能改成Jaccard或把Qwen token当word。 |
-| `dedup.limits` | maximum_document_chars=8388608是每篇核验正文前缀字符上限；maximum_cluster_chars=268435456是核验批字符预算；max_cluster_size=100000是物化簇文档界。完整生产拆分/分批仍未接通，触界停止，不能当singleton放行。 |
-| `dedup.keep_fuzzy_duplicates` | 默认false；Marin登记的来源例外为true，仅允许保留fuzzy标记，exact和eval去污继续执行。按profile选择，禁止按文件名写算法分支。 |
-| `decontamination.mode / feature_hash` | 固定word_ngram / blake2b_64_big_endian；特征使用whitespace words，匹配不使用Qwen token。 |
-| `ngram_length / stride / paragraph_delimiter` | 默认13词、stride=0（每个位置均取）、双换行分段；单换行仍可处于同一段。 |
-| `overlap_threshold / min_matched_features` | 默认0.5/2，即段落有效特征命中比例下限及不同命中特征最少数；整条单特征与短exact fallback按迁入内核处理。 |
-| `min_short_exact_tokens` | 最少3个whitespace words才生成短整条exact特征；纯数字/符号特征跳过，不增加语义召回。 |
-| `estimated_feature_count / false_positive_rate` | Bloom容量估计50000000个特征、单特征目标FPR=1e-9；不是文档误删率保证。 |
-| `common_features` | 每来源固定normalized顺序前5000行作局部DF；阈值max(5,floor(0.005×实际非空样本数))。全局每源前1000000行、DF至少50且至少3来源。sample_order固定normalized_shard_then_row；单文档内同特征只计一次，公共特征在匹配两端同时排除。 |
-| `eval_reference.batch_rows` | 将封存参考文件转换为受保护Parquet表时，每批最多行数，默认1024；只控制写批，不改变受保护正文或eval范围。 |
+| backend | cpu 或 cuda；默认cpu。CUDA 是独立新后端，验收前不冒称生产已验证 |
+| mode / feature_hash | word_ngram / blake2b_64_big_endian；BLAKE2b digest_size=8 后大端解释 |
+| ngram_length / stride | 13个空白词；stride=0，实际滑动步长1 |
+| paragraph_delimiter | 实际双换行字符，不是两个字面的反斜杠 n |
+| overlap_threshold | drop后命中出现次数/有效出现次数最低比例，范围0–1，0.5 |
+| min_matched_features | 普通分支所需不同命中哈希数，正整数，2；完整单特征等例外仍保留 |
+| min_short_exact_tokens | 固定参考常量3，只允许完整短记录有3到12个词；不是已开放的任意调参开关 |
+| estimated_feature_count | Bloom 容量估计，50000000，用于位数组尺寸，不是扫描文档上限 |
+| false_positive_rate | Bloom 目标假阳性率，1e-9；不是整个去污过程零误判保证 |
+| common_features.source_sample_docs | 每来源归一化固定前缀行数上限，5000 |
+| source_common_fraction / source_common_min_abs | 0.005 / 5；局部阈值max(5,floor(0.005×实际非空样本文档数))，达到即drop |
+| global_sample_docs | 每来源跨源固定前缀行数上限，1000000，不小于局部上限 |
+| global_common_min_abs / global_common_min_sources | 至少50篇文档且3个来源 |
+| sample_order | normalized_shard_then_row；先冻结逻辑成员，再分配物理任务 |
 
-同一参考Pool的MinHash、核验与去污参数必须一致；来源差异通过profile的明确例外表达。修改算法阈值属于新方法实验，不能混用旧结果。详细数值定义由PARAMETERS维护，此页负责阶段入口与建议值位置。
+同一文档的重复特征只给 DF 一票；overlap 保留出现次数。分母从实际样本文档表统计，空白字符串仍计数。DF 读原始归一化视图，不能用清洗后数据替换。完整规则、Bloom协议、短文不对称、fallback 和因果反例见 [GPU去污说明](../GPU_DECONTAMINATION.md)。
 
-Eval分三份：原始文件保留原字节；参考表固定benchmark、record_id、split、revision、提取版本与protected_text，独立于训练采样池；命中、排除和决定保存Parquet证据。Verifier/提取方式按每个benchmark固定，未完成物化/覆盖验收时等待，清单存在不等于可以开始去污。两项检查完成并验收后才发布无评分、无聚类的L2。
+## CUDA 工程设置
+
+以下位于 decontamination.gpu；它们不改变匹配语义。预算触界明确失败，不截断文本或默认为无污染。
+
+| 参数 | 定义、默认与影响 |
+| --- | --- |
+| batch_bytes | 单批 Arrow/UTF-8 文本字节预算，67108864字节；按完整记录拆批，单条超限须显式增加资源 |
+| feature_chunk_rows | 每块最多候选特征行数，262144；跨块保留同一文档状态 |
+| max_batch_features | 完整批次候选特征预算，16777216；含字母筛选前的候选也占预算 |
+| max_evidence_hashes | 标记阶段不同(记录,段落,命中hash)工作集预算，1048576；不做证据采样或截断 |
+| worker_cpus | 每个GPU Stage申请的CPU核数，有限正数，1；每worker申请1GPU |
+| rmm_pool_bytes | 可选初始RMM池字节数，null沿用资源策略；显存还需容纳Bloom、特征、drop与shuffle |
+| shuffle_partitions | DF原生shuffle输出分区数，null沿用原生策略；增加分区不能自动拆开一个热键 |
+
+CUDA首版仅支持上述13-word、stride0、双换行模式，不支持的组合报错。CPU/GPU运行身份分别记录，逻辑资产只有验证政策/输入一致后才能复用。恢复还需匹配实现/依赖；不能把 CPU 对照通过当成 GPU 已通过。
+
+eval_reference.batch_rows 是参考表读批行数，1024。artifact_io 的 Parquet批量、映射批量、分片行数、打开Writer上限、SQLite缓存和证据字节界属于读写/追踪预算，定义见 [总参数表](../PARAMETERS.md#执行资源恢复与效果参数)。L0–L2不做训练tokenization。
 
 ## Artifact I/O 工程参数
 
-阶段②文件版本 **2** 新增 `artifact_io`，供分片、交接和映射接口共用；以下是项目工程默认值，不是 Marin 算法参数。运行配置可覆盖该组的部分字段，完整有效值冻结在 run 中；`import-pool` 也接受清单内 `artifact_io` 覆盖。自行保留的旧版阶段②文件需补齐该组后作为新版本使用，不能把旧 run 改成新参数后继续恢复。
+阶段②文件版本 **3** 保留 `artifact_io`，供分片、交接和映射接口共用；以下是项目工程默认值，不是 Marin 算法参数。运行配置可覆盖该组的部分字段，完整有效值冻结在 run 中；`import-pool` 也接受清单内 `artifact_io` 覆盖。自行保留的旧版阶段②文件需补齐该组后作为新版本使用，不能把旧 run 改成新参数后继续恢复。
 
 | 参数与默认值 | 定义、单位与调整影响 |
 | --- | --- |
@@ -35,4 +81,4 @@ Eval分三份：原始文件保留原字节；参考表固定benchmark、record_
 | `index_chunk_sequences=65536` | CPU 扫描 MMIDIDX 长度/指针时每块的 sequence 数，正整数；sequence 不等于文档，不能改变最终文档边界。 |
 | `max_evidence_bytes=16777216` | 单个外部证据文件封存时的字节上限，正整数，默认 16 MiB；超过应拆分证据或明确覆盖。导入 JSON 解析先受默认 16 MiB 保护，不能靠清单内覆盖放大其自身解析预算。 |
 
-这些参数不改变去重阈值、来源例外或去污政策。物理重分片仍创建新版本，并核查 normalized ancestry、DF 样本及输出集合。当前正式发布仍有有界 cohort/内存检查，不能据此宣称几十 TB 的端到端验收已经完成。
+这些参数不改变去重阈值、来源例外或去污政策。物理重分片仍创建新版本，并核查 normalized ancestry、DF 样本及输出集合。当前正式发布仍有逐记录身份索引与工程预算检查，不能据此宣称几十 TB 的端到端验收已经完成。

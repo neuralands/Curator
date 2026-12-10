@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="3200" height="4050" viewBox="0 0 3200 4050" role="img" aria-labelledby="title description">
-<title id="title">From Corpus to Training Mix — source-local Exact and Global Exact</title><desc id="description">Four stages, L0 to L4, two Exact scopes, independent global detection branches, explicit selection before benchmark decontamination, and per-file labels. Logical dependencies do not certify scheduling or scale. Marin e19b2990 defines the reference semantics.</desc>
+<title id="title">From Corpus to Training Mix — source-local Exact and Global Exact</title><desc id="description">Four stages, six configurable L0-L2 routes, two Exact scopes, shared native GPU operations, explicit selection before benchmark decontamination, and per-file labels. Logical dependencies do not certify scheduling or scale. NeMo defines native Dedup; Marin e19b2990 defines the decontamination reference. L4 is deferred.</desc>
 <defs>
 <marker id="green" viewBox="0 0 18 16" refX="17" refY="8" markerWidth="18" markerHeight="16" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0L18 8L0 16Z" fill="#087a67"/></marker>
 <marker id="blue" viewBox="0 0 18 16" refX="17" refY="8" markerWidth="18" markerHeight="16" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0L18 8L0 16Z" fill="#315ea8"/></marker>
@@ -8,9 +8,9 @@
 </defs><style>text{font-family:"Noto Sans CJK SC","Noto Sans SC","PingFang SC","Microsoft YaHei",Arial,sans-serif;fill:#123343} path{stroke-linecap:round;stroke-linejoin:round}</style>
 <rect x="0" y="0" width="3200" height="4050" rx="0" fill="white" stroke="none" stroke-width="2"/>
 <rect x="64" y="48" width="3072" height="280" rx="24" fill="#123343" stroke="none" stroke-width="2"/>
-<text x="112" y="118" font-size="37" font-weight="700" fill="#9bdacb" style="fill:#9bdacb" text-anchor="start">NEMO CURATOR + MARIN POLICY + CLIMB</text>
+<text x="112" y="118" font-size="37" font-weight="700" fill="#9bdacb" style="fill:#9bdacb" text-anchor="start">NEMO NATIVE + MARIN DECONTAM + CLIMB</text>
 <text x="112" y="217" font-size="78" font-weight="700" fill="white" style="fill:white" text-anchor="start">From Corpus to Training Mix</text>
-<text x="112" y="284" font-size="32" font-weight="400" fill="#d6e6ee" style="fill:#d6e6ee" text-anchor="start">四阶段主线 · 两次 Exact · 数据与方法贡献使用同一管线</text>
+<text x="112" y="284" font-size="32" font-weight="400" fill="#d6e6ee" style="fill:#d6e6ee" text-anchor="start">六 Domain 共用 Default · NeMo 原生计算 · 全程逐文件追踪</text>
 <path d="M2430 96V280" fill="none" stroke="#315ea8" stroke-width="4" marker-end="url(#blue)"/>
 <text x="2500" y="130" font-size="30" font-weight="700" fill="#a7ded1" style="fill:#a7ded1" text-anchor="start">每个新增数据集完整经过</text>
 <text x="2500" y="208" font-size="57" font-weight="700" fill="white" style="fill:white" text-anchor="start">01 → 02 → 03</text>
@@ -28,8 +28,8 @@
 <text x="1942" y="426" font-size="32" font-weight="700" fill="#123343" style="fill:#123343" text-anchor="start">L3 · Scores + Domains</text>
 <text x="1942" y="477" font-size="27" font-weight="400" fill="#123343" style="fill:#123343" text-anchor="start">20 域；正文 / tokenized 分存</text>
 <rect x="2536" y="366" width="600" height="150" rx="18" fill="#eaf7f2" stroke="#a7d7c9" stroke-width="2"/>
-<text x="2560" y="426" font-size="32" font-weight="700" fill="#123343" style="fill:#123343" text-anchor="start">L4 · Specialized</text>
-<text x="2560" y="477" font-size="27" font-weight="400" fill="#123343" style="fill:#123343" text-anchor="start">高质量 synthetic / long ctx 等</text>
+<text x="2560" y="426" font-size="32" font-weight="700" fill="#123343" style="fill:#123343" text-anchor="start">L4 · Deferred</text>
+<text x="2560" y="477" font-size="27" font-weight="400" fill="#123343" style="fill:#123343" text-anchor="start">本轮暂缓；保留历史层级定义</text>
 <path d="M112 566h90" fill="none" stroke="#087a67" stroke-width="4" marker-end="url(#green)"/>
 <text x="232" y="577" font-size="30" font-weight="700" fill="#123343" style="fill:#123343" text-anchor="start">Sequential</text>
 <path d="M780 566h90" fill="none" stroke="#315ea8" stroke-width="4" marker-end="url(#blue)"/>
@@ -42,10 +42,11 @@
 <rect x="104" y="656" width="96" height="72" rx="14" fill="#e6f1f2" stroke="none" stroke-width="2"/>
 <text x="152" y="708" font-size="44" font-weight="700" fill="#087a67" style="fill:#087a67" text-anchor="middle">01</text>
 <text x="236" y="709" font-size="47" font-weight="700" fill="#123343" style="fill:#123343" text-anchor="start">Normalized Documents · L0 → L1</text>
+<text x="112" y="748" font-size="23" fill="#315ea8">Routes: web · math · code · agentic · reasoning · long_context | Default = template | L3 = shared</text>
 <rect x="104" y="760" width="620" height="150" rx="18" fill="#f7faff" stroke="#cbdce8" stroke-width="2"/>
 <text x="130" y="808" font-size="34" font-weight="700" fill="#123343" style="fill:#123343" text-anchor="start">L0 · Original Assets</text>
 <text x="130" y="854" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">来源 / revision / 原字节 SHA</text>
-<text x="130" y="893" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">原件封存；一个来源可含多个原文件</text>
+<text x="130" y="893" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">已封存可复用；一个来源可含多个原件</text>
 <rect x="810" y="760" width="620" height="150" rx="18" fill="#f7faff" stroke="#cbdce8" stroke-width="2"/>
 <text x="836" y="808" font-size="34" font-weight="700" fill="#123343" style="fill:#123343" text-anchor="start">Source Preparation</text>
 <text x="836" y="854" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">按来源配方过滤与构造正文</text>
@@ -57,13 +58,13 @@
 <path d="M724 835H810" fill="none" stroke="#087a67" stroke-width="4" marker-end="url(#green)"/>
 <path d="M1430 835H1516" fill="none" stroke="#087a67" stroke-width="4" marker-end="url(#green)"/>
 <rect x="1516" y="1008" width="708" height="166" rx="18" fill="#f7faff" stroke="#cbdce8" stroke-width="2"/>
-<text x="1542" y="1056" font-size="34" font-weight="700" fill="#123343" style="fill:#123343" text-anchor="start">Partition / Sort by Content ID</text>
-<text x="1542" y="1102" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">同一来源全部记录：同 ID 同分区</text>
-<text x="1542" y="1141" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">P = max(1, floor(原始字节 / 256 MiB))</text>
+<text x="1542" y="1056" font-size="34" font-weight="700" fill="#123343" style="fill:#123343" text-anchor="start">Source-local Exact · MD5</text>
+<text x="1542" y="1102" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">完整源内范围；保留/排除与来源追溯</text>
+<text x="1542" y="1141" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">NeMo GPU hash / group / keep-first</text>
 <rect x="810" y="1008" width="620" height="166" rx="18" fill="#f7faff" stroke="#cbdce8" stroke-width="2"/>
-<text x="836" y="1056" font-size="34" font-weight="700" fill="#123343" style="fill:#123343" text-anchor="start">Source-local Exact Dedup</text>
-<text x="836" y="1102" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">同源相同 id 默认只留一份</text>
-<text x="836" y="1141" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">重复正文 → rejected / decisions / lineage</text>
+<text x="836" y="1056" font-size="34" font-weight="700" fill="#123343" style="fill:#123343" text-anchor="start">Partition / Sort by Content ID</text>
+<text x="836" y="1102" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">同一来源：同内容 ID 同分区并排序</text>
+<text x="836" y="1141" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">固定布局供下游 DF 取样；不等于去重范围</text>
 <rect x="104" y="1008" width="620" height="166" rx="18" fill="#e7f5ef" stroke="#a7d7c9" stroke-width="2"/>
 <text x="130" y="1056" font-size="34" font-weight="700" fill="#087a67" style="fill:#087a67" text-anchor="start">L1 · Normalized Shards</text>
 <text x="130" y="1102" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">正文 + 稳定记录 ID + 原始位置</text>
@@ -83,20 +84,20 @@
 <text x="130" y="1596" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">按来源政策清洗；改写正文即重算 id；全局比较范围固定</text>
 <rect x="104" y="1675" width="990" height="290" rx="18" fill="#f7faff" stroke="#cbdce8" stroke-width="2"/>
 <text x="130" y="1723" font-size="34" font-weight="700" fill="#123343" style="fill:#123343" text-anchor="start">Global Exact</text>
-<text x="130" y="1769" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">Read IDs Only + 内部 file_idx / row_index</text>
-<text x="130" y="1808" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">跨来源 Group by Content ID</text>
-<text x="130" y="1847" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">Keep First：来源名 → normalized shard → row</text>
-<text x="130" y="1886" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">Marin 稀疏属性；本版为逐片 dense 过渡</text>
+<text x="130" y="1769" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">GPU 直读正文；CPU 仅维护紧凑 ID 映射</text>
+<text x="130" y="1808" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">原生 MD5 → Shuffle → Keep First</text>
+<text x="130" y="1847" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">显式来源优先级 → 冻结 shard / row / trace</text>
+<text x="130" y="1886" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">全域 Exact 实际选择后，再进入 Fuzzy</text>
 <rect x="1214" y="1675" width="1010" height="290" rx="18" fill="#f7faff" stroke="#cbdce8" stroke-width="2"/>
-<text x="1240" y="1723" font-size="34" font-weight="700" fill="#123343" style="fill:#123343" text-anchor="start">MinHash → LSH / CC → Verify</text>
-<text x="1240" y="1769" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">固定 Marin 特征与 containment 核验</text>
-<text x="1240" y="1808" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">字符 5-gram · 286 分量 · 26 × 11 · seed 42</text>
-<text x="1240" y="1847" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">最终 word 3-gram containment ≥ 0.75</text>
+<text x="1240" y="1723" font-size="34" font-weight="700" fill="#123343" style="fill:#123343" text-anchor="start">Native GPU MinHash → LSH → CC</text>
+<text x="1240" y="1769" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">原生 keep-one；不回 CPU 做 containment</text>
+<text x="1240" y="1808" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">字符 24-gram · 260 分量 · 20 × 13 · seed 42</text>
+<text x="1240" y="1847" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">比较范围显式 pool / domain；签名须兼容</text>
 <text x="1240" y="1886" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">输出 fuzzy 属性；来源例外仅影响 fuzzy 排除</text>
 <path d="M1164 1610V1637H599V1675" fill="none" stroke="#315ea8" stroke-width="4" marker-end="url(#blue)"/>
-<path d="M1164 1637H1719V1675" fill="none" stroke="#315ea8" stroke-width="4" marker-end="url(#blue)"/>
-<path d="M599 1965V2000H480V2050" fill="none" stroke="#315ea8" stroke-width="4" marker-end="url(#blue)"/>
-<path d="M1719 1965V2000H480" fill="none" stroke="#315ea8" stroke-width="4" marker-end="url(#blue)"/>
+<path d="M1094 1820H1214" fill="none" stroke="#315ea8" stroke-width="4" marker-end="url(#blue)"/>
+
+<path d="M1719 1965V2000H480V2050" fill="none" stroke="#315ea8" stroke-width="4" marker-end="url(#blue)"/>
 <rect x="104" y="2050" width="750" height="160" rx="18" fill="#f7faff" stroke="#cbdce8" stroke-width="2"/>
 <text x="130" y="2098" font-size="34" font-weight="700" fill="#123343" style="fill:#123343" text-anchor="start">Join Attributes &amp; Select</text>
 <text x="130" y="2144" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">检测属性 ≠ 正文删除</text>
@@ -108,7 +109,7 @@
 <rect x="1446" y="2050" width="778" height="160" rx="18" fill="#f7faff" stroke="#cbdce8" stroke-width="2"/>
 <text x="1472" y="2098" font-size="34" font-weight="700" fill="#123343" style="fill:#123343" text-anchor="start">Benchmark Decontamination</text>
 <text x="1472" y="2144" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">固定实际 Eval Manifest / split / revision</text>
-<text x="1472" y="2183" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">含 DF 公共特征政策；缺材料不发布 L2</text>
+<text x="1472" y="2183" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">显式 CPU / CUDA；实际选择与证据后才发布 L2</text>
 <path d="M854 2130H936" fill="none" stroke="#087a67" stroke-width="4" marker-end="url(#green)"/>
 <path d="M1364 2130H1446" fill="none" stroke="#087a67" stroke-width="4" marker-end="url(#green)"/>
 <rect x="936" y="2248" width="428" height="80" rx="18" fill="#fff8e9" stroke="#edd5a7" stroke-width="2"/>
@@ -119,7 +120,12 @@
 <text x="1472" y="2328" font-size="34" font-weight="700" fill="#087a67" style="fill:#087a67" text-anchor="start">L2 · Dedup + Decontam</text>
 <text x="1472" y="2374" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">通过完整验收：无评分 / 无聚类 / 未分词</text>
 <path d="M1835 2210V2280" fill="none" stroke="#087a67" stroke-width="4" marker-end="url(#green)"/>
-<text x="112" y="2420" font-size="27" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">Exact / MinHash 是逻辑检测分支；当前按主线顺序提交，图不宣称并行性能已验收。</text>
+<rect x="104" y="2248" width="750" height="140" rx="18" fill="#edf5ff" stroke="#cbdce8" stroke-width="2"/>
+<text x="130" y="2290" font-size="30" font-weight="700">Frozen Normalize + Eval → DF</text>
+<text x="130" y="2330" font-size="25">完整来源 / 固定前缀；不是清洗后取样</text>
+<text x="130" y="2368" font-size="25">Bloom / DF / 因果命中证据独立保留</text>
+<path d="M854 2318H878V2228H1428V2188H1446" fill="none" stroke="#315ea8" stroke-width="4" marker-end="url(#blue)"/>
+<text x="112" y="2420" font-size="27" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">共同 Global Exact → 显式 Fuzzy 比较任务 → 去污；六域 L2 进入统一 L3。</text>
 <text x="112" y="2460" font-size="27" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">每片都有完成证据，空数据片也写属性文件；Curator 当前为逐 occurrence dense 属性，规模状态见 SCALING。</text>
 <path d="M152 2476V2530" fill="none" stroke="#087a67" stroke-width="4" marker-end="url(#green)"/>
 <rect x="64" y="2530" width="2200" height="440" rx="18" fill="white" stroke="#cbdce8" stroke-width="2"/>
@@ -168,7 +174,7 @@
 <path d="M1678 3397H1742" fill="none" stroke="#087a67" stroke-width="4" marker-end="url(#green)"/>
 <path d="M1983 3470V3522H345V3470" fill="none" stroke="#8060aa" stroke-width="4" stroke-dasharray="12 10" marker-end="url(#purple)"/>
 <text x="735" y="3511" font-size="28" font-weight="700" fill="#8060aa" style="fill:#8060aa" text-anchor="start">Next Candidates · 复验后冻结最终配方</text>
-<text x="112" y="3570" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">L3 / L4 的真实模型、训练与评测另行验收；目录、配置与本图不等于执行证据。</text>
+<text x="112" y="3570" font-size="28" font-weight="400" fill="#506b7a" style="fill:#506b7a" text-anchor="start">L3 / CLIMB 真实模型与训练另验；L4 暂缓；配置与本图不等于执行证据。</text>
 <rect x="2320" y="626" width="816" height="2600" rx="18" fill="#f5fbf9" stroke="#a7d7c9" stroke-width="2"/>
 <text x="2360" y="696" font-size="30" font-weight="700" fill="#087a67" style="fill:#087a67" text-anchor="start">PARALLEL METHOD BRANCH</text>
 <text x="2360" y="765" font-size="52" font-weight="700" fill="#123343" style="fill:#123343" text-anchor="start">Cleaning Method</text>

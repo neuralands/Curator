@@ -1,3 +1,38 @@
+# NeMo 原生 L0–L2：资源、分片与规模验收
+
+当前以原生 NeMo 执行器、GPU MD5/MinHash/LSH/CC 为主；CPU 负责读取/来源构造/规则、追踪、紧凑 ID 索引及提交。Fuzzy 不再搬到 CPU 做 Marin 签名/containment。GPU 直读冻结 Parquet 的 text＋业务ID，关联紧凑数字ID后直接运行原生算子；不把整篇正文装进 SQLite JSON 再重写签名输入。
+
+## 粒度与预算
+
+逻辑来源、原始文件、读取批、GPU任务、Normalize布局分区和产物分片是不同粒度。源内 Exact 覆盖完整来源，Global Exact 覆盖冻结候选＋参考的全部域，重分片不能缩成文件内比较。Normalize 最终按内容ID/trace排序；DF 固定该布局的文件顺序与前缀行。
+
+`execution.data_mode=bounded` 保留明确总记录/字节上限；`partitioned` 允许显式取消总准入配额，但不取消每批/每记录/磁盘配额。`parquet_batch_rows` 是每读批行数；`batch_decoded_bytes` 是解码/投影批预算；`partition_shard_rows` 是跟踪表目标行数。Native输入额外按投影 Parquet footer 估算分任务，实际 GPU 内存投影超预算明确失败，估算不构成显存保证；长记录必须单独核验，不截断。
+
+`sort_buffer_bytes`、`sort_merge_fan_in` 和 `spill_quota_bytes` 分别限定外部排序内存、归并同时打开流数和 scratch磁盘字节。GPU去污的 `batch_bytes`、`feature_chunk_rows`、`max_batch_features`、`max_evidence_hashes` 分别限制文本批、特征处理块、全批特征数和因果证据行数；不是删除阈值。定义与默认来源见 [阶段②参数](parameters/02-clean-dedup-decontam.md)。
+
+## 六域协调与调度
+
+六域共用现有 DAG、Ray/Xenna 和任务恢复，不另建每域队列。`automation.max_ready_nodes` 控制同时就绪的协调节点，不等于 stage worker数量；单worker资源仍由原生 Stage/Workflow申明。默认1避免并行 GPU Workflow争抢。选 pool 共享一次兼容比较；选 domain 则独立 Fuzzy/Decontam，仍必须先完成全局 Exact。当前默认重用 NeMo native Shuffle与GPU显存管理，热键/大连通分量、spill和多GPU通信须用真实分布单独验收。
+
+固定完整Normalize祖先构建DF；同一域不等于同一DF身份，不能独立取样后拼结果或把重分片当无语义影响的提速。当前不同任务不共享Bloom/DF构建，后续缓存要联合验证政策、Eval、样本/来源与内核身份。多域共用一张卡时由现有调度排队，不为每条记录申请设备。
+
+## 数据与恢复
+
+数据、缓存、日志、scratch与报告默认个人shared；fastshared只放有高频热读依据的具体任务数据。team/Data默认只读。每文件写临时片段、完整通道回执与哈希，正式发布仍校验业务ID、来源定位、保留/排除决定及lineage；GPU内部ID不能替代trace ID。已封存L0通过固定引用复用。
+
+共享盘上的SQLite是单生产者的磁盘索引，非worker共享数据库；CPU协调成本和共享盘读写仍可能是瓶颈。当前不能承诺几十T已达到最佳吞吐。记录各阶段 wall time、输入/输出字节和行数、GPU忙时、峰值显存/RSS、shuffle/spill、索引/哈希I/O，先用真实分布小规模到多节点递增，再比较优化结果的完整选择集合和来源关系。
+
+## Infra 贡献与验收
+
+贡献者提交可复现瓶颈、工程参数、改前后同输入的等价结果、内存/磁盘上界、失败/恢复与完整分片证据。至少覆盖空文件/空属性、大文档、热键、重复ID、预算耗尽、worker故障、漏片/错序/篡改、并发提交与共享盘故障。原生实际GPU/NeMo、完整L2、TB吞吐和新锁镜像分别验收；静态或主机向量通过不能替代。
+
+## 独立 Proxy 队列接口
+
+L3/CLIMB后续仍复用 `infra/proxy_dispatch.py`：trial独立资源、排队与状态；空闲单卡队列不因整个阶段批次未结束而人为阻塞。真实训练/评测后端与多节点恢复另验，本轮不扩展L4。主README仅链接入口，调度细节集中在这里。
+
+<details>
+<summary>历史版本记录（不代表当前默认政策或验收）</summary>
+
 # L0 → L2 的分片、资源与吞吐
 
 先运行 `python -m curator_pretrain scale-plan --config /absolute/path/main.json`，再运行对应停止点的 `preflight`。前者统计所有原文件的物理字节数；Parquet 额外只读 footer，报告编码未压缩体积、行数和 row group。非 Parquet 不解码，其记录数、解码体积和 row group 指标为 `null`，不能当作零；JSONL 的记录预算由后续 `preflight` 有界扫描。格式适配阻塞项适用于 normalize 及之后，不阻止原格式 L0 封存。规划不启动作业，不授予复用或入池资格。
@@ -114,3 +149,5 @@ L3/训练执行不属于本轮 L0–L2 验收。`proxy_dispatch.dispatch_trials`
 Actor 失败/超时单独记录，有限重建空闲 slot，不自动把失败 trial 换 seed 重跑。重启 coordinator 前由调用者读取已持久化报告并选择未完成的冻结 trial；此 API 不提供调度 journal 或跨进程自动恢复。只销毁本次创建的 actor，不关闭共享 Ray 集群。
 
 真实 Megatron/评测命令尚未接入此 API。外部进程必须有独立进程组、终止/检查点监督和孤儿进程清理证据后才能接入；仅杀 Ray actor 不是外部 GPU 进程已经释放的证明。验收需覆盖快慢 trial 独立完成、排队超时、进程失败、持久化失败和 coordinator 恢复，再做真实单卡/多节点验证。CPU callback 检查不能代替训练调度验收。
+
+</details>

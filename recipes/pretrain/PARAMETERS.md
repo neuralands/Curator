@@ -1,4 +1,6 @@
-# 主流程参数与 Marin 对齐规则
+# 主流程参数：NeMo 原生 Dedup 与 Marin 等价 Decontam
+
+六域差异写在 `domain_recipes/<domain>/<domain>_parameters.json`；完整值和逐项来源由 `domain-plan` 展示。Default 的 L1/L2 参数是权威文件，旧 `configs/stages` 入口为兼容链接。继承、允许覆盖、比较范围与资源定义见 [DOMAIN_RECIPES](DOMAIN_RECIPES.md)。
 
 本文件定义贡献者每一步需要填写或审查的参数。[main.json](configs/main.json) 是运行入口；四阶段建议值分别从下表JSON实际加载；[marin-profiles.json](configs/sources/marin-profiles.json)只保留具名来源策略、版本和覆盖，不重复保存默认值。参考固定为 Marin `e19b29901a8da95c5898d38973448ecf61509fa2`，不是随上游 main 自动变化的默认值。所有有效配置、profile 内容与 SHA-256 进入运行记录和恢复校验。
 
@@ -16,24 +18,15 @@
 
 优先级：阶段建议文件 → profile覆盖（normalize/dedup/decontam来源策略）或运行配置显式覆盖（execution/limits/quality/domains/tokenization/mix/scheduling）→ source.reader覆盖。后两者用于兼容旧配置；新贡献建议把参数改在所选阶段文件/profile中，main只负责接线。rules由阶段②提供默认，可由extensions.rules显式选择。components展示来源有效profile，run配置保留全部展开值；不能只检查文件名。
 
-修改规则：语种、类型、字段映射、提取策略和来源例外可逐来源登记；共同Pool的MinHash/核验/去污语义不得混合。算法/质量/域结构改动需新版本与配对验证，纯工程参数还需证明保留/排除集合及原因不变。阶段③④提供可覆盖的固定模型默认值；资产SHA、实际Pool、Eval、映射和实验预算仍需绑定真实结果。正式运行边界见START_HERE。协调器与缓存参数定义见[AUTOMATION](AUTOMATION.md#所有权与参数)。
+修改规则：语种、类型、字段映射、提取策略和来源例外可逐来源登记；共同Pool的原生 MinHash/keep-one 和去污语义不得混合。算法/质量/域结构改动需新版本与配对验证，纯工程参数还需证明保留/排除集合及原因不变。阶段③④提供可覆盖的固定模型默认值；资产SHA、实际Pool、Eval、映射和实验预算仍需绑定真实结果。正式运行边界见START_HERE。协调器与缓存参数定义见[AUTOMATION](AUTOMATION.md#所有权与参数)。
 
 ## 对齐复查结论与明确差异
 
-**核心语义数值已按固定 Marin 源码对齐；尚不能称为整条分布式生产流程完全等价。** 使用的处理层级和标签见 [LAYERS.md](LAYERS.md)；误删/漏检反面案例见 [README](README.md#marin-dedup误删和漏检的反面案例)。
+NeMo 主导执行、Exact/MinHash/LSH/CC 和默认参数；Marin 固定来源转换参考和去污语义，项目保留标签与追溯。当前不是全链路 Marin 字节等价。源内 Exact 仍在 L1；内容追溯指纹与原生 MD5 去重键分开。
 
-| 范围 | 核对结果 | 使用边界 |
-| --- | --- | --- |
-| Normalize | 128 字符空白段、UTF-8 replacement/str、XXH3-128、源内 exact 对齐 | source Adapter 仍是 NeMo 薄适配；bounded 仅 P=1，partitioned 按固定路由和 ID 顺序写出全部 P（含空片）。源内 exact 的实际 GPU、分布式排序及目标规模验收仍待证据。 |
-| Fuzzy 候选 | 字符 5-gram、286 分量、26 band、seed 42、原文前缀 500000 字符对齐 | 使用 pinned dupekit CleanText/签名/band 哈希，不能以 NeMo 默认 MinHash 直接替代。 |
-| 最终核验 | word 3-gram、containment 0.75、256 小簇界、32 探针、512 posting、32 候选，文档/簇字符界对齐 | 不同字符/词/token 单位不可混用；生产拆分/分批尚未完整迁入。 |
-| 去污特征与阈值 | n=13、stride=0、双换行段、overlap=0.5、普通 min hits=2、短 exact min words=3，对齐 pinned 内核 | 包括单特征/短记录 fallback；不保证语义改写或大小写变体都召回。 |
-| Bloom 与 DF 数值 | capacity=50000000、FPR=1e-9；源内样本5000、比例0.005、min DF5；跨源每源样本1000000、min DF50、至少3源，对齐 | 按 Marin 的固定 normalized 分片文件顺序、片内行序读取前缀，不再按内容 ID 重新排序。对同一冻结分片比较实际样本 ID、DF 与 drop set；NeMo 与 Zephyr 的物理分片不同仍可能改变样本，不能声称跨布局逐字节等价。 |
-| 生产大簇 | 只复用了边界与核验内核，完整调度未迁入 | 上游采样 `stride=256`（每 256 行取样）、物化 `output_shards=8192`（输出分片数）、`groups_per_shard=8`（每片组数）、`split_ngram_size=5`（拆分签名字符长度）、`split_subdivisions=16`（细分数）目前**不是本项目已接线的可调参数**；触边报错。 |
-| 语义域聚类 | 方法采用 Marin spherical K-means/余弦 average-linkage；配置细簇5000 | 最终20域是项目要求；参考默认视图40域，不能说域数与 Marin 相同。聚类执行器尚待迁入。 |
-| Quality / Mix | 按项目选择 Nemotron-CC 或 CLIMB、percentile、CLIMB steps5–8 | 不要求匹配 Marin 质量或配比 recipe；模型和训练执行器待接，不把配置视为实验结果。 |
+新阶段②版本3采用原生24字符/20×13签名，不再默认执行 containment；去污保留13-word、Bloom、DF和全部因果例外，CPU/CUDA分别验收。原生内核、来源配方及完整 Pool/Eval 下的主线证据不能互相替代。状态与历史记录见[对照表](MARIN_ALIGNMENT.md)，反例见[贡献指南](README.md#nemo-dedup误删和漏检的反面案例)。
 
-具名来源例外、实验 profile 允许明确偏离默认值，但必须记录原因、全部有效参数和独立验证。工程资源、重分片与并发不能悄悄改变处理语义。CPU 内核/契约检查也不能代替 Linux/Ray/GPU 端到端对照。
+归一化视图的冻结布局仍影响DF前缀抽样，重分片不能悄悄改变逻辑样本；改变时更新身份并重建资产。L3评分/percentile、20域和CLIMB选择不属于本次L0–L2改造。
 
 ## 配置选择与来源差异
 
@@ -115,39 +108,19 @@ L0允许任意上游原始格式。现有normalize支持Parquet、JSONL/NDJSON�
 
 正文内容 ID 是 **XXH3-128(UTF-8 正文)** 的 32 位十六进制字符串，写入 `id` 和 `trace_content_hash`。项目 `trace_record_id` 仍由原始快照与记录定位生成；不同来源的相同正文有相同内容 ID，却有不同业务记录 ID。原始 ID 单独保留，不以内容哈希覆盖来源定位。
 
-NeMo `BaseFileReader/ParquetReaderStage` 负责读入，薄 Adapter 处理映射与定位，`Modify` 压缩空白，`Score` 重算内容 ID，扩展后的原生 `ExactDeduplicationWorkflow` 完成源内全局分组；保留/排除仍用 `Filter` 和追踪 Writer。NeMo 原生 MD5 默认值不等于本项目 XXH3 规则。
+NeMo `BaseFileReader/ParquetReaderStage` 负责读入，薄 Adapter 处理映射与定位，`Modify` 压缩空白，`Score` 重算内容 ID，扩展后的原生 `ExactDeduplicationWorkflow` 完成源内全局分组；保留/排除仍用 `Filter` 和追踪 Writer。源内 Exact 采用原生 GPU MD5；它与用于内容追溯的 XXH3 分工不同。
 
 ## L1 → 去重后 L1：跨来源 Dedup
 
-| 参数位置 | 定义与默认值 | 调整影响 |
-| --- | --- | --- |
-| `dedup.reference_pool_artifact_id`（运行配置） | 本轮固定原数据集 Pool 的已提交产物 ID，必须明确填写，不能以新来源自己冒充完整参考范围。允许当前语义的未评分 L1/L2。 | 管线对“候选来源＋参考 Pool”的并集产生独立新版本，原 Pool 不覆盖。方法 A/B 的背景 Pool 应排除被测 L1 自身；重叠业务 ID 报错。 |
-| `minhash.ngram_size` | CleanText 后参与 MinHash 的连续**字符** shingle 长度，正整数，默认 **5**。 | 不是 word、Qwen BPE 或最终 containment 的单位；改变须重建特征并审计召回。 |
-| `minhash.num_perms` | 每条 MinHash 的分量数，默认 **286**。 | 与 band 数联合决定候选概率与开销。 |
-| `minhash.num_bands` | LSH band 数，默认 **26**；每 band 为 `286/26=11` 个分量。 | 签名长度须整除 band 数。 |
-| `minhash.seed` | 原生特征随机化种子，整数 `[0,2^64)`，默认 **42**。 | 换 seed 就产生新特征版本。 |
-| `minhash.text_cap_chars` | 在 CleanText **之前**取原始正文前缀的字符上限，默认 **500000**；`null` 与 Marin 一样表示不设此签名前缀上限。 | 只限制签名视图，不截断保存正文；记录覆盖限制。 |
-| `verification.rule_version` | 核验规则版本，固定 `containment_ngram3_v2`。 | 新规则使用新版本和验证报告。 |
-| `verification.ngram_size` | casefold、空白切词后的连续 **word** n-gram 长度，默认 **3**。 | 不是签名用的字符 5-gram。 |
-| `verification.minimum_containment` | 成员 distinct word n-gram 被代表包含的最低比例，范围 `[0,1]`，默认 **0.75**。 | 定向包含率，不是 Jaccard；改变需审计误删、漏检和效果。 |
-| `verification.exact_scan_maximum` | 使用小簇精确比较的最大文档数，默认 **256**。 | 超过后使用受限索引，其候选上限会影响覆盖率。 |
-| `verification.probe_ngrams` | 大簇中成员最多使用的稀有 word n-gram 探针数，默认 **32**。 | 与开销、召回有关。 |
-| `verification.maximum_posting_length` | 优先使用的 posting 最大文档数，默认 **512**。 | 若所有 posting 都过长，参考规则仍保留它们，不是全部跳过。 |
-| `verification.maximum_candidates` | 每成员最多代表候选数，默认 **32**。 | 先截候选再排除已移除代表，保持参考顺序。 |
-| `limits.maximum_document_chars` | 每文档参与核验的前缀字符数上限，默认 **8388608**。 | 对齐 Marin `ClusterVerificationLimits`；不是其更早物化阶段的 64 MiB 上限。 |
-| `limits.maximum_cluster_chars` | 单批核验文档前缀字符数之和上限，默认 **268435456**。 | 当前达到大簇分批边界时报错；不静默改用不同分批结果。 |
-| `limits.max_cluster_size` | Marin 大簇拆分边界的文档数，默认 **100000**。 | 当前达到边界即停止等待大簇集成，不假装已复现生产拆分。 |
-| `keep_fuzzy_duplicates` | 源级保留被标记 fuzzy 文档的布尔政策，默认 `false`。 | `true` 仍保存检测、核验和代表证据；不豁免 exact 和 decontam。 |
+运行配置 dedup.reference_pool_artifact_id 是已提交的原参考 Pool。候选和参考合流产生新版本，不覆盖原Pool；不能用候选自己冒充完整参考范围。来源代表顺序冻结，算法实际决定映射回稳定ID。
 
-表中 `minhash/verification/limits/keep_fuzzy_duplicates` 位于 profile 的 `dedup` 下。精确代表以来源名、原文件序号、row group、行号及业务 ID 升序确定；核验以内容 ID 排序，相同内容的平局沿用这一来源顺序，防止 exact 与 fuzzy 选不同代表而把整组全部删除。
+当前 implementation=nemo；源内及全局Exact使用GPU MD5，内容追溯hash仍独立。Fuzzy使用原生char_ngrams=24、num_bands=20、minhashes_per_band=13、seed=42、32位签名、normalize_text=false、bands_per_iteration=5；完整定义、取值域、影响与反例集中在[阶段②参数](parameters/02-clean-dedup-decontam.md#nemo-原生-dedup)。签名总长260，不再有默认Marin截断/containment/探针参数。
 
-核验对少于 3 个 whitespace words 的非空文本使用整条 casefold 后文本作为单一 shingle；仅空白切词后为空时返回空集合。短文本/无空白语种的近重复召回须单独审计，不能自行改成字符或 Qwen BPE 核验后仍称同一规则。
-
-候选图与最后删除是两个操作。主线复用 NeMo 原生分布式 exact、MinHash Stage 的 IO/lifecycle、LSH shuffle、bucket-to-edges 和 cuGraph connected components。Marin 的 Rust `dupekit` 实现补齐 CleanText、签名与 band 哈希差异，vendored 的 containment 内核补齐最终核验；不把 NeMo 的原生随机哈希默认值宣称为 Marin 等价。
-
-当前追踪协调器仍有 100000 条记录硬上限，尚未移植 Marin 的生产大簇采样/拆分/分批物化；这些边界直接报错。参数对齐和内核回归不等于整套 Zephyr 与 NeMo 分布式执行已经等价，Linux/Ray/GPU 集成仍须验证。
+keep_fuzzy_duplicates仅影响实际Fuzzy排除；Exact及去污仍执行。extensions.substring是可选的已注册组件，必须保留完整输入、正文及ID并给出逐条keep/reason；不能恢复前面排除的行。默认null不执行，不把接口当作已提供的算法。
 
 ## 去重后 L1 → L2：Decontam
+
+新增 backend=cpu/cuda，默认cpu。CUDA计算范围、Bloom协议、DF输入及逐层验收见 [GPU去污](GPU_DECONTAMINATION.md)。全部 GPU 工程参数的定义、单位、默认值和触界处理在 [阶段②](parameters/02-clean-dedup-decontam.md#cuda-工程设置)；它们不改变下表语义。
 
 语义配置位于 `defaults.decontamination`。
 
@@ -160,7 +133,7 @@ NeMo `BaseFileReader/ParquetReaderStage` 负责读入，薄 Adapter 处理映射
 | `overlap_threshold` | 有效特征命中次数与有效特征出现次数之比下限，默认 **0.5**。 | 公共特征同时从分子、分母排除；不是不同特征数之比。 |
 | `min_matched_features` | 普通分支所需不同命中特征哈希数，默认 **2**。 | 短记录和单特征例外由完整 Marin 内核处理，不能简化为永远至少两个命中。 |
 | `min_short_exact_tokens` | 整条短记录精确兜底的最低 whitespace-token 数，固定 **3**。 | 不是三条命中证据；13-token 以下、至少含字母的完整短记录有保护规则。 |
-| `feature_hash` | 固定 `blake2b_64_big_endian`，即 BLAKE2b 8-byte digest 按大端解释。 | 与 exact 的 XXH3、MinHash 的哈希家族独立。 |
+| `feature_hash` | 固定 `blake2b_64_big_endian`，即 BLAKE2b 8-byte digest 按大端解释。 | 与 Exact 的 MD5、追溯 XXH3 及 MinHash 的哈希家族独立。 |
 | `estimated_feature_count` | 参考生产 Bloom 的容量估计，默认 **50000000** 个特征；对应上游名称 `ESTIMATED_DOC_COUNT`。 | 不是 eval 题目条数。上游辅助函数的 1000000 默认不是参考生产 recipe 的值。 |
 | `false_positive_rate` | 未收录单个特征的 Bloom 目标误报概率，默认 **1e-9**。 | 不是整条文档污染判断的误报率；共享片段仍需证据审计。 |
 | `common_features.source_sample_docs` | 每来源本地 DF 样本最多规划的行数，默认 **5000**。 | 实际选中的记录 ID 另存，不能每轮随机换样。 |

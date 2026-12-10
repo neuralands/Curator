@@ -25,7 +25,13 @@ class DocumentOperations:
     """Compose the existing native stages at this boundary."""
 
     def _map(
-        self, name: str, parent: ArtifactRef, stages: list[ProcessingStage], parameters: dict[str, Any]
+        self,
+        name: str,
+        parent: ArtifactRef,
+        stages: list[ProcessingStage],
+        parameters: dict[str, Any],
+        *,
+        metadata: dict[str, Any] | None = None,
     ) -> ArtifactRef:
         def apply(snapshot: Snapshot) -> dict[str, Any]:
             self._run_tasks(
@@ -44,6 +50,7 @@ class DocumentOperations:
                 "processing_role": "record_map",
                 "map_parent_artifact_id": parent.artifact_id,
                 "selection_status": "pending",
+                **(metadata or {}),
             }
 
         return self._execute(name, parameters, (parent,), apply)

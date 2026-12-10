@@ -1,0 +1,51 @@
+{
+  "schema_version": "1.0",
+  "name": "default",
+  "version": "1",
+  "extends": null,
+  "steps": {
+    "ingest": {
+      "entrypoint": "curator_pretrain.domain_recipes.default.l0.default_l0_ingestion:execute",
+      "version": "1"
+    },
+    "normalize": {
+      "entrypoint": "curator_pretrain.domain_recipes.default.l1.default_l1_normalization:execute",
+      "version": "1"
+    },
+    "source_exact": {
+      "entrypoint": "curator_pretrain.domain_recipes.default.l1.default_l1_source_exact:execute",
+      "version": "1"
+    },
+    "clean": {
+      "entrypoint": "curator_pretrain.domain_recipes.default.l2.default_l2_cleaning:execute",
+      "version": "1"
+    },
+    "dedup": {
+      "entrypoint": "curator_pretrain.domain_recipes.default.l2.default_l2_deduplication:execute",
+      "version": "1"
+    },
+    "decontam": {
+      "entrypoint": "curator_pretrain.domain_recipes.default.l2.default_l2_decontamination:execute",
+      "version": "1"
+    }
+  },
+  "parameters": "default_parameters.json",
+  "fuzzy_scope": "pool",
+  "environment": "environment/default_runtime.json",
+  "acceptance": "validation/default_acceptance.json",
+  "allowed_source_overrides": [
+    "normalize",
+    "dedup.keep_fuzzy_duplicates",
+    "reader",
+    "extensions",
+    "execution"
+  ],
+  "allowed_run_overrides": [
+    "normalize",
+    "dedup",
+    "decontamination",
+    "reader",
+    "extensions",
+    "execution"
+  ]
+}

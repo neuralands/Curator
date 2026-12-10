@@ -3,6 +3,6 @@
 
 import sys
 
-from curator_pretrain.stages.s04_data_mix import workflow_mapping as _implementation
+from curator_pretrain.stages.s03_data_mix import workflow_mapping as _implementation
 
 sys.modules[__name__] = _implementation

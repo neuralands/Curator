@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import os
 import struct
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -116,3 +117,8 @@ def read_domain_index(
         msg = f"Sequence lengths do not account for all tokens in {prefix}.bin"
         raise ContractError(msg)
     return DomainIndex(lengths, documents, pointers, dtype, byte_offset // dtype.itemsize)
+
+
+# Old plugin imports resolve to this implementation without an eager package import.
+sys.modules[__name__.replace(".s03_data_mix.", ".s04_data_mix.")] = sys.modules[__name__]
+sys.modules[__name__.replace(".s04_data_mix.", ".s03_data_mix.")] = sys.modules[__name__]

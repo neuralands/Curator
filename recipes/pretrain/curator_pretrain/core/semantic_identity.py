@@ -15,6 +15,14 @@ if TYPE_CHECKING:
 SCHEMA = "l012-import-closure-v1"
 
 
+def _kernel_sources(repository: Path, source: Path) -> dict[str, str]:
+    return (
+        {p.relative_to(repository).as_posix(): file_sha256(p) for p in source.parent.glob("*.cu*")}
+        if source.name == "kernels.py"
+        else {}
+    )
+
+
 def implementation_closure(repository: Path, producer: Path) -> dict[str, str]:
     """Hash whole reachable modules, including imports inside functions.
 
@@ -34,6 +42,7 @@ def implementation_closure(repository: Path, producer: Path) -> dict[str, str]:
         if relative in found:
             continue
         found[relative] = file_sha256(path)
+        found.update(_kernel_sources(repository, path))
         tree = ast.parse(path.read_text(encoding="utf-8"))
         root_name, root = next((name, base) for name, base in roots.items() if path.is_relative_to(base))
         parts = path.relative_to(root).with_suffix("").parts
@@ -86,8 +95,15 @@ def effective_configuration(operation: str, config: dict[str, Any]) -> dict[str,
         "nemo_clean_mark",
         "nemo_clean_select",
         "nemo_merge_sources",
+        "nemo_domain_routes",
+        "nemo_domain_view",
+        "nemo_global_exact",
+        "nemo_global_exact_select",
         "nemo_marin_dedup",
+        "nemo_native_dedup",
+        "nemo_native_dedup_select",
         "nemo_marin_dedup_select",
+        "nemo_substring_map",
         "nemo_marin_decontamination",
         "nemo_marin_decontamination_select",
     }
@@ -98,7 +114,7 @@ def effective_configuration(operation: str, config: dict[str, Any]) -> dict[str,
     result = {key: config.get(key) for key in ("limits", "execution", "artifact_io")}
     if "decontamination" in prefix:
         result.update({key: config.get(key) for key in ("eval_catalog_sha256", "eval_manifest_sha256")})
-    if prefix == "nemo_marin_dedup":
+    if prefix in {"nemo_marin_dedup", "nemo_native_dedup", "nemo_substring_map"}:
         result["resolved_processing_profiles"] = config.get("resolved_processing_profiles")
     return result
 
