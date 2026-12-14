@@ -59,9 +59,14 @@ class DetectionIndex:
         )
         self.db.execute("CREATE TABLE attributes (identity TEXT PRIMARY KEY, payload TEXT) WITHOUT ROWID")
 
-    def quota(self) -> None:
-        self.db.commit()
-        if self.path.stat().st_size + getattr(self, "mapping_bytes", 0) > self.quota_bytes:
+    def quota(self, *, flush: bool = True) -> None:
+        if flush:
+            self.db.commit()
+        # page_count includes dirty pages which have not reached the file yet.
+        # Enforce the same disk budget without flushing every tiny decode batch.
+        pages = self.db.execute("PRAGMA page_count").fetchone()[0]
+        page_size = self.db.execute("PRAGMA page_size").fetchone()[0]
+        if pages * page_size + getattr(self, "mapping_bytes", 0) > self.quota_bytes:
             msg = "Detection scratch quota exhausted; no detection result is published"
             raise ContractError(msg)
 
@@ -132,7 +137,7 @@ class DetectionIndex:
                     except sqlite3.IntegrityError as exc:
                         msg = "Duplicate occurrence identity in frozen dedup input"
                         raise ContractError(msg) from exc
-                    self.quota()
+                    self.quota(flush=False)
         cases = " ".join("WHEN ? THEN ?" for _ in source_priority)
         order = f"CASE source {cases} ELSE {len(source_priority)} END," if cases else ""
         self.db.execute(
@@ -142,6 +147,9 @@ class DetectionIndex:
         self.db.execute("CREATE UNIQUE INDEX document_numeric_id ON documents(numeric_id)")
         self.db.execute("CREATE UNIQUE INDEX document_identity ON documents(identity)")
         self.db.execute("CREATE INDEX document_hash ON documents(hash,numeric_id)")
+        # Both native ID maps and attribute export visit every input file.
+        # Cover their ordered lookup instead of rescanning the whole source per file.
+        self.db.execute("CREATE INDEX document_file_row ON documents(file,row,numeric_id,identity)")
         self.db.execute("DROP TABLE raw")
         self.count = self.db.execute("SELECT COUNT(*) FROM documents").fetchone()[0]
         self.quota()
@@ -186,7 +194,7 @@ class DetectionIndex:
                 )
                 writer.write_data(DocumentBatch(dataset_name="native_occurrence_ids", data=table), str(destination))
                 self.mapping_bytes = getattr(self, "mapping_bytes", 0) + destination.stat().st_size
-                self.quota()
+                self.quota(flush=False)
                 tasks.append(
                     FileGroupTask(
                         dataset_name="native_original_parquet",

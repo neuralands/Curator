@@ -155,9 +155,12 @@ class ReuseCache:
 
     def lookup(self, request: ReuseRequest) -> dict[str, Any]:
         """Read-only lookup, including publication completed before cache indexing."""
+        return self._lookup(request, {})
+
+    def _lookup(self, request: ReuseRequest, verified: dict[ArtifactRef, dict]) -> dict[str, Any]:
         if not request.cacheable:
             return {"state": "disabled", "reason": request.reason, "candidates": []}
-        candidates, diagnostics = {}, []
+        candidates, diagnostics = dict(verified), []
         folder = self._folder(request)
         paths = sorted((folder / "entries").glob("*.json")) + sorted((folder / "requests").glob("*.json"))
         for path in paths:
@@ -201,14 +204,18 @@ class ReuseCache:
         if not request.cacheable:
             return
         manifest = validate_cached_artifact(self.store, ref, request)
-        previous = self.lookup(request)
+        # The producer's request entry also appears during lookup. Its complete
+        # contract was checked above; do not replay that same contract a second time.
+        previous = self._lookup(request, {ref: manifest})
         if previous["state"] == "conflict":
             raise CacheConflictError(previous["reason"])
-        if previous["state"] == "hit":
+        if previous["state"] == "hit" and ArtifactRef(**previous["artifact"]) != ref:
             other = self.store.verify(ArtifactRef(**previous["artifact"]))
             if other["logical_digest"] != manifest["logical_digest"]:
                 msg = "A forced computation differs from a prior result with the same declared identity"
                 raise CacheConflictError(msg)
+        # Recheck actual sealed bytes after examining the other cache candidates.
+        self.store.verify(ref)
         path = self._folder(request) / "entries" / f"{ref.artifact_id}.json"
         value = {
             "identity": request.identity,

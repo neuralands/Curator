@@ -755,8 +755,15 @@ class ArtifactStore:
             msg = "Artifact read_batch_rows must be a positive row budget"
             raise ContractError(msg)
         self.read_batch_rows = read_batch_rows
-        self.verification_metrics = {"successful_calls": 0, "sha256_payload_bytes": 0, "elapsed_seconds": 0.0}
+        self.verification_metrics = {
+            "successful_calls": 0,
+            "sha256_payload_bytes": 0,
+            "elapsed_seconds": 0.0,
+            "file_label_validations": 0,
+            "file_label_reuses": 0,
+        }
         self._verification_lock = threading.Lock()
+        self._verified_file_labels: set[ArtifactRef] = set()
         self.root = Path(root).resolve(strict=not create)
         if create:
             self.root.mkdir(parents=True, exist_ok=True)
@@ -914,20 +921,27 @@ class ArtifactStore:
             msg = "Artifact is not a completed result with the requested identity"
             raise ContractError(msg)
         inventory = folder / "files.jsonl"
-        if (
-            file_sha256(inventory) != success.get("inventory_sha256")
-            or file_sha256(inventory) != manifest["inventory"]["sha256"]
-        ):
+        inventory_sha = file_sha256(inventory)
+        if inventory_sha != success.get("inventory_sha256") or inventory_sha != manifest["inventory"]["sha256"]:
             msg = "File inventory checksum mismatch"
             raise ContractError(msg)
         listed, counts, verified_files = set(), {}, {}
+        checked_paths: set[Path] = set()
         with inventory.open(encoding="utf-8") as stream:
             for line in stream:
                 item = json.loads(line)
                 _validate_payload_format(Path(item["path"]), manifest["metadata"])
                 listed.add(item["path"])
                 checked_bytes += item["bytes"]
-                payload = (folder / item["path"]).resolve(strict=True)
+                payload = folder / item["path"]
+                for component in (payload, *payload.parents):
+                    if component == folder or component in checked_paths:
+                        break
+                    if component.is_symlink():
+                        msg = "Artifact inventory paths cannot use symlinks"
+                        raise ContractError(msg)
+                    checked_paths.add(component)
+                payload = payload.resolve(strict=True)
                 if (
                     not payload.is_relative_to(folder)
                     or payload.stat().st_size != item["bytes"]
@@ -964,17 +978,26 @@ class ArtifactStore:
         from curator_pretrain.core.boundaries import PUBLICATION_SCHEMA_VERSION
         from curator_pretrain.core.file_labels import validate_file_labels
 
-        validate_file_labels(
-            folder,
-            manifest,
-            verified_files,
-            required=manifest["metadata"].get("publication_schema_version") == PUBLICATION_SCHEMA_VERSION,
-        )
+        # Every call has just rehashed the inventory and all payload/label bytes.
+        # The projection check is deterministic for those exact sealed bytes;
+        # reuse it only within this store, never from timestamps or a saved receipt.
+        with self._verification_lock:
+            labels_verified = ref in self._verified_file_labels
+        if not labels_verified:
+            validate_file_labels(
+                folder,
+                manifest,
+                verified_files,
+                required=manifest["metadata"].get("publication_schema_version") == PUBLICATION_SCHEMA_VERSION,
+            )
+            with self._verification_lock:
+                self._verified_file_labels.add(ref)
         checked_bytes += sum(item["object"]["bytes"] for item in manifest["metadata"].get("raw_objects", []))
         with self._verification_lock:
             self.verification_metrics["successful_calls"] += 1
             self.verification_metrics["sha256_payload_bytes"] += checked_bytes
             self.verification_metrics["elapsed_seconds"] += time.perf_counter() - started
+            self.verification_metrics["file_label_reuses" if labels_verified else "file_label_validations"] += 1
         return manifest
 
     def read_rows(self, ref: ArtifactRef, channel: str = "data") -> list[dict[str, Any]]:
