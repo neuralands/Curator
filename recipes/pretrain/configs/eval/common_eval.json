@@ -1,0 +1,13 @@
+{
+  "schema_version": "1",
+  "owner": "common",
+  "version": "2026-12-draft1",
+  "status": "draft",
+  "targets": [
+    "c3",
+    "gsm8k",
+    "hellaswag",
+    "mbpp-plus"
+  ],
+  "additional_assignments": {}
+}

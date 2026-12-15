@@ -7,6 +7,7 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 import pyarrow as pa
+import pyarrow.parquet as pq
 from nemo_curator.backends.base import BaseStageAdapter
 from nemo_curator.stages.base import ProcessingStage
 from nemo_curator.stages.resources import Resources
@@ -31,7 +32,7 @@ def transform_frames(
     try:
         if not stages or not task.task_id:
             msg = "Streaming transforms require native components and a framework-assigned parent task"
-            raise ContractError(msg)  # noqa: TRY301
+            raise ContractError(msg)
         adapters = [BaseStageAdapter(stage) for stage in stages]
         for ordinal, frame in enumerate(frames):
             frame._metadata = {**frame._metadata, "_project_fragment_stream": stream}
@@ -43,16 +44,16 @@ def transform_frames(
                 results = adapter.process_batch([value])
                 if len(results) != 1:
                     msg = "A streaming component must retain its complete frame; split/merge needs its own contract"
-                    raise ContractError(msg)  # noqa: TRY301
+                    raise ContractError(msg)
                 value = results[0]
                 if value._metadata.get("_project_fragment_stream") is not stream:
                     msg = "A component dropped the streaming task/channel contract"
-                    raise ContractError(msg)  # noqa: TRY301
+                    raise ContractError(msg)
         return stream.finish(task)
     except BaseException as exc:
         try:
             stream.abort(exc)
-        except Exception:  # noqa: BLE001
+        except Exception:
             # Disk/retention failure must not replace the original task error.
             # The spool remains as internal evidence, without a receipt.
             stream.preserve_scratch = True
@@ -90,6 +91,7 @@ class StreamingParquetTransform(FrameStageLifecycle, ProcessingStage[FileGroupTa
     settings: dict
     batch_rows: int
     channels: tuple[str, ...] = ("data",)
+    fallback_rows: int = 8
     name: str = "streaming_parquet_transform"
 
     def inputs(self) -> tuple[list[str], list[str]]:
@@ -98,12 +100,36 @@ class StreamingParquetTransform(FrameStageLifecycle, ProcessingStage[FileGroupTa
     def outputs(self) -> tuple[list[str], list[str]]:
         return ["data"], []
 
+    def _batches(self, path: str) -> Iterable[pa.RecordBatch]:
+        from curator_pretrain.infra.read_sizing import derived_windows
+
+        with pq.ParquetFile(path) as source:
+            if source.metadata.num_rows == 0 and getattr(self.stages[0], "accepts_empty_schema", False):
+                yield pa.RecordBatch.from_arrays(
+                    [pa.array([], type=f.type) for f in source.schema_arrow], schema=source.schema_arrow
+                )
+                return
+            for groups, rows in derived_windows(
+                source, self.batch_rows, self.settings["batch_decoded_bytes"], self.fallback_rows
+            ):
+                yield from ParquetReaderStage.iter_file_batches(source, batch_size=rows, row_groups=groups)
+
     def process(self, task: FileGroupTask) -> FileGroupTask:
         def frames() -> Iterable[DocumentBatch]:
             for path in task.data:
                 offset = 0
-                for batch in ParquetReaderStage.iter_file_batches(path, batch_size=self.batch_rows):
+                for batch in self._batches(path):
                     if not batch.num_rows:
+                        if getattr(self.stages[0], "accepts_empty_schema", False):
+                            yield DocumentBatch(
+                                dataset_name=task.dataset_name,
+                                data=pa.Table.from_batches([batch]),
+                                _metadata={
+                                    **task._metadata,
+                                    "project_read_source_path": path,
+                                    "project_read_row_offset": offset,
+                                },
+                            )
                         continue
                     for piece in bounded_tables(pa.Table.from_batches([batch]), self.settings["batch_decoded_bytes"]):
                         yield DocumentBatch(
@@ -125,3 +151,19 @@ class StreamingParquetTransform(FrameStageLifecycle, ProcessingStage[FileGroupTa
         return transform_frames(
             task, frames(), self.stages, FragmentStream(context, task._metadata, self.channels, self.settings)
         )
+
+
+@dataclass
+class StreamingGPUTransform(StreamingParquetTransform):
+    """Reserve the device for the marker and keep its Bloom alive across frames."""
+
+    @property
+    def compact_gpu_safe(self) -> bool:
+        return any(getattr(stage, "compact_gpu_safe", False) for stage in self.stages if stage.resources.requires_gpu)
+
+    def __post_init__(self) -> None:
+        gpu_stages = [stage for stage in self.stages if stage.resources.requires_gpu]
+        if len(gpu_stages) != 1:
+            msg = "A fused GPU transform needs exactly one GPU computation stage"
+            raise ContractError(msg)
+        self.resources = replace(gpu_stages[0].resources, cpus=max(stage.resources.cpus for stage in self.stages))

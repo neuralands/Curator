@@ -31,8 +31,8 @@ if TYPE_CHECKING:
     from curator_pretrain.stages.s02_curation.file_common_features import DropSetFiles
 
 
-def normalized_df_inputs(store: ArtifactStore, parent: ArtifactRef) -> tuple[ArtifactRef, ...]:
-    """Resolve actual normalized views, before optional cleaners and selection."""
+def normalized_sources(store: ArtifactStore, parent: ArtifactRef) -> tuple[ArtifactRef, ...]:
+    """Find source layouts through the corpus ancestry, excluding statistical inputs."""
     pending, seen, sources = [(parent, None)], set(), {}
     while pending:
         ref, selected_source = pending.pop()
@@ -60,11 +60,20 @@ def normalized_df_inputs(store: ArtifactStore, parent: ArtifactRef) -> tuple[Art
                 if selected_source is not None and selected_source != view_source:
                     continue
                 selected_source = view_source
-            pending.extend((ArtifactRef(**value), selected_source) for value in manifest["inputs"])
+            inputs = manifest["inputs"]
+            if metadata.get("processing_role") == "decontamination_detection":
+                inputs = inputs[:1]
+            pending.extend((ArtifactRef(**value), selected_source) for value in inputs)
     if not sources:
         msg = "No certified normalized source layout is available for Marin DF; cleaned/deduplicated text cannot substitute for it"
         raise ContractError(msg)
     return tuple(sources[source] for source in sorted(sources))
+
+
+def normalized_df_inputs(store: ArtifactStore, parent: ArtifactRef, *, pipeline=None) -> tuple[ArtifactRef, ...]:
+    from curator_pretrain.stages.s01_normalize.df_views import df_view
+
+    return tuple(df_view(store, ref, pipeline=pipeline) for ref in normalized_sources(store, parent))
 
 
 def ngram_config(policy: dict[str, Any]) -> NGramConfig:
@@ -92,10 +101,14 @@ def normalized_df_sample(
 
 
 def _freeze_coverage_reports(manifest: dict[str, Any], folder: Path) -> None:
+    from curator_pretrain.registry.eval_catalog import _inside
+
     folder.mkdir()
     for target in manifest["targets"]:
+        if manifest.get("status") == "partial" and not (target.get("coverage_report") or {}).get("sha256"):
+            continue
         entry = target["coverage_report"]
-        source = Path(manifest["manifest_directory"]) / entry["path"]
+        source = _inside(Path(manifest["manifest_directory"]), entry)
         destination = folder / f"{entry['sha256']}.json"
         if not destination.exists():
             with source.open("rb") as reader, destination.open("xb") as writer:
@@ -120,7 +133,7 @@ def eval_feature_rows(
             yield {"hash": value, "target_id": entry["target_id"], "eval_id": row[entry["record_id_field"]]}
 
 
-def build_eval_index(  # noqa: C901, PLR0912, PLR0915
+def build_eval_index(
     manifest: dict[str, Any], folder: Path, policy: dict[str, Any], executor: BaseExecutor, *, batch_rows: int = 1024
 ) -> Path:
     from nemo_curator.pipeline import Pipeline

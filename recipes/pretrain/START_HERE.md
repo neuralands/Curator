@@ -1,8 +1,10 @@
 # 从 L0 开始：先读这一页
 
-先选 [六 Domain 配方](DOMAIN_RECIPES.md)，再选 [来源适配](SOURCE_RECIPES.md)。`processing_domain` 决定唯一 L0–L2 路线，`data_types` 保持多标签。用 `domain-plan --config ...` 核对完整步骤/参数/来源与环境。已有 L0 直接 `--from-l0`，不重复封存；原参考 Pool 的路由必须显式登记。
+先按[从 L0 到分域 L2](POOL_EVAL.md)核对原件、记录标签、比较范围和 Eval，再选[域配方](DOMAIN_RECIPES.md)与[正文构造](SOURCE_RECIPES.md)。已有 L0 可直接 `--from-l0`。
 
-这是贡献者的操作入口。当前 L0–L2 使用 NeMo 原生去重，Marin 来源转换参考与等价去污，项目负责标签/追溯。**已有封存 L0 直接引用，跳过重复封存**；源内 Exact 留在 L1，完整去重去污后才是 L2。
+**先确认这次走哪条路线。** 运行 `curator-pretrain plan --config run.json`，查看 `decision_order`、`fuzzy_scope` 和 `eval_mode`。正式发布走默认 `exact_first`。[三分支诊断](POOL_EVAL.md#单独生成-exactfuzzy-和去污属性) 使用 `independent`、`domain`、`diagnostic`，运行至 `decontam` 也只生成 L1 诊断结果。
+
+当前 L0–L2 使用 NeMo 原生去重，Marin 来源转换参考与等价去污，项目负责标签/追溯。**已有封存 L0 直接引用，跳过重复封存**；源内 Exact 留在 L1，完整去重去污后才是 L2。
 
 准备修改配置或代码时，先查 [贡献入口与现有文件](README.md#contribution-locations)；已落地的目录职责与维护位置见 [仓库设计说明](REPOSITORY_DESIGN.md)。数据、组件和 Infra 贡献各有路线，登记组件不等于主线已经执行。
 
@@ -24,7 +26,7 @@ Infra 支撑各阶段的工程执行；业务步骤由 orchestration 编排，�
 | 规模 | 默认 bounded：5000 条/64MiB 总量，记录最多100000；大输入工程候选选择 partitioned 阶段①文件 | partitioned 已接线原 row-group 任务、有界 frame、多 P、磁盘索引和逐片属性关联；单文件 Reader、frame、scratch 预算仍执行。单来源排序仍为一个 worker，真实 GPU/大簇及目标规模未验收；先查 SCALING，不能只放宽旧总量或独立去重后拼接。 |
 | 环境 | 正式运行需要 Linux、同一 fork 的 NeMo 和 recipe；默认源内 exact 需要 CUDA/RAPIDS | `preflight --static-only` 可在其他平台查文件/配置，但不替代正式运行。不要改平台检测或换 CPU 引擎冒充主线。 |
 | 数据位置 | 原件、配置、tracking_root、报告和模型均在源码仓库外；默认输出到个人持久盘 | `team/Data` 及其后代/别名默认只读；写入具体团队产物须有当前持续任务中的明确授权，不能用试写探测权限。个人目录不覆盖旧产物。 |
-| Eval | 处理到 `clean` 不需要 eval；到 `dedup` 要固定原参考 Pool；到 `decontam` 必须有完整 sealed 实际 eval | 用户提供的联合目录已接入；完整实际材料尚未封存，L2 和之后的真实运行继续等待。 |
+| Eval | `evaluation.mode` 为 `release` 或 `diagnostic`；`eval-check --config run.json --domain math` 验证实际数据 | 缺专项时检查关联域和共享代表；其他无依赖域可完成。 |
 
 ## 用已有环境执行五步
 
@@ -49,7 +51,7 @@ python -m curator_pretrain run --config /absolute/path/my-run.json --until clean
 
 `preflight` 在 `ingest` 只检查原文件位置和物理字节预算，不解压、不解析记录；`normalize` 起检查 Parquet metadata/正文列，JSONL、压缩和容器等按阶段① `execution.preflight_sample_records_per_file`（默认128条/文件）做前缀探测。触及上限时 `rows_exact=false`，正式 Reader 仍检查全部记录。它还检查冻结输入、参考范围、规则参数和可发现的运行依赖，不启动 Ray、不下载模型、不授予训练资格。`selected_rule_policy` 显示实际选择；`effective_rule_filters` 展开内置规则参数，自定义组件依其自身定义校验。`--static-only` 跳过运行环境要求，成功也不表示可以在本机执行主线。输出有 `errors` 时退出码为 2，禁止继续；`static_checks_passed` 只说明所列前置检查通过，不代表 GPU、NFS 或逐条内容已经验收。
 
-**已有L0优先 `--from-l0`，不要重新复制封存。** 只封存原件可用 `--until ingest`；重新 normalize 已封存原件用 `--from-l0 <artifact_id> --until normalize`，再清洗可从该 L1 使用 `--from-l1 <artifact_id> --until clean`。同一 L0/L1 的 A/B 必须另建派生版本；旧快照不改写。`--resume-run-id` 只用于代码、依赖、全部参数及输入完全相同的恢复，换规则不能 resume 旧实验。
+**已有L0优先 `--from-l0`，不要重新复制封存。** 只封存原件可用 `--until ingest`；重新 normalize 已封存原件用 `--from-l0 <artifact_id> --until normalize`，修改清洗方法也从同一 L0 重新派生 L1。同一 L0/L1 的 A/B 必须另建派生版本；旧快照不改写。`--resume-run-id` 只用于代码、依赖、全部参数及输入完全相同的恢复，换规则不能 resume 旧实验。
 
 ## 如何增加 rule-based 过滤
 

@@ -343,8 +343,10 @@ class MinHashStage(ProcessingStage[FileGroupTask | DocumentBatch, FileGroupTask]
         else:
             df = self._read_file_group(task)
 
-        output_file = self.output_fs.sep.join([self.output_path, f"{task.task_id}.parquet"])
+        return self.write_signatures(task, self.hash_frame(df))
 
+    def hash_frame(self, df: "cudf.DataFrame") -> "cudf.DataFrame":
+        """Compute native signatures while retaining the frozen document IDs."""
         result_df = df[[CURATOR_DEDUP_ID_STR]]
         text_for_minhash = df[self.text_field]
 
@@ -355,7 +357,11 @@ class MinHashStage(ProcessingStage[FileGroupTask | DocumentBatch, FileGroupTask]
         with self._time_metric("minhash_compute_time"):
             result_df[self.minhash_field] = self.minhash_processor.compute_minhashes(text_for_minhash)
 
-        # Write output file
+        return result_df
+
+    def write_signatures(self, task: FileGroupTask | DocumentBatch, result_df: "cudf.DataFrame") -> FileGroupTask:
+        """Write the signature partition belonging to one logical input task."""
+        output_file = self.output_fs.sep.join([self.output_path, f"{task.task_id}.parquet"])
         with self._time_metric("minhash_write_time"):
             self.write_parquet(df=result_df, filepath=output_file, **self.write_kwargs)
 

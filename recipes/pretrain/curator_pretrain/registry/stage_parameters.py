@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import warnings
 from copy import deepcopy
 from pathlib import Path
 from typing import Any
@@ -18,8 +19,8 @@ STAGE_FILES = {
     "mix": "04-tokenize-mix.json",
 }
 STAGE_SECTIONS = {
-    "normalize": {"normalize", "reader", "execution", "limits", "automation"},
-    "clean": {"dedup", "decontamination", "rules", "eval_reference", "artifact_io"},
+    "normalize": {"normalize", "reader", "execution", "limits", "automation", "rules"},
+    "clean": {"dedup", "decontamination", "eval_reference", "artifact_io"},
     "quality": {"quality", "domains"},
     "mix": {"tokenization", "mix", "scheduling"},
 }
@@ -44,6 +45,22 @@ def load_stage_parameters(selection: dict[str, str] | None = None, *, folder: Pa
         payload = path.read_text(encoding="utf-8")
         blob = json.loads(payload)
         inherited = None
+        values = blob.get("parameters") if isinstance(blob, dict) else None
+        if isinstance(values, dict) and stage == "normalize":
+            values.setdefault("rules", None)
+        if isinstance(values, dict) and stage == "clean" and "rules" in values:
+            legacy = values.pop("rules")
+            if legacy is not None:
+                if parameters["rules"] is not None and legacy != parameters["rules"]:
+                    msg = "Conflicting stage-1 and legacy stage-2 rules. Set rules only in stage 1."
+                    raise ContractError(msg)
+                warnings.warn(
+                    f"Move rules from {path} into stage 1. Rules now run before source Exact.",
+                    FutureWarning,
+                    stacklevel=2,
+                )
+                parameters["rules"] = legacy
+                files["normalize"]["legacy_rules_from"] = str(path)
         if (
             stage == "normalize"
             and isinstance(blob, dict)

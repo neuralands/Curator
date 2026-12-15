@@ -13,11 +13,7 @@
 | reasoning | [REASONING_GUIDE](curator_pretrain/domain_recipes/reasoning/REASONING_GUIDE.md) | 同上；不新增统一正确性门槛 |
 | long_context | [LONG_CONTEXT_GUIDE](curator_pretrain/domain_recipes/long_context/LONG_CONTEXT_GUIDE.md) | 同上；完整记录、有界处理、不截断 |
 
-`data_types` 是可多选内容标签；`processing_domain` 是唯一的 L0–L2 处理路线；L3 的 `domain_id` 是后续 20 个语义域。三者不可混用。`default` 为基础模板，`_template` 为贡献脚手架，均不可路由。
-
-运行配置在来源项填写 `processing_domain` 和 `domain_recipe={"name":"math","version":"1"}`。若只有一个已知内容类型可确定路线，兼容入口据此选择；多标签有多个候选、未知类型、模板和错误版本均停止，要求明确选择。当前样本单位是一整个逻辑来源；逐记录路由和未定义组合尚不支持，不能用文件名或隐藏优先级分流。
-
-新封存 L0 可记录路线；已有封存 L0 直接复用，不覆盖原件、原标签。后补分配在派生路线属性与冻结运行计划中保存。固定 L1 或原参考 Pool 中未列入候选的来源，在 `domain_routing.reference_sources` 显式映射 source ID 到上述域；缺少映射会失败。不能默认把未知来源当 Web。`--from-l1` 的清洗输入需为具名来源视图；混合 Pool 先通过现有来源分区接口得到完整来源视图，不在清洗入口暗自猜测归属。
+已验收的 L0 v2 标签按记录的 `primary_domain` 选路线。同一来源可含多个域。Reasoning 与 Long Context 可双路，`data_types` 保留所有内容类型。L3 的 20 个语义域另由聚类产生。旧版来源绑定可用于复现。证书、分母与恢复见[分域流程](POOL_EVAL.md)。
 
 ## Default 的真实阶段接口
 
@@ -28,7 +24,7 @@
 | ingest | [default_l0_ingestion.py](curator_pretrain/domain_recipes/default/l0/default_l0_ingestion.py) | 既有封存事务或主 DAG 直接复用冻结 L0 |
 | normalize | [default_l1_normalization.py](curator_pretrain/domain_recipes/default/l1/default_l1_normalization.py) | NeMo Reader、来源正文构造、Modify/Score 与 Writer |
 | source_exact | [default_l1_source_exact.py](curator_pretrain/domain_recipes/default/l1/default_l1_source_exact.py) | 在整个逻辑来源上原生 GPU MD5 Exact；仍属于 L1 |
-| clean | [default_l2_cleaning.py](curator_pretrain/domain_recipes/default/l2/default_l2_cleaning.py) | 已有 cleaner / after_clean / rules 及追踪筛选 |
+| 正文清洗 | [L1 组合](curator_pretrain/stages/s01_normalize/cleaning.py) | 来源构造后运行 cleaner、after_clean、rules，再做源内 Exact |
 | dedup | [default_l2_deduplication.py](curator_pretrain/domain_recipes/default/l2/default_l2_deduplication.py) | 原生 MinHash / LSH / CC / keep-one；保留真实决定 |
 | decontam | [default_l2_decontamination.py](curator_pretrain/domain_recipes/default/l2/default_l2_decontamination.py) | 显式 CPU/CUDA 后端、完整 Eval、归一化 DF 与实际选择 |
 
@@ -44,11 +40,11 @@ L1 的权威内容是 [default_l1_normalize_parameters.json](curator_pretrain/do
 
 ## 全局共同依赖与独立方法
 
-整个冻结候选＋原参考 Pool 先进行一次跨六域 Global Exact 和实际选择，再按显式范围进行 Fuzzy。源内 Exact 不缩成每个文件/worker 的局部操作；来源例外仅跳过指定源内 Exact 或保留 fuzzy，不豁免共同 Exact 与去污。
+默认 `exact_first` 在冻结候选和历史 Pool 间做全局 Exact 筛选，再按指定范围运行 Fuzzy。[三分支诊断](POOL_EVAL.md#单独生成-exactfuzzy-和去污属性) 在每域的来源 L1 上独立计算 Fuzzy，保留全局 Exact 与全候选去污属性供合流。源内 Exact 不缩成每个文件/worker 的局部操作；来源例外仅跳过指定源内 Exact 或保留 fuzzy，不豁免共同 Exact 与去污。
 
-`domain_routing.fuzzy_scope` 为 `pool`（默认）或 `domain`：前者是共享比较任务，要求去重算法、签名、Substring、去污与执行环境兼容；已分别执行的域清洗规则可以不同；只运行一次共享计算，再派生完整域视图。后者为每域跨来源 Fuzzy，保留共同 Global Exact，但**不声称跨域 Fuzzy 已执行**。不兼容池、混合拓扑或隐式互相删除代表会在规划阶段被拒绝。代表顺序为显式 `dedup.source_priority`，其余来源按名字；再按冻结 shard/row/trace ID。该列表是优先保留的来源 ID，默认空列表。
+`domain_routing.fuzzy_scope` 为 `pool`（默认）或 `domain`：前者是共享比较任务，要求去重算法、签名、Substring 和去重执行环境兼容；已分别执行的域清洗规则可以不同；只运行一次共享计算，再派生完整域视图。后者为每域跨来源 Fuzzy，保留共同 Global Exact，但**不声称跨域 Fuzzy 已执行**。不兼容池、混合拓扑或隐式互相删除代表会在规划阶段被拒绝。代表顺序为显式 `dedup.source_priority`，其余来源按名字；再按冻结 shard/row/trace ID。该列表是优先保留的来源 ID，默认空列表。
 
-所有域保护相同完整 sealed Eval。不得仅匹配“本域 benchmark”。DF 从完整冻结 Normalize 祖先取样，先固定排序文件及前缀行，再跳过 falsy 文本；不以清洗/去重后的记录替代。Domain 分流不缩小 DF 准备范围。当前各域任务独立构建各自 Bloom/DF 资产，尚不跨任务共享；以后复用必须同时匹配 Eval、特征、来源快照、布局和政策身份。具体去污反例见 [GPU_DECONTAMINATION](GPU_DECONTAMINATION.md)。
+公共必选清单与各域专项并集决定记录的保护范围。双路线或跨域代表可能需要多个域。完整冻结的规范化来源基线提供 DF。各域可独立完成或等待。[材料维护和缓存](POOL_EVAL.md)
 
 ## 环境与贡献验收
 

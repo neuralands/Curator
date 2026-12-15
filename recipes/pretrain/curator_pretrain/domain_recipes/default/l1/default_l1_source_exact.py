@@ -10,5 +10,7 @@ if TYPE_CHECKING:
     from curator_pretrain.orchestration.pipeline import MainPipeline
 
 
-def execute(pipeline: MainPipeline, *, source: dict, parent: ArtifactRef, profile: dict) -> ArtifactRef:
-    return pipeline._source_exact(source, parent, profile)
+def execute(
+    pipeline: MainPipeline, *, source: dict, parent: ArtifactRef, profile: dict, mark_only: bool = False
+) -> ArtifactRef:
+    return pipeline._source_exact(source, parent, profile, mark_only=mark_only)

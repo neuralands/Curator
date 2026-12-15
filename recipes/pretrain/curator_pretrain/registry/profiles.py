@@ -23,6 +23,19 @@ DEFAULT_PROFILES = RECIPE_DIR / "configs" / "sources" / "marin-profiles.json"
 
 def _overlay(base: dict[str, Any], overrides: dict[str, Any]) -> dict[str, Any]:
     result = deepcopy(base)
+    # Older frozen GPU profiles predate these optional engineering parameters.
+    if {
+        "batch_bytes",
+        "feature_chunk_rows",
+        "max_batch_features",
+        "max_evidence_hashes",
+        "worker_cpus",
+    } <= base.keys():
+        from curator_pretrain.stages.s02_curation.gpu_decontamination.contracts import GPUSettings
+
+        for field in ("df_reader_rows", "mark_reduction", "df_reduction"):
+            if field in overrides:
+                result.setdefault(field, getattr(GPUSettings, field))
     for key, value in overrides.items():
         if key not in result:
             msg = f"Unknown processing-profile parameter: {key}"

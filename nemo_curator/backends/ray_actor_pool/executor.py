@@ -13,7 +13,9 @@
 # limitations under the License.
 
 import uuid
+from contextlib import contextmanager
 from copy import deepcopy
+from threading import get_ident
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -42,6 +44,8 @@ from .utils import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+
     from nemo_curator.stages.base import ProcessingStage
     from nemo_curator.stages.deduplication.fuzzy.lsh.stage import LSHStage
 
@@ -99,6 +103,24 @@ class RayActorPoolExecutor(BaseExecutor):
         super().__init__(config, ignore_head_node)
         self.show_progress = show_progress
         self.progress_interval = progress_interval
+        self._driver_owner: int | None = None
+        self._driver_failed = False
+
+    @contextmanager
+    def driver_session(self) -> "Iterator[RayActorPoolExecutor]":
+        """Own one connection for sequential native pipelines under the caller's exclusive driver lock."""
+        if self._driver_owner is not None or ray.is_initialized():
+            raise RuntimeError("A shared executor session requires an unconnected, exclusively held Ray driver")
+        ray.init(runtime_env=_parse_runtime_env(self.config.get("runtime_env", {})))
+        self._driver_owner = get_ident()
+        self._driver_failed = False
+        try:
+            register_loguru_serializer()
+            yield self
+        finally:
+            self._driver_owner = None
+            self._driver_failed = False
+            ray.shutdown()
 
     @staticmethod
     def _get_stage_spec(stage: "ProcessingStage") -> dict:
@@ -125,12 +147,16 @@ class RayActorPoolExecutor(BaseExecutor):
         if not stages:
             return []
 
+        shared = self._driver_owner is not None
+        if shared and (self._driver_owner != get_ident() or self._driver_failed or not ray.is_initialized()):
+            raise RuntimeError("The executor session is unavailable after failure or from another driver thread")
         session_id = uuid.uuid4().bytes
 
         try:
             # Initialize Ray and register loguru serializer
-            register_loguru_serializer()
-            ray.init(ignore_reinit_error=True, runtime_env=_parse_runtime_env(self.config.get("runtime_env", {})))
+            if not shared:
+                register_loguru_serializer()
+                ray.init(ignore_reinit_error=True, runtime_env=_parse_runtime_env(self.config.get("runtime_env", {})))
 
             # Execute setup on node for all stages BEFORE processing begins
             execute_setup_on_node(stages, ignore_head_node=self.ignore_head_node)
@@ -216,6 +242,8 @@ class RayActorPoolExecutor(BaseExecutor):
                     logger.info(f"  Output tasks: {len(current_tasks)}")
 
         except Exception as e:
+            if shared:
+                self._driver_failed = True
             logger.error(f"Error during pipeline execution: {e}")
             raise
         else:
@@ -226,8 +254,9 @@ class RayActorPoolExecutor(BaseExecutor):
             return final_results
         finally:
             # Clean up all Ray resources including named actors
-            logger.info("Shutting down Ray to clean up all resources...")
-            ray.shutdown()
+            if not shared:
+                logger.info("Shutting down Ray to clean up all resources...")
+                ray.shutdown()
 
     def _create_actor_pool(self, stage: "ProcessingStage", num_actors: int) -> ActorPool:
         """Create an ActorPool for a specific stage."""

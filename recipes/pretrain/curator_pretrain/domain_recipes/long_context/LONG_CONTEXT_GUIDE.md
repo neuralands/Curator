@@ -7,6 +7,6 @@
 - 环境：[runtime](environment/long_context_runtime.json) 与 [增量依赖](environment/long_context_requirements.in)。当前无额外依赖，共用基础锁。新增依赖必须联合解析并登记最终锁，不能只追加 pip 安装。
 - 验收：[声明](validation/long_context_acceptance.json)。继承并接线不等于真实来源已经验收；`verified_sources` 只能登记有证据的来源。
 
-选择 `processing_domain: "long_context"`（Default 不能路由）及同名 `domain_recipe` 版本后，复用来源适配。已有封存 L0 使用 `run --from-l0 …`；不改原字节和旧标签。源内 Exact 仍覆盖整个逻辑来源。跨域 Exact、全套 Eval 和固定归一化 DF 由共用 DAG 协调。
+已验收 v2 记录的 `primary_domain` 包含 `long_context` 时按此域路线处理。旧来源可使用显式来源绑定。清洗从封存 L0 开始，在源内 Exact 及排序前执行。维护[本域 Eval 默认项与调整理由](long_context_eval.json)，核对公共继承和双路线，再独立封存。[配置与验收](../../../POOL_EVAL.md)。
 
 更改字段映射要对照正文和排除集合；更改算法/阈值增加误删漏检和集成证据；更改 GPU/环境需真实设备验证。L2 仅指指定范围去重去污完成，未评分、未聚类、未分词。详见 [Domain 贡献约定](../../../DOMAIN_RECIPES.md) 与 [层级](../../../LAYERS.md)。

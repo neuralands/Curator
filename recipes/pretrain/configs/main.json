@@ -37,9 +37,11 @@
   ],
   "dedup": {
     "reference_commit": "e19b29901a8da95c5898d38973448ecf61509fa2",
+    "pool_mode": "initial",
     "reference_pool_artifact_id": null
   },
   "eval_manifest": null,
+  "evaluation": {"mode": "release", "domain_manifests": {}},
   "processing_profiles": null,
   "eval_catalog": null,
   "stage_parameters": null,

@@ -1,5 +1,7 @@
 # 阶段①：L0 → L1
 
+Domain 的 `extensions.cleaner`、`after_clean`、`rules` 在最终内容哈希和源内 Exact 之前执行。逐记录标签和双路线参数见[Pool/Eval](../POOL_EVAL.md)。
+
 权威默认文件位于 [Default L1](../curator_pretrain/domain_recipes/default/l1/default_l1_normalize_parameters.json)，旧阶段路径为兼容链接。源内 Exact 使用 NeMo GPU MD5；保存正文的 `id/trace_content_hash` 仍为既有 XXH3 内容身份，两者职责不同。已有封存 L0 可跳过复制。Domain覆盖顺序与逐项来源见 [DOMAIN_RECIPES](../DOMAIN_RECIPES.md)。
 
 建议值由 [01-normalize.json](../configs/stages/01-normalize.json) 实际加载；大输入的工程候选为 [01-normalize-partitioned.json](../configs/stages/01-normalize-partitioned.json)，在 `stage_parameters.normalize` 指向所选文件；来源差异写在 `sources[].reader`、字段映射与版本化 normalize profile 中。更改先建新配置/版本，不覆盖原件或恢复中的 run。WARC/HTML 的依赖来自 NeMo `text_cpu`；zstd 流使用 recipe 的 `raw_readers` 可选依赖，安装方式见[环境说明](../README.md)。
@@ -15,7 +17,7 @@
 | `normalize.target_partition_bytes` | 按来源原文件总字节数规划逻辑分片的除数，默认268435456字节；分片数 `max(1, floor(total_bytes/target))`。`bounded` 路线只允许一片；`partitioned` 路线已接入固定 msgpack/XXH3 路由和外部排序，写出全部逻辑片（含空片），真实 GPU 和规模另验。不能调大此值规避分区或 DF 语义。 |
 | `normalize.dedup_mode` | 来源内 exact，默认`exact`；`none`仅用于登记的来源例外，跨源 exact 仍执行。 |
 | `normalize.bare / drop_fields` | 默认false/空列表。bare只保留规范正文、ID与原ID；drop_fields列出从规范视图移除的辅助字段。L0与追踪 payload 继续保留原记录。 |
-| `reader.version` | Reader/定位政策版本，当前字符串`2`，阶段①文件版本为`4`；增加 Parquet 的展开预算和安全批大小。显式`1`用于读取已有政策，当前发布仍执行容量与追踪检查；不原地改旧文件。 |
+| `reader.version` | 原始记录读取和定位政策的版本。默认字符串 `2`，按单行展开字节预算确定 Parquet 读批。读取历史政策可显式选择 `1`。另将阶段 JSON 顶层的 `version` 记入运行配置，两项分别追踪。 |
 | `reader.json_mode` | 默认`lines`，包括`.json/.json.gz`在内都按逐行 JSON 读取，与 Marin 的默认 Reader 一致；物理空白行跳过但保留真实行号。整文件对象/数组必须显式设为`document`，这是项目格式扩展，受单文件解码预算约束。坏 JSON、非法 UTF-8 不发布部分 L1。 |
 | `reader.html_extractor` | 原生 NeMo 提取算法：默认`resiliparse`，可选`justext`、`trafilatura`。选择改变即改变正文，需新版本及提取样本验收，不能称为同一 Marin 正文。 |
 | `reader.html_extractor_kwargs` | 传给所选原生构造器的具名参数。默认`required_stopword_density=0.32`（保留段落的停用词占比下限）、`main_content=true`（主内容启发式）、`alt_texts=false`（不保留图片替代文字）。密度非分词长度；NeMo 对不以空格分词的语种有独立处理。切换算法时不继承另一算法的 kwargs。 |
@@ -41,6 +43,23 @@ JusText和Trafilatura的额外参数采用[原生构造器](../../../nemo_curato
 
 验证重放同样使用受控批数；压缩 Parquet 需要 footer 随机访问，使用磁盘暂存，不以整文件内存承接大原件。partitioned 的正式正文/证据读批取 artifact_io 的行上限与 frame/最大声明记录预算的较小值；默认至多8行，实际 RSS 仍包含解码页和中间副本。
 
-验收：原件SHA不变、正文转换/空白/内容ID与固定Marin一致、全部保留/排除/错误有定位、错误或缺片不发布。正式默认源内exact还需Linux/CUDA集成。[规模限制与验收](../SCALING.md)。
+验收时复核原件 SHA-256、来源配方生成的正文、空白和内容 ID，按稳定定位逐条核对保留、排除和错误。源内 Exact 已在 Linux/H100 的实际分区运行中执行。贡献新配方时还需核对该来源的重复代表、正式 L1 顺序和逐文件标签，将运行及验收收据随配置版本提交。缺片时保留失败证据。[规模限制与验收](../SCALING.md)
 
 CPU执行也需要完整的NeMo运行依赖。`regex`与`tqdm`已列为原生依赖；preflight会实际导入所选backend。Xenna需要Ray dashboard的State API，主线通过原生`RayClient`启动或连接服务并检查API；外接Ray也必须提供该API与上述请求上限。这不是要求贡献者手动打开网页。
+
+封存数据的默认校验范围是 `automation.input_verification=operation`。配置、完整复核边界和 I/O 计数见[公共参数](../PARAMETERS.md)。
+
+### 源内 Exact 之后怎样发布 L1
+
+`execution.source_local_selection` 选择有源内 Exact 的分区执行方式。两种取值使用同一份重复标记、代表规则、逻辑分区、排序键和 L1 验收器。
+
+| 取值 | 写出的产物 | 排除、判定与标签到哪里查 |
+| --- | --- | --- |
+| `separate`（默认） | Local Select 写出保留正文，再由 Ordering 写出正式 L1 | 从正式 L1 的 `normalization_parent_artifact_id` 找到 Local Select，其 `rejected/`、`decisions/` 和逐文件标签记录本次筛选 |
+| `fused`（对照选项） | 从 Source Exact 标记做一次有界排序，在同一操作中写出正式 L1、排除和逐条判定 | 正式 L1 的 `rejected/` 和 `decisions/` 可直接读取。其 `selection_parent_artifact_id` 引用 Exact 标记，标签和血缘随同一份 manifest 提交 |
+
+选择前先在相同冻结标记上核对保留行的**实际顺序和全文**、排除和决策的 ID／原因、直接父引用及标签，再比较提交墙钟和读写量。分片内的排除记录顺序随布局变化，按稳定记录 ID 查询。源内 Exact 关闭时，正文直接排序。小规模 bounded 模式沿用分开的执行方式。
+
+`execution.compact_gpu_work_bytes` 是可走小型 GPU 任务路径的单批物理输入字节上限，默认 `0`。当前候选只对声明支持的共享 MD5 阶段生效，沿用 NeMo cuDF 哈希、原件定位与正文校验。正值的有效范围、显存实测与单卡/多卡比较见[并发设置](../SCALING.md)。
+
+对于使用 `parquet-row-offset-v1` 的逐文件 L0 标签索引，顺序访问时一次向封存索引核对同一标签行组中后续至多 256 个 ID 的位置。位置按证书隔离，每个标签仍核对原件、记录 ID 和政策版本。随机定位和旧版压缩索引可以逐 ID 读取。

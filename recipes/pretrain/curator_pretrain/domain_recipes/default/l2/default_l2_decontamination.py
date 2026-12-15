@@ -11,6 +11,11 @@ if TYPE_CHECKING:
 
 
 def execute(
-    pipeline: MainPipeline, *, parent: ArtifactRef, sample: ArtifactRef, reference: ArtifactRef
+    pipeline: MainPipeline,
+    *,
+    parent: ArtifactRef,
+    sample: ArtifactRef,
+    reference: ArtifactRef,
+    attributes_only: bool = False,
 ) -> ArtifactRef:
-    return pipeline._decontam(parent, sample, reference)
+    return pipeline._decontam(parent, sample, reference, attributes_only=attributes_only)

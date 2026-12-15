@@ -26,6 +26,8 @@
 
 ## 入口和复用边界
 
+默认 `exact_first` 对去重筛选后的记录执行去污。[三分支诊断](POOL_EVAL.md#单独生成-exactfuzzy-和去污属性) 对清洗后的全部候选生成标记，单独定位冻结 DF 基线。两条路线的标记输入量可能不同，比较 GPU 实现时须固定同一策略、候选、DF 与 Eval。
+
 在[阶段②配置](configs/stages/02-clean-dedup-decontam.json)选择 `decontamination.backend`：`cpu` 使用现有 CPU oracle；`cuda` 使用新后端。参数定义集中在[阶段②参数](parameters/02-clean-dedup-decontam.md)，不要复制第二套默认值。首版 CUDA 支持 word 13-gram、stride=0、精确双换行分段；未支持的模式报错，不静默改参数或回落 CPU。
 
 实现位置是 [gpu_decontamination](curator_pretrain/stages/s02_curation/gpu_decontamination)。Reader、Writer、Pipeline、ProcessingStage、Resources、Executor 和任务仍来自 NeMo。DF 汇总调用原生 `GroupByAggregation`/GPU Shuffle；项目只补采样政策、特征、BLAKE2b、Bloom、判定和追踪接线。没有复制 Zephyr、另建执行器或引入 Marin/JAX/TPU 全环境。
@@ -71,6 +73,8 @@ Bloom 必须兼容 Marin 的小端 k 头、原位数组长度及 128 位 LCG。�
 
 ## Eval 与层级验收
 
+输入按实际记录的保护域结合 Common 与专项清单。一条跨域记录使用完整依赖域的参考并集；固定全来源基线为 DF 提供同一批抽样位置。[分域验收](POOL_EVAL.md)。
+
 保留项目联合清单及完整范围，不缩减成 Marin 示例。required/best-effort 与 self-match 是不同维度：固定 LMH reference 使用加载/leaf 门槛；规定套件使用逐记录特征/self-match。具体政策由 reference 身份推导，不能由贡献者手填布尔值绕过。原件、参考表和覆盖校验见 [EVAL_BENCH](EVAL_BENCH.md)。
 
 缺真实材料或覆盖证据可以继续合成组件实验，但不发布真实 L2。L2 仍无质量评分、无聚类、未训练分词，也不表示数学正确性或代码执行已经验证。
@@ -84,3 +88,9 @@ Bloom 必须兼容 Marin 的小端 k 头、原位数组长度及 128 位 LCG。�
 Bloom 每 worker 常驻，多个 actor 副本分别计显存。文本和特征预算触界报错，不截断记录。长记录保持完整窗口/段落/fallback 状态。原生 Shuffle 构造会覆盖专用输出目录且不支持完整 checkpoint；使用独立 attempt 路径及项目已有恢复机制。失败不能发布部分 L2。
 
 临时测试、编译缓存和报告在仓库外、个人 shared 下。仅实际热读需求才用 fastshared；team/Data 不因运行本组件而获得写授权。安装后需从 wheel 验证 CUDA 资源包含和 NVRTC 编译，不能只验源码目录。版权见 [NOTICE](NOTICE.md)。
+
+### DF 和 Mark 的实验开关
+
+`decontamination.gpu.df_reduction` 控制每个完整文档内相同哈希如何合并。`linear` 顺序归并各块，`tree` 成对归并，各层只留一个部分结果。两者均在文档内去重后才计入来源或全局 DF。`decontamination.gpu.mark_reduction` 控制应用每条记录的来源 drop 集后怎样统计。`source` 逐来源聚合，`mixed` 按记录位置还原各来源的保留掩码，再将整块一起聚合。Mark 保留每次特征出现。默认使用 `linear` 和 `source`，实验显式选取候选，沿用同一索引、DF 样本和设备预算。在真实 NeMo Stage 与完整提交上分别对照后，才能把局部收益计入整条管线。
+
+`mark_reduction=bloom_first` 是低命中率候选。第一遍在 GPU 上查 Bloom，记录整篇正文是否有任一原始命中。全篇无命中的记录可直接给出零分。其余记录将全部特征重新交给原有的来源 DF、段落分母、fallback 和因果哈希计算。高命中率时额外遍历会产生开销。自检按记录有独立索引，沿用逐记录的成员判断。三个模式均须返回相同的逐 ID 分数和证据。

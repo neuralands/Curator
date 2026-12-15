@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import importlib.metadata
 import importlib.util
 import json
@@ -13,6 +14,7 @@ import subprocess
 import threading
 import time
 from contextlib import contextmanager
+from copy import deepcopy
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -23,7 +25,7 @@ import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Callable, Iterator
     from typing import BinaryIO
 
 from curator_pretrain.core.contracts import (
@@ -61,6 +63,11 @@ RECORD_COLUMN_TYPES = {
     )
 }
 RECORD_COLUMN_TYPES["data_types"] = pa.list_(pa.string())
+RECORD_COLUMN_TYPES.update(
+    dict.fromkeys(
+        ("primary_domain", "trace_processing_routes", "trace_exact_protection_domains"), pa.list_(pa.string())
+    )
+)
 RECORD_COLUMN_TYPES["trace_keep_fuzzy_duplicates"] = pa.bool_()
 RECORD_COLUMN_TYPES.update(
     {
@@ -73,6 +80,17 @@ RECORD_COLUMN_TYPES.update(
         "trace_sublabel_policy_sha256": pa.string(),
     }
 )
+
+
+def _sealed_member(root: Path, relative: str) -> Path:
+    """Resolve a sealed artifact member while preserving its original path binding."""
+    name = Path(relative)
+    if name.is_absolute() or not name.parts or ".." in name.parts:
+        raise ContractError(f"Invalid sealed artifact path: {relative}")
+    path = root / name
+    if path.resolve(strict=True) != path:
+        raise ContractError(f"Sealed artifact path was replaced by a symlink: {relative}")
+    return path
 
 
 def _validate_payload_format(relative: Path, metadata: dict[str, Any]) -> None:
@@ -133,10 +151,10 @@ def _now() -> str:
 
 def capture_code(repository: Path, recipe_dir: Path) -> tuple[dict[str, Any], bytes, dict[str, bytes]]:
     """Capture tracked changes AND new recipe sources; never dump environment secrets."""
-    commit = subprocess.check_output(["git", "-C", str(repository), "rev-parse", "HEAD"], text=True).strip()  # noqa: S603,S607
-    patch = subprocess.check_output(["git", "-C", str(repository), "diff", "--binary", "HEAD"])  # noqa: S603,S607
-    implementation_patch = subprocess.check_output(  # noqa: S603
-        ["git", "-C", str(repository), "diff", "--binary", "HEAD", "--", "*.py", "*.toml", "*.cu", "*.cuh", "uv.lock"],  # noqa: S607
+    commit = subprocess.check_output(["git", "-C", str(repository), "rev-parse", "HEAD"], text=True).strip()
+    patch = subprocess.check_output(["git", "-C", str(repository), "diff", "--binary", "HEAD"])
+    implementation_patch = subprocess.check_output(
+        ["git", "-C", str(repository), "diff", "--binary", "HEAD", "--", "*.py", "*.toml", "*.cu", "*.cuh", "uv.lock"],
     )
     sources = {}
     for path in sorted(recipe_dir.rglob("*")):
@@ -202,8 +220,8 @@ def capture_code(repository: Path, recipe_dir: Path) -> tuple[dict[str, Any], by
         spec = importlib.util.find_spec(name)
         if spec and spec.origin and Path(spec.origin).is_file():
             native_hashes[name] = file_sha256(Path(spec.origin))
-    status = subprocess.check_output(  # noqa: S603
-        ["git", "-C", str(repository), "status", "--porcelain", "--", str(recipe_dir)],  # noqa: S607
+    status = subprocess.check_output(
+        ["git", "-C", str(repository), "status", "--porcelain", "--", str(recipe_dir)],
         text=True,
     )
     code = {
@@ -232,8 +250,6 @@ def code_identity(code: dict[str, Any]) -> dict[str, Any]:
 
 
 def digest_bytes(value: bytes) -> str:
-    import hashlib
-
     return hashlib.sha256(value).hexdigest()
 
 
@@ -261,6 +277,7 @@ class Snapshot:
         self._next_parts: dict[str, int] = {}
         self._closed = False
         self.publication_guard = lambda: None
+        self.input_guard: Callable[[], None] | None = None
 
     @contextmanager
     def _partition_output(self, channel: str) -> Iterator[tuple[Path, BinaryIO]]:
@@ -396,7 +413,7 @@ class Snapshot:
             msg = "L0 preserves original files; normalized data belongs to L1"
             raise ContractError(msg)
 
-    def _validate_corpus_partition(self, path: Path, level: str, representation: str = "text") -> None:  # noqa: C901
+    def _validate_corpus_partition(self, path: Path, level: str, representation: str = "text") -> None:
         parquet = pq.ParquetFile(path)
         names = set(parquet.schema_arrow.names)
         if representation == "tokenized":
@@ -478,6 +495,7 @@ class Snapshot:
             "domain_mapping_artifact_id",
             "evaluation_manifest_sha256",
             "dedup_reference_pool_artifact_id",
+            "dedup_comparison_pool_artifact_id",
             "l2_parent_artifact_id",
             "quality_attributes_artifact_id",
             "domain_attributes_artifact_id",
@@ -721,7 +739,7 @@ class Snapshot:
         )
         destination = self._publish()
         ref = ArtifactRef(app.artifact_id, app.relative_path, file_sha256(destination / "manifest.json"))
-        self.store.verify(ref)
+        self.store.audit(ref)
         self.store.register(ref)
         self.store.event(
             app.pipeline_run_id, "application_completed", application_id=app.application_id, artifact=ref.to_dict()
@@ -733,6 +751,8 @@ class Snapshot:
         app = self.application
         destination = self.store.root / app.relative_path
         destination.parent.mkdir(parents=True, exist_ok=True)
+        if self.input_guard is not None:
+            self.input_guard()
         self.publication_guard()
         try:
             self.work.rename(destination)
@@ -750,13 +770,33 @@ class Snapshot:
 
 
 class ArtifactStore:
-    def __init__(self, root: Path | str, *, create: bool = True, read_batch_rows: int = 1024):
+    def __init__(
+        self, root: Path | str, *, create: bool = True, read_batch_rows: int = 1024, share_file_checks: bool = False
+    ):
         if type(read_batch_rows) is not int or read_batch_rows < 1:
             msg = "Artifact read_batch_rows must be a positive row budget"
             raise ContractError(msg)
         self.read_batch_rows = read_batch_rows
-        self.verification_metrics = {"successful_calls": 0, "sha256_payload_bytes": 0, "elapsed_seconds": 0.0}
+        self.read_row_cap = read_batch_rows
+        self.read_byte_cap = 0
+        from curator_pretrain.infra.sealed_files import SealedFileChecks
+
+        self._file_checks = SealedFileChecks() if share_file_checks else None
+        self.verification_metrics = {
+            "successful_calls": 0,
+            "sha256_payload_bytes": 0,
+            "elapsed_seconds": 0.0,
+            "payloads_hashed": 0,
+            "payloads_reused": 0,
+            "reused_payload_bytes": 0,
+            "forced_audits": 0,
+            "operation_manifest_hits": 0,
+            "file_label_validations": 0,
+            "file_label_reuses": 0,
+        }
         self._verification_lock = threading.Lock()
+        self._operation_inputs = threading.local()
+        self._label_proofs: set[tuple[str, str]] = set()
         self.root = Path(root).resolve(strict=not create)
         if create:
             self.root.mkdir(parents=True, exist_ok=True)
@@ -800,7 +840,7 @@ class ArtifactStore:
             {"time": _now(), "event": event, **fields},
         )
 
-    def new_application(  # noqa: PLR0913
+    def new_application(
         self,
         run_id: str,
         operation: str,
@@ -894,45 +934,87 @@ class ArtifactStore:
         self.verify(ref)
         return ref
 
-    def verify(self, ref: ArtifactRef) -> dict[str, Any]:  # noqa: C901,PLR0912,PLR0915
+    @contextmanager
+    def verified_inputs(self, refs: tuple[ArtifactRef, ...]) -> Iterator[Callable[[], None]]:
+        """Check immutable direct parents on entry and once more immediately before publishing.
+
+        The calling operation installs the yielded guard on its own snapshot. Other
+        threads and workers verify independently of the operation manifest shortcut.
+        Callers receive private manifest copies and cannot mutate a cached proof.
+        """
+        previous = getattr(self._operation_inputs, "parents", None)
+        parents = {ref: self._verify_full(ref) for ref in dict.fromkeys(refs)}
+        self._operation_inputs.parents = parents
+
+        def recheck() -> None:
+            for ref in parents:
+                self.audit(ref)
+
+        try:
+            yield recheck
+        finally:
+            self._operation_inputs.parents = previous
+
+    def verify(self, ref: ArtifactRef) -> dict[str, Any]:
+        parents = getattr(self._operation_inputs, "parents", None)
+        if parents and ref in parents:
+            with self._verification_lock:
+                self.verification_metrics["operation_manifest_hits"] += 1
+            return deepcopy(parents[ref])
+        return self._verify_full(ref)
+
+    def audit(self, ref: ArtifactRef) -> dict[str, Any]:
+        """Read sealed bytes, including external L0 objects, independently of any prior proof."""
+        return self._verify_full(ref, fresh=True)
+
+    def _verify_full(self, ref: ArtifactRef, *, fresh: bool = False) -> dict[str, Any]:
         started = time.perf_counter()
-        checked_bytes = 0
-        folder = (self.root / ref.relative_path).resolve(strict=True)
-        if not folder.is_relative_to(self.root):
-            msg = "Artifact reference escapes the tracking root"
-            raise ContractError(msg)
-        success = json.loads((folder / "_SUCCESS").read_text())
-        manifest_sha = file_sha256(folder / "manifest.json")
+        checked_bytes = reused_bytes = reads = hits = 0
+
+        def checksum(path: Path) -> str:
+            nonlocal checked_bytes, reused_bytes, reads, hits
+            if self._file_checks is None:
+                checked_bytes += path.stat().st_size
+                reads += 1
+                return file_sha256(path)
+            actual, reused, size = self._file_checks.checksum(path, fresh=fresh)
+            if reused:
+                reused_bytes += size
+                hits += 1
+            else:
+                checked_bytes += size
+                reads += 1
+            return actual
+
+        folder = _sealed_member(self.root, ref.relative_path)
+        success = json.loads(_sealed_member(folder, "_SUCCESS").read_text())
+        document = _sealed_member(folder, "manifest.json").read_bytes()
+        manifest_sha = hashlib.sha256(document).hexdigest()
         if manifest_sha != ref.manifest_sha256 or manifest_sha != success.get("manifest_sha256"):
             msg = "Artifact manifest checksum mismatch"
             raise ContractError(msg)
-        manifest = json.loads((folder / "manifest.json").read_text())
+        manifest = json.loads(document)
         if manifest.get("schema_version") not in {"1.0", "2.0"}:
             msg = "Unsupported artifact manifest schema"
             raise ContractError(msg)
         if manifest["artifact_id"] != ref.artifact_id or manifest["status"] != "completed":
             msg = "Artifact is not a completed result with the requested identity"
             raise ContractError(msg)
-        inventory = folder / "files.jsonl"
-        if (
-            file_sha256(inventory) != success.get("inventory_sha256")
-            or file_sha256(inventory) != manifest["inventory"]["sha256"]
-        ):
+        inventory = _sealed_member(folder, "files.jsonl")
+        inventory_sha = file_sha256(inventory)
+        if inventory_sha != success.get("inventory_sha256") or inventory_sha != manifest["inventory"]["sha256"]:
             msg = "File inventory checksum mismatch"
             raise ContractError(msg)
         listed, counts, verified_files = set(), {}, {}
         with inventory.open(encoding="utf-8") as stream:
             for line in stream:
                 item = json.loads(line)
+                payload = _sealed_member(folder, item["path"])
                 _validate_payload_format(Path(item["path"]), manifest["metadata"])
+                if item["path"] in listed:
+                    raise ContractError(f"Duplicate sealed inventory path: {item['path']}")
                 listed.add(item["path"])
-                checked_bytes += item["bytes"]
-                payload = (folder / item["path"]).resolve(strict=True)
-                if (
-                    not payload.is_relative_to(folder)
-                    or payload.stat().st_size != item["bytes"]
-                    or file_sha256(payload) != item["sha256"]
-                ):
+                if payload.stat().st_size != item["bytes"] or checksum(payload) != item["sha256"]:
                     msg = f"Artifact payload mismatch: {item['path']}"
                     raise ContractError(msg)
                 verified_files[item["path"]] = item
@@ -953,29 +1035,44 @@ class ArtifactStore:
             raise ContractError(msg)
         from curator_pretrain.stages.s01_normalize.raw_objects import verify_reference_manifest
 
-        verify_reference_manifest(folder, manifest)
-        if (
-            manifest["metadata"].get("level") == "L0"
-            and manifest["metadata"].get("source_label_schema_version") is not None
-        ):
-            from curator_pretrain.core.labels import validate_source_file_labels
-
-            validate_source_file_labels(folder, manifest["metadata"])
-        from curator_pretrain.core.boundaries import PUBLICATION_SCHEMA_VERSION
-        from curator_pretrain.core.file_labels import validate_file_labels
-
-        validate_file_labels(
-            folder,
-            manifest,
-            verified_files,
-            required=manifest["metadata"].get("publication_schema_version") == PUBLICATION_SCHEMA_VERSION,
-        )
-        checked_bytes += sum(item["object"]["bytes"] for item in manifest["metadata"].get("raw_objects", []))
+        verify_reference_manifest(folder, manifest, checksum=checksum)
+        self._check_labels(folder, manifest_sha, manifest, verified_files)
         with self._verification_lock:
+            self.verification_metrics["payloads_hashed"] += reads
+            self.verification_metrics["payloads_reused"] += hits
+            self.verification_metrics["reused_payload_bytes"] += reused_bytes
+            self.verification_metrics["forced_audits"] += int(fresh)
             self.verification_metrics["successful_calls"] += 1
             self.verification_metrics["sha256_payload_bytes"] += checked_bytes
             self.verification_metrics["elapsed_seconds"] += time.perf_counter() - started
         return manifest
+
+    def _check_labels(self, folder: Path, manifest_sha: str, manifest: dict, verified_files: dict) -> None:
+        """Reuse only the decoded comparison, after authenticating every target and label."""
+        from curator_pretrain.core.boundaries import PUBLICATION_SCHEMA_VERSION
+        from curator_pretrain.core.file_labels import validate_file_labels
+
+        key = str(folder), manifest_sha
+        with self._verification_lock:
+            if key in self._label_proofs:
+                self.verification_metrics["file_label_reuses"] += 1
+                return
+        metadata = manifest["metadata"]
+        if metadata.get("level") == "L0" and metadata.get("source_label_schema_version") is not None:
+            from curator_pretrain.core.labels import validate_source_file_labels
+
+            validate_source_file_labels(folder, metadata)
+        validate_file_labels(
+            folder,
+            manifest,
+            verified_files,
+            required=metadata.get("publication_schema_version") == PUBLICATION_SCHEMA_VERSION,
+        )
+        with self._verification_lock:
+            if len(self._label_proofs) >= 4096:
+                self._label_proofs.clear()
+            self._label_proofs.add(key)
+            self.verification_metrics["file_label_validations"] += 1
 
     def read_rows(self, ref: ArtifactRef, channel: str = "data") -> list[dict[str, Any]]:
         self.verify(ref)
@@ -987,6 +1084,16 @@ class ArtifactStore:
             rows.extend(pq.read_table(path).to_pylist())
         return rows
 
+    def iter_batches(
+        self, parquet: pq.ParquetFile, columns: list[str] | None = None, batch_size: int | None = None
+    ) -> Iterator[pa.RecordBatch]:
+        from curator_pretrain.infra.read_sizing import derived_windows
+
+        cap = self.read_row_cap if batch_size is None else batch_size
+        fallback = self.read_batch_rows if batch_size is None else batch_size
+        for groups, rows in derived_windows(parquet, cap, self.read_byte_cap, fallback):
+            yield from parquet.iter_batches(batch_size=rows, row_groups=groups, columns=columns, use_threads=False)
+
     def iter_rows(
         self,
         ref: ArtifactRef,
@@ -996,15 +1103,14 @@ class ArtifactStore:
         batch_size: int | None = None,
     ) -> Iterator[dict[str, Any]]:
         """Stream in sealed shard/row order and recheck integrity after consumption."""
-        batch_size = self.read_batch_rows if batch_size is None else batch_size
-        if channel not in CHANNELS or type(batch_size) is not int or batch_size < 1:
+        if channel not in CHANNELS or (batch_size is not None and (type(batch_size) is not int or batch_size < 1)):
             msg = "Streaming requires a valid channel and a positive batch_size"
             raise ContractError(msg)
         self.verify(ref)
         try:
             for path in sorted((self.root / ref.relative_path / channel).glob("*.parquet")):
                 with pq.ParquetFile(path) as parquet:
-                    for batch in parquet.iter_batches(batch_size=batch_size, columns=columns, use_threads=False):
+                    for batch in self.iter_batches(parquet, columns, batch_size):
                         yield from batch.to_pylist()
         finally:
             self.verify(ref)

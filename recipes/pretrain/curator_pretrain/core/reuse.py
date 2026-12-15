@@ -36,13 +36,15 @@ class ReuseRequest:
         return digest(self.identity)
 
 
-def request_identity(  # noqa: PLR0913
+def request_identity(
     store: ArtifactStore,
     run_id: str,
     operation: str,
     parameters: dict[str, Any],
     inputs: tuple[ArtifactRef, ...],
     producer: Callable,
+    *,
+    code_verified: bool = False,
 ) -> ReuseRequest:
     """Separate immutable audit identity from the checked L0-L2 dependency closure."""
     run = store.run_info(run_id)
@@ -71,7 +73,7 @@ def request_identity(  # noqa: PLR0913
         selected = effective_configuration(operation, run["config"])
         if selected is not None:
             try:
-                code = semantic_code(REPOSITORY, Path(source), run["code"])
+                code = semantic_code(REPOSITORY, Path(source), run["code"], verified=code_verified)
             except (OSError, ValueError, StopIteration, SyntaxError):
                 reason = "full_audit_closure_unresolved_step_dependencies"
             else:
@@ -124,7 +126,7 @@ def validate_cached_artifact(store: ArtifactStore, ref: ArtifactRef, request: Re
     snapshot.counts = dict(manifest["counts"])
     snapshot._validate_levels(metadata)
     validate_publication(snapshot, metadata)
-    store.verify(ref)
+    store.audit(ref)
     return manifest
 
 
@@ -155,9 +157,12 @@ class ReuseCache:
 
     def lookup(self, request: ReuseRequest) -> dict[str, Any]:
         """Read-only lookup, including publication completed before cache indexing."""
+        return self._lookup(request, {})
+
+    def _lookup(self, request: ReuseRequest, verified: dict[ArtifactRef, dict]) -> dict[str, Any]:
         if not request.cacheable:
             return {"state": "disabled", "reason": request.reason, "candidates": []}
-        candidates, diagnostics = {}, []
+        candidates, diagnostics = dict(verified), []
         folder = self._folder(request)
         paths = sorted((folder / "entries").glob("*.json")) + sorted((folder / "requests").glob("*.json"))
         for path in paths:
@@ -201,14 +206,15 @@ class ReuseCache:
         if not request.cacheable:
             return
         manifest = validate_cached_artifact(self.store, ref, request)
-        previous = self.lookup(request)
+        previous = self._lookup(request, {ref: manifest})
         if previous["state"] == "conflict":
             raise CacheConflictError(previous["reason"])
-        if previous["state"] == "hit":
+        if previous["state"] == "hit" and ArtifactRef(**previous["artifact"]) != ref:
             other = self.store.verify(ArtifactRef(**previous["artifact"]))
             if other["logical_digest"] != manifest["logical_digest"]:
                 msg = "A forced computation differs from a prior result with the same declared identity"
                 raise CacheConflictError(msg)
+        self.store.audit(ref)
         path = self._folder(request) / "entries" / f"{ref.artifact_id}.json"
         value = {
             "identity": request.identity,

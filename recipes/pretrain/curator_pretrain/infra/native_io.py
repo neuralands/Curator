@@ -55,7 +55,7 @@ class FragmentStream:
             raise ContractError(msg)
         return self.folders[context.channel] / "receipt.json"
 
-    def finish(self, task: FileGroupTask) -> FileGroupTask:
+    def finish(self, task: FileGroupTask, *, data_path: Path | None = None) -> FileGroupTask:
         metadata = dict(self.metadata)
         for channel in self.channels:
             context = FragmentContext(
@@ -76,7 +76,8 @@ class FragmentStream:
                 sink.tables(schema),
                 str(payload),
                 schema=schema,
-                target_buffer_bytes=self.settings["sort_buffer_bytes"],
+                target_buffer_bytes=min(self.settings["batch_decoded_bytes"], self.settings["sort_buffer_bytes"]),
+                record_batch_bytes=True,
             )
             if count != sink.rows:
                 msg = "Streaming Parquet writer omitted records"
@@ -85,7 +86,7 @@ class FragmentStream:
             metadata["project_fragment_receipt" if channel == "data" else f"project_{channel}_receipt"] = str(receipt)
         return FileGroupTask(
             dataset_name=task.dataset_name,
-            data=[str(self.folders["data"] / "data.parquet")],
+            data=[str(data_path if data_path is not None else self.folders["data"] / "data.parquet")],
             _metadata=metadata,
             _stage_perf=task._stage_perf,
         )
@@ -118,7 +119,7 @@ class FragmentStream:
                     target_buffer_bytes=self.settings["sort_buffer_bytes"],
                 )
                 report["channels"][channel] = {"observed_rows": count, "coverage": "observed_prefix_only"}
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 complete = False
                 report["channels"][channel] = {"retention_error_type": type(exc).__name__}
         report["retained_internal_spool"] = None if complete else str(self.scratch)
@@ -151,8 +152,7 @@ def write_native_fragment(
     types.update({name: pa.bool_() for name in table.column_names if name.startswith("trace_rule_pass_")})
     for name in set(table.column_names) & set(types):
         if (
-            table.num_rows == 0
-            or pa.types.is_null(table[name].type)
+            pa.types.is_null(table[name].type)
             or name.startswith("trace_rule_")
             or name in SUBLABEL_FIELDS
             or name in {"text", "source_payload_json"}

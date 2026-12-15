@@ -155,7 +155,9 @@ def _validate_level_evidence(metadata: dict[str, Any], level: str) -> None:
         raise ContractError(msg)
     if level >= "L2":
         for field in (
-            "dedup_reference_pool_artifact_id",
+            "dedup_comparison_pool_artifact_id"
+            if "dedup_comparison_pool_artifact_id" in metadata
+            else "dedup_reference_pool_artifact_id",
             "dedup_evidence_artifact_id",
             "dedup_result_artifact_id",
             "decontamination_evidence_artifact_id",

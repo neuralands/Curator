@@ -44,7 +44,20 @@ NATIVE_SCHEMA = pa.schema(
 )
 
 
-def native_fuzzy(index: DetectionIndex, policy: dict, *, target_bytes: int, shard_rows: int) -> None:
+DOMAIN_FUZZY_SCHEMA = pa.schema([f for f in NATIVE_SCHEMA if not f.name.startswith("exact_")])
+
+
+def native_fuzzy(
+    index: DetectionIndex,
+    policy: dict,
+    *,
+    target_bytes: int,
+    shard_rows: int,
+    input_mode: str = "native",
+    batch_bytes: int = 0,
+    task_window: int = 1,
+    shuffle_pool_bytes: int = 0,
+) -> dict:
     from nemo_curator.backends.ray_actor_pool import RayActorPoolExecutor
     from nemo_curator.pipeline import Pipeline
     from nemo_curator.stages.deduplication.fuzzy.buckets_to_edges import BucketsToEdgesStage
@@ -75,6 +88,9 @@ def native_fuzzy(index: DetectionIndex, policy: dict, *, target_bytes: int, shar
             "nemo_native_minhash",
             [
                 minhash_stage(
+                    input_mode=input_mode,
+                    batch_bytes=batch_bytes,
+                    task_window=task_window,
                     output_path=str(folder),
                     char_ngrams=params.char_ngrams,
                     num_hashes=params.num_perms,
@@ -97,6 +113,7 @@ def native_fuzzy(index: DetectionIndex, policy: dict, *, target_bytes: int, shar
             num_bands=params.num_bands,
             minhashes_per_band=params.minhashes_per_band,
             bands_per_iteration=params.bands_per_iteration,
+            rmm_pool_size=shuffle_pool_bytes or "auto",
         )
         buckets = run("nemo_native_lsh", [lsh], signatures)
         if {Path(path).parent.resolve() for task in buckets for path in task.data} != {
@@ -118,12 +135,26 @@ def native_fuzzy(index: DetectionIndex, policy: dict, *, target_bytes: int, shar
     _component_proof(index, components)
     index.db.execute("CREATE TABLE fuzzy_excluded (numeric_id INTEGER PRIMARY KEY) WITHOUT ROWID")
     if components:
-        removed = run("nemo_native_keep_one", [PriorityDuplicates(output_path=str(folder))], components)
+        keep_one = PriorityDuplicates(output_path=str(folder), rmm_pool_size=shuffle_pool_bytes or "auto")
+        removed = run("nemo_native_keep_one", [keep_one], components)
         index.db.executemany(
             "INSERT INTO fuzzy_excluded VALUES (?)",
             ((row[CURATOR_DEDUP_ID_STR],) for row in task_rows(removed)),
         )
     _fuzzy_selection_proof(index)
+    metrics = [
+        item._metadata["minhash_input_metrics"] for item in signatures if "minhash_input_metrics" in item._metadata
+    ]
+    return {
+        "input_mode": input_mode,
+        "logical_tasks": len(tasks),
+        "signature_outputs": len(signatures),
+        "decoded_bytes": sum(v["decoded_bytes"] for v in metrics),
+        "read_worker_seconds": sum(v["read_s"] for v in metrics),
+        "consumer_wait_seconds": sum(v["wait_s"] for v in metrics),
+        "max_tasks_combined": max((v["combined_tasks"] for v in metrics), default=0),
+        "compute_groups": len({v["work_group_id"] for v in metrics}),
+    }
 
 
 def _fuzzy_selection_proof(index: DetectionIndex) -> None:
@@ -149,16 +180,22 @@ def _fuzzy_selection_proof(index: DetectionIndex) -> None:
     index.quota()
 
 
-def native_attributes(index: DetectionIndex, keep_fuzzy: Callable[[dict], bool]) -> None:
+def native_attributes(index: DetectionIndex, keep_fuzzy: Callable[[dict], bool], *, fuzzy_only: bool = False) -> None:
     """Project native decisions to the complete frozen cohort; do not recompare text."""
     index.db.execute(
         "CREATE TABLE fuzzy_winners AS SELECT cluster_key,min(g.numeric_id) AS representative,count(*) AS size FROM grouped g GROUP BY cluster_key"
     )
-    query = """SELECT d.numeric_id,d.identity,d.hash,e.numeric_id,r.identity,g.cluster_key,w.size,
-        f.numeric_id,fr.identity,fr.source,d.body
-        FROM documents d JOIN winners ew ON d.hash=ew.hash
+    exact_columns = "NULL,NULL" if fuzzy_only else "e.numeric_id,r.identity"
+    exact_table = (
+        ""
+        if fuzzy_only
+        else """JOIN winners ew ON d.hash=ew.hash
         JOIN documents r ON ew.representative=r.numeric_id
-        LEFT JOIN excluded e ON d.numeric_id=e.numeric_id
+        LEFT JOIN excluded e ON d.numeric_id=e.numeric_id"""
+    )
+    query = f"""SELECT d.numeric_id,d.identity,d.hash,{exact_columns},g.cluster_key,w.size,
+        f.numeric_id,fr.identity,fr.source,d.body
+        FROM documents d {exact_table}
         JOIN grouped g ON g.numeric_id=d.numeric_id
         JOIN fuzzy_winners w USING(cluster_key)
         JOIN documents fr ON fr.numeric_id=w.representative
@@ -193,9 +230,15 @@ def native_attributes(index: DetectionIndex, keep_fuzzy: Callable[[dict], bool])
             yield {
                 "trace_record_id": identity,
                 "trace_native_dedup_id": native_id,
-                "exact_group": fingerprint,
-                "exact_duplicate": exact is not None,
-                "exact_representative_record_id": representative,
+                **(
+                    {}
+                    if fuzzy_only
+                    else {
+                        "exact_group": fingerprint,
+                        "exact_duplicate": exact is not None,
+                        "exact_representative_record_id": representative,
+                    }
+                ),
                 "dup_cluster_id": "native:" + fuzzy_rep,
                 "candidate_cluster_size": count,
                 "fuzzy_duplicate": fuzzy is not None,

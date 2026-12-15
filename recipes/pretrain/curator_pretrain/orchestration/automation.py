@@ -11,6 +11,10 @@ from curator_pretrain.registry.stage_parameters import load_stage_parameters
 KEYS = frozenset(
     {
         "cache_mode",
+        "input_verification",
+        "gpu_eval_material",
+        "parallel_domain_views",
+        "reuse_df_driver",
         "claim_wait_timeout_s",
         "poll_interval_s",
         "heartbeat_interval_s",
@@ -24,14 +28,34 @@ MAX_COORDINATOR_LIMIT = 64
 
 
 def validate_automation(settings: dict) -> dict:
+    if isinstance(settings, dict):
+        settings = {
+            "input_verification": "operation",
+            "gpu_eval_material": "separate",
+            "parallel_domain_views": False,
+            "reuse_df_driver": False,
+            **settings,
+        }
     if (
         not isinstance(settings, dict)
         or set(settings) != KEYS
+        or type(settings.get("reuse_df_driver")) is not bool
+        or type(settings.get("parallel_domain_views")) is not bool
+        or settings.get("gpu_eval_material") not in {"separate", "same_run"}
+        or settings.get("input_verification") not in {"call", "operation", "run"}
         or settings.get("cache_mode") not in {"verified", "refresh", "off"}
     ):
-        msg = "automation requires complete coordinator controls and verified/refresh/off cache mode"
+        msg = "Invalid coordinator controls, cache mode or input verification scope"
         raise ContractError(msg)
-    for key in KEYS - {"cache_mode", "max_attempts", "max_ready_nodes"}:
+    for key in KEYS - {
+        "cache_mode",
+        "gpu_eval_material",
+        "input_verification",
+        "parallel_domain_views",
+        "reuse_df_driver",
+        "max_attempts",
+        "max_ready_nodes",
+    }:
         value = settings[key]
         if (
             isinstance(value, bool)

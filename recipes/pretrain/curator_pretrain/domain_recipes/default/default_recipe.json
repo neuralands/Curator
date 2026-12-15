@@ -10,14 +10,10 @@
     },
     "normalize": {
       "entrypoint": "curator_pretrain.domain_recipes.default.l1.default_l1_normalization:execute",
-      "version": "1"
+      "version": "2"
     },
     "source_exact": {
       "entrypoint": "curator_pretrain.domain_recipes.default.l1.default_l1_source_exact:execute",
-      "version": "1"
-    },
-    "clean": {
-      "entrypoint": "curator_pretrain.domain_recipes.default.l2.default_l2_cleaning:execute",
       "version": "1"
     },
     "dedup": {

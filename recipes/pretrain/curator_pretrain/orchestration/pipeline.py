@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import sys
+from contextlib import closing
 from copy import deepcopy
 from pathlib import Path
 from typing import Any
@@ -11,7 +12,7 @@ from typing import Any
 from curator_pretrain.core.artifacts import ArtifactStore
 from curator_pretrain.core.contracts import ArtifactRef, ContractError, completed_l2, restart_at_l1
 from curator_pretrain.infra.pipeline_io import NativePipelineIO
-from curator_pretrain.orchestration.inputs import resolve_l0_inputs, resolve_l1_inputs
+from curator_pretrain.orchestration.inputs import check_source_l1s, resolve_l0_inputs, resolve_l1_inputs
 from curator_pretrain.orchestration.tracked_run import TrackedRun
 from curator_pretrain.registry.extensions import ACTIVE_SLOTS, resolve_extensions
 from curator_pretrain.shared.paths import RECIPE_DIR, REPOSITORY
@@ -53,8 +54,9 @@ class MainPipeline(NativePipelineIO, NormalizeOperations, CurationOperations, Do
             msg = "NeMo Curator and this editable recipe must use the same fork checkout"
             raise ContractError(msg)
         self.backend = config.get("execution", {}).get("backend", "xenna")
-        from curator_pretrain.infra.runtime import ray_state_controls
+        from curator_pretrain.infra.runtime import NativeSession, ray_state_controls
 
+        self.native_session = NativeSession()
         self.ray_state_controls = ray_state_controls(config.get("execution", {}))
         self.source_update_snapshot = deepcopy(source_update_snapshot)
         if Path(config["tracking_root"]).resolve().is_relative_to(REPOSITORY):
@@ -87,6 +89,7 @@ class MainPipeline(NativePipelineIO, NormalizeOperations, CurationOperations, Do
             if source and source not in assigned and metadata.get("processing_domain"):
                 assigned[source] = metadata["processing_domain"]
         config["resolved_domain_plan"] = comparison_plan(config)
+        check_source_l1s(store, self.l1_refs, config)
         context = {
             "ray_state_controls": self.ray_state_controls,
             "source_update_snapshot": source_update_snapshot,
@@ -100,12 +103,20 @@ class MainPipeline(NativePipelineIO, NormalizeOperations, CurationOperations, Do
             config, execution_mode=f"nemo_{self.backend}", resume_run_id=resume_run_id, execution_context=context
         )
 
-    def run(self, until: str = "clean") -> dict[str, Any]:
+    def run(self, until: str = "normalize") -> dict[str, Any]:
         from curator_pretrain.orchestration.preflight import preflight
 
+        if until == "clean":
+            import warnings
+
+            warnings.warn(
+                "--until clean is deprecated and returns the merged view. Use --until normalize for source L1s.",
+                FutureWarning,
+                stacklevel=2,
+            )
         report = preflight(
             self.config,
-            until="clean" if until in {"dedup", "decontam"} else until,
+            until="normalize" if until in {"dedup", "decontam"} else until,
             input_artifacts=[ref.artifact_id for ref in self.l1_refs],
             raw_artifacts=[ref.artifact_id for ref in self.l0_refs],
         )
@@ -190,7 +201,7 @@ class MainPipeline(NativePipelineIO, NormalizeOperations, CurationOperations, Do
 
         prepare_ray_state(self.ray_state_controls)
         # Ray 2.55 disables StateHead with the dashboard; Xenna needs its API.
-        with RayClient(include_dashboard=self.backend == "xenna"):
+        with RayClient(include_dashboard=self.backend == "xenna"), closing(self.native_session):
             if self.backend == "xenna":
                 from ray.util.state import list_actors
                 from ray.util.state.exception import RayStateApiException
@@ -212,7 +223,7 @@ class MainPipeline(NativePipelineIO, NormalizeOperations, CurationOperations, Do
             **result,
             "eligible_for_training": False,
             "next_stage": {
-                "normalize": "clean",
+                "normalize": "dedup",
                 "clean": "dedup",
                 "dedup": "decontam",
                 "decontam": "quality_scoring_and_domains",

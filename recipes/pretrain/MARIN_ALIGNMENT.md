@@ -1,5 +1,7 @@
 # 当前方法对照与验收边界
 
+Domain 正文改写与规则先于源内 Exact。全局比较范围和公共/各域 Eval 是项目政策；Marin 的特征、Bloom、DF 与因果命中须在同一材料上逐记录对照。[Pool 与分域验收](POOL_EVAL.md)。
+
 本轮采用 NeMo 原生执行/去重，Marin 作为来源处理和等价去污参考；不再要求公共 Dedup 签名或环境与 Marin 位级相同。[六域设计](DOMAIN_RECIPES.md)、[GPU 去污](GPU_DECONTAMINATION.md)、[当前环境](ENVIRONMENT.md) 是当前入口。
 
 | 环节 | 当前主线 | 与 Marin 的边界 |

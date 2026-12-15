@@ -1,0 +1,13 @@
+{
+  "schema_version": "1",
+  "owner": "agentic",
+  "version": "2026-12-draft1",
+  "status": "draft",
+  "targets": [
+    "aa:terminal_bench_2_1",
+    "swe-bench-verified",
+    "marin-micro:bfclparity-pi"
+  ],
+  "additions": [],
+  "removals": {}
+}

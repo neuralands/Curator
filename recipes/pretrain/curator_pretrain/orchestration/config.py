@@ -43,6 +43,8 @@ SECTION_KEYS = {
         "max_whitespace_run_chars",
         "minhash",
         "verification",
+        "pool_mode",
+        "reference_pool_members",
         "reference_pool_artifact_id",
         "source_priority",
     },
@@ -241,7 +243,14 @@ def _freeze_dependencies(config: dict[str, Any], folder: Path) -> None:
     ):
         msg = "Stage-2 eval_reference.batch_rows must be a positive integer"
         raise ContractError(msg)
-    config.setdefault("extensions", {}).setdefault("rules", defaults["rules"])
+    config["extensions"] = {
+        "modules": [],
+        "cleaner": None,
+        "after_clean": [],
+        "rules": defaults["rules"],
+        "substring": None,
+        **config.get("extensions", {}),
+    }
     _validate_sections(config)
     profiles_path = (
         Path(_config_path(config["processing_profiles"], folder))
@@ -281,6 +290,10 @@ def _freeze_dependencies(config: dict[str, Any], folder: Path) -> None:
     config["frozen_policy_files"]["sublabel_profiles"] = _frozen_json(
         sublabels_path, config["resolved_sublabel_profiles"]["file_sha256"]
     )
+    if "evaluation" in config:
+        from curator_pretrain.registry.domain_eval import bind
+
+        bind(config, folder)
     config["tracking_root"] = _config_path(config["tracking_root"], folder)
     if config.get("eval_manifest") is not None:
         config["eval_manifest"] = _config_path(config["eval_manifest"], folder)
@@ -301,6 +314,9 @@ def _frozen_json(path: Path, expected_sha256: str) -> dict[str, str]:
 
 
 def _validate_dedup_settings(config: dict[str, Any]) -> None:
+    from curator_pretrain.registry.comparison_pool import members
+
+    members(config.get("dedup", {}), required=False)
     priority = config.get("dedup", {}).get("source_priority", [])
     if (
         not isinstance(priority, list)
@@ -360,7 +376,7 @@ def _validate_downstream_settings(config: dict[str, Any]) -> None:
             raise ContractError(msg)
 
 
-def load_config(path: Path, *, check_files: bool = True, require_sources: bool = True) -> dict[str, Any]:  # noqa: C901
+def load_config(path: Path, *, check_files: bool = True, require_sources: bool = True) -> dict[str, Any]:
     path = path.resolve(strict=True)
     config = json.loads(path.read_text(encoding="utf-8"))
     allowed = {
@@ -373,6 +389,7 @@ def load_config(path: Path, *, check_files: bool = True, require_sources: bool =
         "limits",
         "dedup",
         "eval_manifest",
+        "evaluation",
         "quality",
         "domains",
         "mix",
@@ -416,6 +433,7 @@ def load_config(path: Path, *, check_files: bool = True, require_sources: bool =
             "input_root",
             "sublabel_profile",
             "processing_domain",
+            "l0_labels",
             "domain_recipe",
             "domain_overrides",
         }
@@ -441,6 +459,10 @@ def load_config(path: Path, *, check_files: bool = True, require_sources: bool =
         bind_source_recipe(source, config["resolved_source_recipes"])
         from curator_pretrain.registry.domain_catalog import bind_domain, overlay
 
+        if source.get("l0_labels") is not None:
+            from curator_pretrain.registry.l0_annotations import bind
+
+            bind(source, path.parent)
         recipe = bind_domain(source)
         origins = {}
         reader = {"reader": config["resolved_stage_parameters"]["parameters"]["reader"]}
@@ -468,8 +490,10 @@ def load_config(path: Path, *, check_files: bool = True, require_sources: bool =
         _source_metadata(source)
         source_profile(config, source["source_id"])
         _source_paths(source, path.parent, physical_files, check_files=check_files)
-    from curator_pretrain.orchestration.domain_dispatch import comparison_plan
+    from curator_pretrain.orchestration.domain_dispatch import bind_record_recipes, comparison_plan
 
+    for source in config["sources"]:
+        bind_record_recipes(config, source)
     config["resolved_domain_plan"] = comparison_plan(config)
     for entry in config["resolved_domain_plan"]["effective_execution"].values():
         _validate_sections({**config, **entry["settings"]})

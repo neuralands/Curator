@@ -38,7 +38,7 @@ from curator_pretrain.stages.s01_normalize.sublabels import Sublabeler
 from curator_pretrain.stages.s02_curation.dedup import content_id
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Callable, Iterator
 
 
 def source_inventory(source: dict[str, Any]) -> list[dict[str, Any]]:
@@ -138,7 +138,7 @@ def read_jsonl_records(
             row_index += 1
 
 
-def normalize_records(  # noqa: PLR0913
+def normalize_records(
     records: Iterator[tuple[dict[str, Any], Any, RecordIssue | str | None]],
     source: dict[str, Any],
     provenance: dict[str, Any],
@@ -146,14 +146,14 @@ def normalize_records(  # noqa: PLR0913
     *,
     policy: dict[str, Any] | None = None,
     profile: dict[str, Any] | None = None,
-    apply_text_policy: bool = True,
+    transform: Callable[[list[dict]], None] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     policy = policy or {"bare": False, "drop_fields": [], "max_whitespace_run_chars": 128}
     reader_hash = digest(reader_policy(source.get("reader")))
     sublabels = Sublabeler(
         source.get("resolved_sublabel_profile") or resolve_sublabel_profile(source, load_sublabel_profiles())
     )
-    rows, errors = [], []
+    rows, errors, originals = [], [], []
     for locator, record_payload, record_issue in records:
         payload, error = record_payload, record_issue
         if len(rows) + len(errors) >= maximum_records:
@@ -194,6 +194,32 @@ def normalize_records(  # noqa: PLR0913
                 else {}
             ),
         }
+        if source.get("resolved_l0_labels"):
+            from curator_pretrain.registry.l0_annotations import annotation, routes
+
+            base.update(annotation(source, provenance, locator))
+            domains = base["primary_domain"]
+            try:
+                routes(domains)
+            except ContractError:
+                metadata_only = domains == [] and base["trace_l0_domain_status"] == "not_applicable"
+                errors.append(
+                    {
+                        **base,
+                        **sublabels(original, None),
+                        "reason_code": "not_applicable" if metadata_only else "primary_domain_needs_review",
+                        "normalization_outcome": "reject" if metadata_only else "error",
+                    }
+                )
+                continue
+            head = domains[0]
+            recipe = source["record_recipes"][head]
+            base.update(
+                processing_domain=head,
+                trace_domain_recipe=head,
+                trace_domain_recipe_version=recipe["version"],
+                trace_domain_recipe_sha256=recipe["sha256"],
+            )
         text = payload.get(source.get("text_field", "text")) if isinstance(payload, dict) else None
         text = (
             text.decode("utf-8", errors="replace")
@@ -202,8 +228,8 @@ def normalize_records(  # noqa: PLR0913
             if text is not None
             else None
         )
-        base.update(sublabels(original, text))
         if error or not isinstance(payload, dict):
+            base.update(sublabels(original, None))
             errors.append(
                 {
                     **base,
@@ -213,27 +239,26 @@ def normalize_records(  # noqa: PLR0913
             )
             continue
         if text is None:
+            base.update(sublabels(original, None))
             errors.append({**base, "reason_code": "empty_text", "normalization_outcome": "reject"})
             continue
-        if not text.strip():
-            errors.append({**base, "reason_code": "empty_text", "normalization_outcome": "reject"})
-            continue
-        if apply_text_policy:
-            text = limit_whitespace(text, policy["max_whitespace_run_chars"])
-        original_value = payload.get(source.get("id_field", "id"))
-        original_id = original_value
-        original_id = str(original_id) if original_id is not None else None
+        original_value = original.get(source.get("id_field", "id")) if isinstance(original, dict) else None
+        if original_value is None:
+            original_value = payload.get(source.get("id_field", "id"))
+        original_id = str(original_value) if original_value is not None else None
         try:
-            hashed_text = content_id(text)
+            text.encode("utf-8")
             if original_id is not None:
                 original_id.encode("utf-8")
         except UnicodeEncodeError:
+            base["trace_source_record_id"] = None
+            base.update(sublabels(original, None))
             errors.append({**base, "reason_code": "invalid_unicode_fields", "normalization_outcome": "error"})
             continue
         replaced = (
             PROTECTED_COLUMNS
             | L3_ATTRIBUTE_COLUMNS
-            | {"domain", "cluster"}
+            | {"domain", "cluster", "reason_code", "normalization_outcome", "id"}
             | {
                 "eligible_for_training",
                 "normalization_status",
@@ -254,27 +279,41 @@ def normalize_records(  # noqa: PLR0913
                 if key not in replaced and not key.startswith("trace_") and key not in policy["drop_fields"]
             }
         )
+        originals.append(original)
         rows.append(
             {
                 **auxiliary,
                 **base,
-                "level": "L1",
-                "id": hashed_text,
                 "source_id": original_value,
                 "trace_source_record_id": original_id,
-                "trace_source_revision": provenance.get("revision", source.get("revision")),
                 "text": text,
-                "trace_content_hash": hashed_text,
-                "language": source.get("language"),
-                "data_types": source.get("data_types", ["other"]),
-                "trace_processing_profile": profile["name"] if profile else "marin_default",
-                "trace_processing_profile_sha256": profile["policy_sha256"] if profile else None,
-                "trace_keep_fuzzy_duplicates": profile["policy"]["dedup"]["keep_fuzzy_duplicates"]
-                if profile
-                else False,
             }
         )
-    return rows, errors
+
+    if transform is not None:
+        transform(rows)
+    else:
+        for row in rows:
+            row["text"] = limit_whitespace(row["text"], policy["max_whitespace_run_chars"])
+    kept = []
+    for row, original in (
+        (variant, original)
+        for row, original in zip(rows, originals, strict=True)
+        for variant in row.pop("_variants", [row])
+    ):
+        text = row["text"]
+        row.update(sublabels(original, text))
+        row["id"] = row["trace_content_hash"] = content_id(text)
+        decision = row.get("trace_rule_decision")
+        reason = "empty_text" if not text.strip() else None
+        if reason is None and decision and not decision["keep"]:
+            reason = decision["reason_code"]
+        if reason is not None:
+            errors.append({**row, "normalization_outcome": "reject", "reason_code": reason})
+        else:
+            row["level"] = "L1"
+            kept.append(row)
+    return kept, errors
 
 
 def limit_whitespace(text: str, cap: int) -> str:
@@ -298,14 +337,3 @@ def require_normalization_partition(total_bytes: int, target_partition_bytes: in
             "this bounded adapter supports its single-partition path only. Distributed Marin-equivalent repartitioning is pending."
         )
         raise ContractError(msg)
-
-
-def nonempty_text(text: str) -> bool:
-    return bool(text.strip())
-
-
-def cleaned_level(level: str) -> str:
-    if level != "L1":
-        msg = "Cleaning consumes normalized L1; rewriting higher-level data requires reprocessing its gates"
-        raise ContractError(msg)
-    return "L1"

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -73,7 +74,12 @@ class RawObjectRef:
 
 
 def validate_raw_objects(
-    folder: Path, metadata: dict, *, authorized_roots: list[str], verify_bytes: bool = True
+    folder: Path,
+    metadata: dict,
+    *,
+    authorized_roots: list[str],
+    verify_bytes: bool = True,
+    checksum: Callable[[Path], str] = file_sha256,
 ) -> None:
     entries, objects = metadata.get("files", []), metadata.get("raw_objects", [])
     roots = metadata.get("raw_object_roots")
@@ -113,7 +119,7 @@ def validate_raw_objects(
             ref.bytes != entry["bytes"]
             or ref.sha256 != entry["sha256"]
             or path.name != entry["name"]
-            or (verify_bytes and file_sha256(path) != ref.sha256)
+            or (verify_bytes and checksum(path) != ref.sha256)
         ):
             msg = "Referenced raw bytes differ from their sealed source inventory"
             raise ContractError(msg)
@@ -137,7 +143,7 @@ def raw_file_path(folder: Path, entry: dict, metadata: dict | None = None) -> Pa
     return ref.path(metadata["raw_object_roots"])
 
 
-def verify_reference_manifest(folder: Path, manifest: dict) -> None:
+def verify_reference_manifest(folder: Path, manifest: dict, *, checksum: Callable[[Path], str] = file_sha256) -> None:
     if manifest["metadata"].get("raw_storage") is None:
         if manifest["schema_version"] != "1.0":
             msg = "Manifest schema 2.0 currently requires explicit raw object storage"
@@ -150,4 +156,4 @@ def verify_reference_manifest(folder: Path, manifest: dict) -> None:
     if manifest["metadata"].get("raw_objects") != manifest["operation"]["effective_parameters"].get("raw_objects"):
         msg = "Raw object references differ from the declared producer inputs"
         raise ContractError(msg)
-    validate_raw_objects(folder, manifest["metadata"], authorized_roots=roots)
+    validate_raw_objects(folder, manifest["metadata"], authorized_roots=roots, checksum=checksum)

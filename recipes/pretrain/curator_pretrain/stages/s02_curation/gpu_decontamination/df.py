@@ -63,6 +63,29 @@ class DFDropFiles:
         return cudf.concat(values).drop_duplicates() if values else cudf.Series([], dtype="uint64")
 
 
+def _document_hashes(feature_table, bloom, reduction):
+    """Union (document, feature) pairs before they count towards either DF threshold."""
+    import cudf
+
+    levels = {}
+    for block in feature_table.blocks(index_mode=True):
+        pairs = block[bloom.contains(block["hash"].values)][["record", "hash"]].drop_duplicates()
+        if not len(pairs):
+            continue
+        level = 0
+        while level in levels:
+            pairs = cudf.concat([levels.pop(level), pairs], ignore_index=True).drop_duplicates()
+            if reduction == "linear":
+                break
+            level += 1
+        levels[level] = pairs
+    if not levels:
+        return None
+    if len(levels) == 1:
+        return next(iter(levels.values()))
+    return cudf.concat(list(levels.values()), ignore_index=True).drop_duplicates()
+
+
 @dataclass
 class DFSampleStage(ProcessingStage[FileGroupTask, FileGroupTask]):
     policy: dict
@@ -93,7 +116,6 @@ class DFSampleStage(ProcessingStage[FileGroupTask, FileGroupTask]):
         return ["data"], []
 
     def process(self, task: FileGroupTask) -> FileGroupTask:
-        import cudf
         import cupy as cp
         import numpy as np
 
@@ -107,7 +129,7 @@ class DFSampleStage(ProcessingStage[FileGroupTask, FileGroupTask]):
         folder = Path(self.output_folder) / digest(task.data)
         folder.mkdir(parents=True, exist_ok=False)
         for batch in ParquetReaderStage.iter_file_batches(
-            task.data[0], fields=["text", "trace_record_id"], batch_size=64
+            task.data[0], fields=["text", "trace_record_id"], batch_size=self.settings.df_reader_rows
         ):
             if not remaining:
                 break
@@ -117,7 +139,7 @@ class DFSampleStage(ProcessingStage[FileGroupTask, FileGroupTask]):
             remaining -= len(table)
             for part in bounded_tables(table, self.settings.batch_bytes):
                 local = np.arange(ordinal, ordinal + len(part)) < self.policy["common_features"]["source_sample_docs"]
-                nonempty = np.asarray([bool(value) for value in part["text"].to_pylist()])
+                nonempty = np.asarray(pa.compute.binary_length(part["text"]).combine_chunks()) > 0
                 local_docs += int((local & nonempty).sum())
                 global_docs += int(nonempty.sum())
                 plan = pa.table(
@@ -132,14 +154,9 @@ class DFSampleStage(ProcessingStage[FileGroupTask, FileGroupTask]):
                 evidence = folder / f"samples-{len(samples):06d}.parquet"
                 pq.write_table(plan, evidence, compression="zstd")
                 samples.append(str(evidence))
-                unique = None
                 feature_table = DeviceFeatures(part["text"], self.settings)
-                for block in feature_table.blocks(index_mode=True):
-                    values = block[self.bloom.contains(block["hash"].values)][["record", "hash"]]
-                    unique = (
-                        values.drop_duplicates() if unique is None else cudf.concat([unique, values]).drop_duplicates()
-                    )
-                if unique is not None and len(unique):
+                unique = _document_hashes(feature_table, self.bloom, self.settings.df_reduction)
+                if unique is not None:
                     unique["local_df"] = cp.asarray(local, dtype=cp.int64)[unique["record"].values]
                     unique["global_df_contribution"] = 1
                     partial = (
@@ -230,8 +247,15 @@ class DFThresholdStage(ProcessingStage[FileGroupTask, FileGroupTask]):
         )
 
 
-def build_df(  # noqa: C901
-    store: ArtifactStore, references: tuple[ArtifactRef, ...], bloom_path: Path, policy: dict, snapshot: Snapshot
+def build_df(
+    store: ArtifactStore,
+    references: tuple[ArtifactRef, ...],
+    bloom_path: Path,
+    policy: dict,
+    snapshot: Snapshot,
+    *,
+    executor=None,
+    shuffle_pool_bytes: int = 0,
 ) -> DFDropFiles:
     from nemo_curator.backends.ray_actor_pool import RayActorPoolExecutor
     from nemo_curator.pipeline import Pipeline
@@ -276,7 +300,8 @@ def build_df(  # noqa: C901
         ),
         folder / "sample-plan.parquet",
     )
-    executor = RayActorPoolExecutor()
+    if executor is None:
+        executor = RayActorPoolExecutor()
 
     def run(name: str, stage: ProcessingStage, inputs: list[FileGroupTask]) -> list[FileGroupTask]:
         return Pipeline(name=name, stages=[stage]).run(executor=executor, initial_tasks=inputs) or []
@@ -299,6 +324,8 @@ def build_df(  # noqa: C901
     counts = [task for task in partial if task.data]
     settings = policy["gpu"]
     kwargs = {"total_nparts": settings["shuffle_partitions"]} if settings["shuffle_partitions"] else {}
+    if shuffle_pool_bytes:
+        kwargs["rmm_pool_size"] = shuffle_pool_bytes
     grouped = (
         run(
             "marin_gpu_source_df",

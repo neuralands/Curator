@@ -15,7 +15,9 @@
 
 ## 🚀 预训练数据贡献入口 · Pretraining Pipeline
 
-基于 **NeMo Curator + Marin + CLIMB** 的四阶段主流程：**接入 → 清洗、去重与去污 → 质量评分与域构建 → Data Mix**。
+基于 **NeMo Curator + Marin + CLIMB** 的四阶段主流程：**接入与域清洗 → 跨源去重与去污 → 质量评分与域构建 → Data Mix**。
+
+**[查看 L0 → L2 主流程图](recipes/pretrain/assets/main-pipeline.svg)**　默认 `exact_first` 走正式验收路径。[新版三分支 `independent`](recipes/pretrain/POOL_EVAL.md#单独生成-exactfuzzy-和去污属性) 用于诊断，结果保留在 L1。
 
 ### 👉 第一次贡献 L0：[先看操作、规则与陷阱这一页 →](recipes/pretrain/START_HERE.md)
 

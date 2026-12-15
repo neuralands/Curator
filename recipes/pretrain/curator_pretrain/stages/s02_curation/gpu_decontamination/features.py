@@ -48,42 +48,8 @@ class DeviceFeatures:
         if not self.records:
             self.paragraphs, self.total = 0, 0
             return
-        alpha, space = device_unicode()
-
-        def tokenize(fill: bool) -> None:
-            module().get_function("tokenize")(
-                ((self.records + 127) // 128,),
-                (128,),
-                (
-                    self.data,
-                    self.offsets,
-                    np.int64(self.records),
-                    alpha,
-                    np.int64(len(alpha)),
-                    space,
-                    np.int64(len(space)),
-                    np.int32(fill),
-                    self.tc,
-                    self.pc,
-                    self.to,
-                    self.po,
-                    self.starts,
-                    self.ends,
-                    self.alpha,
-                    self.pf,
-                    self.pe,
-                    self.pd,
-                ),
-            )
-
-        tokenize(False)
-        self.to = cp.concatenate((cp.zeros(1, dtype=cp.int64), cp.cumsum(self.tc)))
-        self.po = cp.concatenate((cp.zeros(1, dtype=cp.int64), cp.cumsum(self.pc)))
-        tokens, self.paragraphs = int(self.to[-1].get()), int(self.po[-1].get())
-        self.starts, self.ends = (cp.empty(tokens, dtype=cp.int64) for _ in range(2))
-        self.alpha = cp.empty(tokens, dtype=cp.uint8)
-        self.pf, self.pe, self.pd = (cp.empty(self.paragraphs, dtype=cp.int64) for _ in range(3))
-        tokenize(True)
+        self._find_spans()
+        self.paragraphs = len(self.pf)
         self.ng = cp.zeros(self.records, dtype=cp.uint64)
         counts = cp.zeros(self.paragraphs + self.records, dtype=cp.int64)
         if self.paragraphs:
@@ -102,6 +68,49 @@ class DeviceFeatures:
         if self.total > settings.max_batch_features:
             msg = "GPU feature expansion exceeds batch budget; lower the text batch, never truncate"
             raise ContractError(msg)
+
+    def _find_spans(self) -> None:
+        import cupy as cp
+        import numpy as np
+
+        size = self.data.size
+        if not size:
+            self.pf = self.pe = self.pd = self.starts = self.ends = cp.empty(0, dtype=cp.int64)
+            self.alpha = cp.empty(0, dtype=cp.uint8)
+            return
+        alpha, space = device_unicode()
+        flags = cp.empty(size, dtype=cp.uint8)
+        boundary = cp.empty_like(flags)
+        threads = 256
+        grid = ((size + threads - 1) // threads,)
+        module().get_function("classify_bytes")(
+            grid,
+            (threads,),
+            (self.data, np.int64(size), alpha, np.int64(len(alpha)), space, np.int64(len(space)), flags),
+        )
+        module().get_function("document_edges")(
+            ((self.records + threads - 1) // threads,),
+            (threads,),
+            (self.offsets, np.int64(self.records), flags),
+        )
+        module().get_function("boundaries")(grid, (threads,), (self.data, flags, np.int64(size), boundary))
+        self.starts = cp.flatnonzero(boundary & 1)
+        self.ends = cp.flatnonzero(boundary & 2) + 1
+        paragraph_starts = cp.flatnonzero(boundary & 4)
+        del boundary
+        # Unsigned prefix differences stay exact for any individual token <4 GiB.
+        letters = cp.cumsum((flags & 2) != 0, dtype=cp.uint64 if size >= 2**32 else cp.uint32)
+        before = letters[self.starts] - ((flags[self.starts] & 2) != 0)
+        self.alpha = (letters[self.ends - 1] != before).astype(cp.uint8)
+        self.to = cp.searchsorted(self.starts, self.offsets)
+        self.tc = cp.diff(self.to)
+        self.po = cp.searchsorted(paragraph_starts, self.offsets)
+        self.pc = cp.diff(self.po)
+        self.pf = cp.searchsorted(self.starts, paragraph_starts)
+        self.pe = (
+            cp.concatenate((self.pf[1:], cp.asarray([len(self.starts)], dtype=cp.int64))) if len(self.pf) else self.pf
+        )
+        self.pd = cp.searchsorted(self.offsets, paragraph_starts, side="right") - 1
 
     def blocks(self, *, index_mode: bool) -> Iterator[cudf.DataFrame]:
         import cudf

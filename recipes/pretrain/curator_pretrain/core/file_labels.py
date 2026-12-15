@@ -142,7 +142,12 @@ def _projection(
         table = pa.Table.from_pylist([{key: target.file_row[key] for key in sorted(target.file_row)}])
         return table.schema, iter(table.to_batches()), "file"
     parquet = pq.ParquetFile(_confined(folder, target.relative))
-    columns = [name for name in parquet.schema_arrow.names if name not in PAYLOAD_COLUMNS]
+    names = parquet.schema_arrow.names
+    if len(set(names)) != len(names):
+        parquet.close()
+        msg = f"Ambiguous duplicate physical columns in sealed label target {target.relative}"
+        raise ContractError(msg)
+    columns = [name for name in names if name not in PAYLOAD_COLUMNS]
     if columns:
         schema = pa.schema([parquet.schema_arrow.field(name) for name in columns])
 
@@ -156,6 +161,35 @@ def _projection(
     parquet.close()
     table = pa.table({"target_path": [target.relative], "target_sha256": [target.sha256]})
     return table.schema, iter(table.to_batches()), "file"
+
+
+_LABEL_GROUP_ROWS = 1024
+_LABEL_BUFFER_BYTES = 4 * 1024 * 1024
+
+
+def _write_label_groups(writer: pq.ParquetWriter, batches: Iterator[pa.RecordBatch], batch_rows: int) -> int:
+    """Keep decoding bounded independently of the label-only Parquet row groups."""
+    pending: list[pa.RecordBatch] = []
+    rows = size = count = 0
+    for batch in batches:
+        for offset in range(0, batch.num_rows, batch_rows):
+            piece = batch.slice(offset, batch_rows)
+            # Slices can pin their backing buffers, including variable-width columns.
+            retained = piece.get_total_buffer_size()
+            if pending and (size + retained > _LABEL_BUFFER_BYTES or rows + piece.num_rows > _LABEL_GROUP_ROWS):
+                writer.write_table(pa.Table.from_batches(pending), row_group_size=_LABEL_GROUP_ROWS)
+                pending.clear()
+                rows = size = 0
+            if piece.num_rows >= _LABEL_GROUP_ROWS or retained >= _LABEL_BUFFER_BYTES:
+                writer.write_batch(piece, row_group_size=_LABEL_GROUP_ROWS)
+            else:
+                pending.append(piece)
+                rows += piece.num_rows
+                size += retained
+            count += piece.num_rows
+    if pending:
+        writer.write_table(pa.Table.from_batches(pending), row_group_size=_LABEL_GROUP_ROWS)
+    return count
 
 
 def write_file_labels(folder: Path, metadata: dict, artifact_id: str, *, batch_rows: int) -> None:
@@ -177,14 +211,8 @@ def write_file_labels(folder: Path, metadata: dict, artifact_id: str, *, batch_r
             path = _confined(folder, relative)
             path.parent.mkdir(parents=True, exist_ok=True)
             schema = schema.with_metadata({CONTEXT_KEY: canonical_json(_context(target, metadata, artifact_id, mode))})
-            count = 0
             with path.open("xb") as destination, pq.ParquetWriter(destination, schema, compression="zstd") as writer:
-                for batch in batches:
-                    # Bound even sources with large or unequal physical row groups.
-                    for offset in range(0, batch.num_rows, batch_rows):
-                        piece = batch.slice(offset, batch_rows)
-                        writer.write_batch(piece)
-                        count += piece.num_rows
+                count = _write_label_groups(writer, batches, batch_rows)
             buffered.append(
                 {
                     "target_path": target.relative,

@@ -40,8 +40,11 @@ class EvidenceIndex:
         return self
 
     def add(self, cohort: str, records: Iterable[tuple[str, str, int | None]]) -> None:
+        self.add_cohorts((cohort, identity, row_hash, flag) for identity, row_hash, flag in records)
+
+    def add_cohorts(self, records: Iterable[tuple[str, str, str, int | None]]) -> None:
         def checked() -> Iterable[tuple[str, str, str, int | None]]:
-            for identity, row_hash, flag in records:
+            for cohort, identity, row_hash, flag in records:
                 if not isinstance(identity, str) or not identity:
                     msg = "Record evidence requires nonempty string identities"
                     raise ContractError(msg)

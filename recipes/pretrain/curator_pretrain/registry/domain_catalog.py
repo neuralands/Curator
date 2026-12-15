@@ -17,7 +17,7 @@ if TYPE_CHECKING:
     from curator_pretrain.orchestration.pipeline import MainPipeline
 
 DOMAIN_KEYS = frozenset({"web", "math", "code", "agentic", "reasoning", "long_context"})
-STEPS = frozenset({"ingest", "normalize", "source_exact", "clean", "dedup", "decontam"})
+STEPS = frozenset({"ingest", "normalize", "source_exact", "dedup", "decontam"})
 ROOT = Path(__file__).resolve().parents[1] / "domain_recipes"
 
 
@@ -169,6 +169,9 @@ def load_recipe(name: str, version: str = "1") -> dict:
             "allowed_run_overrides",
         },
     )
+    if "clean" in blob["steps"]:
+        msg = f"{name}: migrate steps.clean into extensions.cleaner, after_clean or rules in the L1 recipe"
+        raise ContractError(msg)
     if blob["name"] != name or blob["version"] != version or set(blob["steps"]) - STEPS:
         msg = "Domain recipe identity/version or step names disagree"
         raise ContractError(msg)
@@ -234,6 +237,8 @@ def load_recipe(name: str, version: str = "1") -> dict:
 
 def bind_domain(source: dict) -> dict:
     route = source.get("processing_domain")
+    if source.get("annotation_routes"):
+        route = source["annotation_routes"][0]
     if route is None:
         choices = set(source.get("data_types", [])) & DOMAIN_KEYS
         if len(choices) != 1:
@@ -267,8 +272,49 @@ def execute_step(pipeline: MainPipeline, recipe: dict, step: str, **kwargs: obje
     if not isinstance(result, ArtifactRef):
         msg = "Domain step must return a published ArtifactRef through the shared transaction"
         raise ContractError(msg)
-    metadata = pipeline.store.verify(result)["metadata"]
+    manifest = pipeline.store.verify(result)
+    metadata = manifest["metadata"]
+    if step == "source_exact" and kwargs.get("mark_only"):
+        if (
+            metadata.get("processing_role") != "exact_detection"
+            or metadata.get("selection_status") != "pending"
+            or manifest["inputs"] != [kwargs["parent"].to_dict()]
+            or metadata.get("level") != "L1"
+        ):
+            raise ContractError("Fused selection expects an unselected Exact result bound to the source")
+        return result
+    if step == "normalize" and kwargs.get("phase") == "prepare":
+        if (
+            metadata.get("level") != "L1"
+            or metadata.get("normalization_order_status") != "pending"
+            or metadata.get("raw_parent_artifact_id") != kwargs["parent"].artifact_id
+            or metadata.get("eligible_for_training") is not False
+        ):
+            raise ContractError("Prepared source must bind its raw parent and await Source Exact and ordering")
+        return result
+    if (step == "dedup" and kwargs.get("fuzzy_only")) or (step == "decontam" and kwargs.get("attributes_only")):
+        role = "dedup_detection" if step == "dedup" else "decontamination_detection"
+        if (
+            metadata.get("level") != "L1"
+            or metadata.get("processing_role") != role
+            or metadata.get("selection_status") != "pending"
+            or metadata.get("eligible_for_training") is not False
+            or manifest["counts"]["data"] != pipeline.store.verify(kwargs["parent"])["counts"]["data"]
+        ):
+            raise ContractError("Independent detector must cover its entire unselected input")
+        return result
+    if step == "normalize":
+        from curator_pretrain.registry.l1_plan import require_ordered_source
+
+        require_ordered_source(
+            manifest, pipeline.config["resolved_domain_plan"]["source_l1"][kwargs["source"]["source_id"]]
+        )
     expected = "L0" if step == "ingest" else "L2" if step == "decontam" else "L1"
+    if step == "decontam" and getattr(pipeline, "scoped_evaluation", {}).get("status") == "partial":
+        expected = "L1"
+        if not metadata.get("diagnostic_only"):
+            msg = "Partial Eval can only return a diagnostic artifact"
+            raise ContractError(msg)
     if metadata.get("level") != expected or (
         step == "dedup"
         and (

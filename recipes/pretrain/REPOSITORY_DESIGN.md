@@ -1,10 +1,12 @@
 # 仓库设计与贡献代码位置
 
+[比较清单](curator_pretrain/registry/comparison_pool.py)冻结候选和历史成员。[评测策略](curator_pretrain/registry/domain_eval.py)解析公共与各域清单。[保护组](curator_pretrain/orchestration/protection_groups.py)按实际记录分组，返回各域产物与等待状态。[执行示例](POOL_EVAL.md)。
+
 ## 六域完整配方与实际 DAG
 
 `curator_pretrain/domain_recipes/` 是已落地的配置包：`default/l0`、`default/l1`、`default/l2` 定义六个组合步骤，六域 manifest 固定继承；各域分别维护参数、环境、验收和 GUIDE。[_template](curator_pretrain/domain_recipes/_template/DOMAIN_CONTRIBUTOR_TEMPLATE.md) 不可路由。[domain_catalog.py](curator_pretrain/registry/domain_catalog.py) 解析继承/源码身份，[domain_dispatch.py](curator_pretrain/orchestration/domain_dispatch.py) 解析比较政策与有效配置，[pipeline_graph.py](curator_pretrain/orchestration/pipeline_graph.py) 实际调用步骤。`domain_views.py` 输出完整、未改行的派生域视图；这是分类视图，不是把其他域登记为拒绝数据。
 
-源内 Exact 在 L1；全局 Exact 覆盖全部域，再进入显式 pool/domain Fuzzy 拓扑与 Decontam。L3 仍共享 `s03_quality_domains/`；Data Mix 统一命名为 `s03_data_mix/`（保留旧 Python 导入别名）。目录前缀是模块名称，不赋予层级；L4 本轮暂缓。共享算法仍唯一实现，不复制六份 Reader/执行器。参数单一权威位置及支持/验收边界见 [DOMAIN_RECIPES](DOMAIN_RECIPES.md)。
+L0 → L1 包含域清洗与源内 Exact。[默认流程](curator_pretrain/orchestration/pipeline_graph.py)先选全局 Exact 代表，再做 Fuzzy 和去污。[三分支诊断](curator_pretrain/orchestration/independent_graph.py)分别生成属性，最后由 [independent_selection.py](curator_pretrain/stages/s02_curation/independent_selection.py) 核对代表和保护范围。L3 仍共享 `s03_quality_domains/`；Data Mix 统一命名为 `s03_data_mix/`（保留旧 Python 导入别名）。目录前缀是模块名称，不赋予层级；L4 本轮暂缓。共享算法仍唯一实现，不复制六份 Reader/执行器。参数单一权威位置及支持/验收边界见 [DOMAIN_RECIPES](DOMAIN_RECIPES.md)。
 
 当前新增实现位于 stages/s02_curation/native_dedup.py、native_policy.py、domain_rules/ 和 gpu_decontamination/。NeMo维持执行框架；GPU去污仅补缺少的计算。Substring通过现有registry接入，未选择时不运行。新依赖与验收边界见[环境](ENVIRONMENT.md)、[GPU去污](GPU_DECONTAMINATION.md)。
 
@@ -43,8 +45,8 @@ recipes/pretrain/
     ├── shared/                 # 真正跨阶段共用的小型适配
     ├── _vendor/                # 已有：固定参考版本的必要语义内核
     └── stages/                 # 按业务阶段组织适配与调用
-        ├── s01_normalize/      # L0 接入、来源正文构造、normalize → L1
-        ├── s02_curation/       # 清洗、跨源去重、去污 → L2
+        ├── s01_normalize/      # L0 接入、来源正文构造、域清洗、源内 Exact 与排序 → L1
+        ├── s02_curation/       # 跨源去重、去污、代表核验 → 正式 L2 或 L1 诊断
         ├── s03_quality_domains/ # 评分、分桶、聚类和 20 域 → L3 正文
         └── s03_data_mix/       # L3 分词、库存、CLIMB 配比搜索
 ```
@@ -72,8 +74,8 @@ recipes/pretrain/
 | `registry/` | 保存“组件名＋版本＋接入位置 → 工厂函数、参数定义、默认值”的目录，供配置选择 | 当前为 [extensions.py](curator_pretrain/registry/extensions.py)。这里称作 tool bank；它是组件登记表，不是另一套计算引擎，也不是把算法都复制进来的目录。 |
 | `shared/` | 放确实跨阶段使用、且不属于契约、工程执行或某个阶段的小型适配 | 目前包含统一路径 `paths.py` 和 Arrow 物理字段视图 `arrow.py`。I/O、资源与执行器兼容控制明确归 infra；不能因为被多处调用就全部塞进 shared。 |
 | `_vendor/` | 保存来源转换和去污的固定参考内核；旧Marin Dedup只供明确的legacy对照，默认去重由NeMo原生执行 | 已有 [marin_sources.py](curator_pretrain/_vendor/marin_sources.py)、[marin_cluster.py](curator_pretrain/_vendor/marin_cluster.py)、[marin_decon.py](curator_pretrain/_vendor/marin_decon.py)。保留来源、版本和许可信息，改变参考行为须显式版本化。 |
-| `stages/s01_normalize/` | 封存 L0、读取原字段和位置、先构造正文，再 normalize、内容哈希和源内 exact，发布 L1 | [source_readers.py](curator_pretrain/stages/s01_normalize/source_readers.py)、[raw_formats.py](curator_pretrain/stages/s01_normalize/raw_formats.py)、[source_preparation.py](curator_pretrain/stages/s01_normalize/source_preparation.py)、[source_recipes.py](curator_pretrain/registry/source_recipes.py)、[source_adapter.py](curator_pretrain/stages/s01_normalize/source_adapter.py)、[l0_import.py](curator_pretrain/stages/s01_normalize/l0_import.py)。 |
-| `stages/s02_curation/` | 清洗及规则判断；固定参考 Pool 下跨源 exact/fuzzy；固定 eval 下去污，完整通过后发布 L2 | [rules.py](curator_pretrain/stages/s02_curation/rules.py)、[marin_nemo.py](curator_pretrain/stages/s02_curation/marin_nemo.py)、[dedup.py](curator_pretrain/stages/s02_curation/dedup.py)、[decontamination.py](curator_pretrain/stages/s02_curation/decontamination.py)、[evaluation_references.py](curator_pretrain/stages/s02_curation/evaluation_references.py)。来源 Stage、清洗 Stage、共享选择 Stage 和通用 I/O 分别归入对应阶段及 infra；`stages/common/native_stages.py` 仅保留旧接口导出。 |
+| `stages/s01_normalize/` | 封存 L0、读取原字段和位置、正文构造、归一化、域清洗、内容哈希和源内 Exact，排序发布 L1 | [rules.py](curator_pretrain/stages/s01_normalize/rules.py)、[source_readers.py](curator_pretrain/stages/s01_normalize/source_readers.py)、[raw_formats.py](curator_pretrain/stages/s01_normalize/raw_formats.py)、[source_preparation.py](curator_pretrain/stages/s01_normalize/source_preparation.py)、[source_recipes.py](curator_pretrain/registry/source_recipes.py)、[source_adapter.py](curator_pretrain/stages/s01_normalize/source_adapter.py)、[l0_import.py](curator_pretrain/stages/s01_normalize/l0_import.py)。 |
+| `stages/s02_curation/` | 固定参考 Pool 下跨源 exact/fuzzy；固定 eval 下去污，完整通过后发布 L2 | [marin_nemo.py](curator_pretrain/stages/s02_curation/marin_nemo.py)、[dedup.py](curator_pretrain/stages/s02_curation/dedup.py)、[decontamination.py](curator_pretrain/stages/s02_curation/decontamination.py)、[evaluation_references.py](curator_pretrain/stages/s02_curation/evaluation_references.py)。来源 Stage、清洗 Stage、共享选择 Stage 和通用 I/O 分别归入对应阶段及 infra；`stages/common/native_stages.py` 仅保留旧接口导出。 |
 | `stages/s03_quality_domains/` | 从固定 L2 生成评分/分桶和聚类/域属性，再联合为 L3 正文 | 当前相关代码是 [quality.py](curator_pretrain/stages/s03_quality_domains/quality.py)、[model_configuration.py](curator_pretrain/stages/s03_quality_domains/model_configuration.py)、[_vendor/marin_cluster.py](curator_pretrain/_vendor/marin_cluster.py)，以及产物契约；正式模型和域构建执行仍需接入和验收。 |
 | `stages/s03_data_mix/` | 从 L3 正文派生 Qwen token 表；按 20 域库存提出权重；定义 Proxy 实验、评测目标、预测和选配方 | [mix.py](curator_pretrain/stages/s03_data_mix/mix.py)、[workflow_mapping.py](curator_pretrain/stages/s03_data_mix/workflow_mapping.py)、[workflow_index.py](curator_pretrain/stages/s03_data_mix/workflow_index.py)。trial 定义属于阶段④，执行队列 [proxy_dispatch.py](curator_pretrain/infra/proxy_dispatch.py) 归 infra。现有库存/溯源及调度基础不等于训练评测已接通；实际后端仍待验收。 |
 
@@ -87,7 +89,7 @@ recipes/pretrain/
 
 | Infra 范围 | 当前代码位置 | 与其他模块的边界 |
 | --- | --- | --- |
-| 批量读取、写入与分片 | [artifact_io.py](curator_pretrain/infra/artifact_io.py)、[curator_stages.py](curator_pretrain/stages/common/native_stages.py)、[source_readers.py](curator_pretrain/stages/s01_normalize/source_readers.py)、[fragments.py](curator_pretrain/infra/fragments.py) 的工程部分 | 批大小、并发 Writer、分片回执等可归 infra；原始格式的正文提取、来源定位语义与 normalize 仍属于阶段①，清洗和匹配规则属于阶段②。继续复用 NeMo Reader/Writer。 |
+| 批量读取、写入与分片 | [artifact_io.py](curator_pretrain/infra/artifact_io.py)、[curator_stages.py](curator_pretrain/stages/common/native_stages.py)、[source_readers.py](curator_pretrain/stages/s01_normalize/source_readers.py)、[fragments.py](curator_pretrain/infra/fragments.py) 的工程部分 | 批大小、并发 Writer、分片回执等可归 infra；原始格式的正文提取、来源定位语义与 normalize 仍属于阶段①，域清洗同属阶段①，跨源匹配规则属于阶段②。继续复用 NeMo Reader/Writer。 |
 | 资源与执行器接入 | [runtime.py](curator_pretrain/infra/runtime.py)、[scaling.py](curator_pretrain/infra/scaling.py)及现有 NeMo Stage 的资源声明 | infra 适配 NeMo `Resources` 和既有 Ray/Xenna 执行器，不重建集群调度器；业务 DAG 顺序和依赖阻塞由 orchestration 决定。 |
 | 并发占用与故障恢复 | [execution_journal.py](curator_pretrain/infra/execution_journal.py)、[fragment_recovery.py](curator_pretrain/infra/fragment_recovery.py)，以及 [orchestration.py](curator_pretrain/infra/operation_runner.py) 的执行控制部分 | 锁、占用、回执恢复和重试机制归 infra；哪些请求允许复用、产物身份及提交是否有效由 core 判断。已有复用模块需按此边界拆分。 |
 | 多节点独立 trial 队列 | [proxy_dispatch.py](curator_pretrain/infra/proxy_dispatch.py) | infra 接收冻结的 trial，处理资源、排队、超时和失败隔离；阶段④提供训练/评测适配与实验定义，core 校验报告。单个 trial 可连续 train→evaluate，不等待所有 trial 的训练阶段结束。当前调度基础不代表真实训练评测后端已验收。 |
@@ -101,12 +103,12 @@ Infra 贡献交付瓶颈基线、有效工程参数、性能范围、结果一�
 
 主体数据路径：
 
-1. **L0 → L1（阶段①）**：保留上游原件；读取原字段、建立位置；按来源过滤和构造正文；normalize、内容 ID、源内 exact。构造正文必须早于非空检查和源内 exact。
-2. **L1 → L2（阶段②）**：清洗 → 固定参考 Pool 下跨源去重 → 固定实际 eval 去污。只清洗或只去重仍是 L1；L2 没有项目 quality、cluster/domain 和训练 token 表。
+1. **L0 → L1（阶段①）** 从上游原件定位记录，按来源构造正文、归一化、域清洗和非空检查，更新内容哈希，再按源内 Exact 政策筛选并排序。每个来源只发布一次正式 L1。
+2. **L1 → L2（阶段②）** 默认在固定比较池中去重，再按保护范围去污。正式 L2 保持未评分、未聚类、未分词。[三分支诊断](POOL_EVAL.md#单独生成-exactfuzzy-和去污属性)在域清洗后分支，结果停在 L1。
 3. **L2 → L3 正文（阶段③）**：评分与 percentile 分桶、Marin 式聚类并合并到 20 域，分别保存属性，齐备后联合为 L3。单路属性不单独升级数据层级。
 4. **L3 正文 → L3 tokenized 与 Mix（阶段④）**：保留正文版，另存 Qwen tokenized Parquet；随后按 CLIMB 的候选采样 → Proxy 训练 → 评测 → Predictor/选择循环。训练需要的 `.bin/.idx` 仅是可重建派生缓存。专项 L4 另有验收，分词不会自动升级。
 
-新清洗方法是同一冻结 L1 上的 A/B 分支，两臂分别走相同后处理；不是插入主线的另一个串行阶段。改变正文构造或 normalize 时则从同一 L0 分支。具体流程见 [贡献路线 B](README.md#路线-b从同一个-l1-贡献新的清洗方法与候选数据)。
+新清洗方法从同一冻结 L0 分出 A/B 两组，各自产出 L1，固定同一套后处理参数与比较范围。具体流程见[贡献路线 B](README.md#路线-b从同一个-l1-贡献新的清洗方法与候选数据)。
 
 模块依赖应遵守以下规则：
 
@@ -136,7 +138,7 @@ Infra 贡献交付瓶颈基线、有效工程参数、性能范围、结果一�
 
 DF 是 document frequency，即某个匹配特征出现于多少篇文档；同一文档内重复出现只计一次。这里用于**阶段②去污**：找出语料里普遍存在的公共表达，在污染匹配时屏蔽这些特征，减少模板文字造成的误判。它不删除正文，也不是质量评分。
 
-去污在 dedup 后执行，但 DF 的取样输入回溯到**清洗和选择之前的冻结 normalize L1 视图**。当前实现按来源的 normalize 分片顺序、片内行顺序取前缀，不能换成清洗后数据或随机抽样。按标签重新排序、合并或拆分文件，可能改变抽样文档、DF 和公共特征屏蔽集合，因此不能一律当作纯速度优化。
+两条路线均从正式 L1 定位**冻结的归一化 DF 基线**。清洗配方变化时，由 [df_views.py](curator_pretrain/stages/s01_normalize/df_views.py) 从同一 L0 重建基线。当前实现按来源的 normalize 分片顺序、片内行顺序取前缀，不能换成清洗后数据或随机抽样。按标签重新排序、合并或拆分文件，可能改变抽样文档、DF 和公共特征屏蔽集合，因此不能一律当作纯速度优化。
 
 相关现有实现是 [decontamination.py](curator_pretrain/stages/s02_curation/decontamination.py) 的 `normalized_df_inputs`、`common_feature_drop_sets`，主线调用在 [pipeline.py](curator_pretrain/orchestration/pipeline.py)，输入证据检查在 [boundaries.py](curator_pretrain/core/boundaries.py)。参数位于 [阶段② JSON](configs/stages/02-clean-dedup-decontam.json) 的 `parameters.decontamination.common_features`，逐项定义见 [阶段②参数](parameters/02-clean-dedup-decontam.md)。有代码不代表跨布局和生产规模对照已经完成。
 
@@ -148,7 +150,7 @@ DF 是 document frequency，即某个匹配特征出现于多少篇文档；同�
 | --- | --- | --- |
 | 新数据、复用已有来源配方 | 通常只交付仓库外的运行配置和原始数据引用；有通用价值的新来源绑定才更新 [source-recipes.json](configs/sources/source-recipes.json) / [marin-profiles.json](configs/sources/marin-profiles.json) | 走 [路线 A](README.md#路线-a贡献一个新数据集)，填写真实来源、版本、字段和标签，不提交原始数据、路径私有配置、缓存或运行结果。 |
 | 新正文构造/来源过滤 | [source_preparation.py](curator_pretrain/stages/s01_normalize/source_preparation.py) 或 recipe 包内新具名组件模块；配方在 [source-recipes.json](configs/sources/source-recipes.json)，模式校验在 [source_recipes.py](curator_pretrain/registry/source_recipes.py) | 优先复用多输入 NeMo `Modify`；选择 `source_prepare` 组件，由逐来源配方绑定，不能全局覆盖所有来源。按 [SOURCE_RECIPES](SOURCE_RECIPES.md#如何贡献或修改来源适配)逐条对照参考分支。 |
-| 新 Cleaner、清洗规则或方法实验 | recipe 包内新组件模块，通过 [extensions.py](curator_pretrain/registry/extensions.py) 登记；规则适配见 [rules.py](curator_pretrain/stages/s02_curation/rules.py) | [路线 B](README.md#路线-b从同一个-l1-贡献新的清洗方法与候选数据)定义 A/B；[组件接口](README.md#component-interfaces)接入 `cleaner` / `after_clean` / `rules`。保留全部记录，由主线留存排除决定。 |
+| 新 Cleaner、清洗规则或方法实验 | recipe 包内新组件模块，通过 [extensions.py](curator_pretrain/registry/extensions.py) 登记；规则适配见 [rules.py](curator_pretrain/stages/s01_normalize/rules.py) | [路线 B](README.md#路线-b从同一个-l1-贡献新的清洗方法与候选数据)定义 A/B；[组件接口](README.md#component-interfaces)接入 `cleaner` / `after_clean` / `rules`。保留全部记录，由主线留存排除决定。 |
 | Dedup / Decontam 改进 | [marin_nemo.py](curator_pretrain/stages/s02_curation/marin_nemo.py)、[dedup.py](curator_pretrain/stages/s02_curation/dedup.py)、[decontamination.py](curator_pretrain/stages/s02_curation/decontamination.py)，必要时补 [curator_stages.py](curator_pretrain/stages/common/native_stages.py)；参数改阶段②文件并补定义 | 内置工作流已有接线；任意替换组件的同名 slot 目前仅可登记，须补实际主线调用和证据，不能只改注册表。保持固定 Pool/eval、DF 布局与来源例外。 |
 | Eval 材料/去污参考适配 | [eval_catalog.py](curator_pretrain/registry/eval_catalog.py)、[evaluation_references.py](curator_pretrain/stages/s02_curation/evaluation_references.py)及 [联合目录](configs/decontamination-union-catalog.json) | 交付原件与 SHA、独立参考 Parquet、固定 split/版本和覆盖证据，见 [EVAL_BENCH](EVAL_BENCH.md)。参考表禁止进入训练采样池。 |
 | 评分、聚类、tokenizer 或 Mix | 阶段③相关 `quality.py` / 聚类内核；阶段④相关 `mix.py` / `workflow_mapping.py` / `workflow_index.py`；默认资产和参数见阶段③④配置 | 当前相应可替换 slot 为预留接口。实现者还须补 NeMo 调用、结果提交和层级边界；真实模型/训练评测另行验证，不将这些计算塞进 Cleaner。 |

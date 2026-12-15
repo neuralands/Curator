@@ -1,5 +1,7 @@
 # 自动复用、依赖节点与 L0 下载接入
 
+`run --until clean` 合流已完成清洗的正式 L1。新清洗方法从同一 L0 启动。部分完成的运行在 `domain_results` 返回各域发布引用和等待节点。[比较范围及分域恢复](POOL_EVAL.md)
+
 Domain 继承链、步骤源码、有效参数/逐项来源、环境增量及最终锁进入执行身份。域任务使用不可变的有效配置，不修改并行节点的配置。L2 政策变更不改写已有 L0；显式 `--from-l0` 继续核验并复用原资产。共享实现变更仍可能保守失效，不能声称所有变化都能细粒度复用。
 
 新原生Dedup和CPU/CUDA去污的代码、后端、参数及参考资产分别进入身份。CUDA源码/Unicode表随代码封存；CPU向量不能授予GPU缓存已验证资格。DF复用需相同冻结来源视图、样本成员、Bloom和drop政策；仅改变mark子集不缩小准备范围。参考资产随正式去污产物保存，不以scratch存在代替验收。
@@ -33,7 +35,7 @@ python -m curator_pretrain cache-explain --root /absolute/path/tracking --run-id
 
 每次命中都执行实际 `ArtifactStore.verify`、生产 application 绑定和当前层级发布检查。partial 属性不能满足完整步骤缓存。坏候选保留并记录原因；输入仍合法时才可建立新产物重算。产物已发布、索引未登记时，使用封存的请求记录找到并验证原产物，再补登记；索引不能先于发布。运行期间配置、已记录源码或依赖漂移会阻止发布。
 
-主线显式声明来源的 ingest → normalize → clean，再合流到参考 Pool、dedup 和 Eval/decontam。下游缺少 Pool/Eval 时，记录 `missing_input/eval_unsealed`，保留已完成的独立上游产物；依赖它的节点保持 blocked。失败不会转成成功，目标只有全部依赖完成才满足。JSON 的 `target_satisfied=false` 时，CLI 失败退出码为 2、阻塞为 3。单独 `preflight --until decontam` 仍检查整个目标；正式 run 会先预检可独立执行的上游，再在相应节点检查下游门槛。
+每个来源从封存 L0 读取原件，依次完成来源转换、Normalize 与 Domain Cleaning、源内 Exact、筛选和排序，只发布一次正式 L1。`--until clean` 合流各来源已完成的 L1。下游按冻结的比较池、去重范围和分域 Eval 生产属性与决定。`exact_first` 和 `independent` 的依赖关系及准入范围见[比较池与分域 Eval](POOL_EVAL.md)。下游缺少 Pool/Eval 时，记录 `missing_input/eval_unsealed`，保留已完成的独立上游产物；依赖它的节点保持 blocked。失败不会转成成功，目标只有全部依赖完成才满足。JSON 的 `target_satisfied=false` 时，CLI 失败退出码为 2、阻塞为 3。单独 `preflight --until decontam` 仍检查整个目标；正式 run 会先预检可独立执行的上游，再在相应节点检查下游门槛。
 
 L0–L4、L2 无评分/聚类、同一完整 L2 的 L3 联合属性以及训练准入规则均保持不变。没有实际封存 Eval 时不发布正式 L2。
 
@@ -43,6 +45,9 @@ L0–L4、L2 无评分/聚类、同一完整 L2 的 L3 联合属性以及训练�
 
 | 参数 | 定义、单位、默认及调整影响 |
 | --- | --- |
+| `input_verification` | 默认 `operation`。同一操作反复读取直接父产物可复用清单。`call` 用于逐次重验，`run` 另允许同一协调器跨操作复用封存文件哈希。完整审计与时间戳精度规则见[参数说明](PARAMETERS.md#输入完整性检查)。 |
+| `reuse_df_driver` | 布尔值，默认 `false`。启用时一次 GPU DF 构建里的抽样、聚合与阈值处理共用一个独占的 Actor Pool 驱动连接。各 Stage 自己归还执行资源。异常会终止这次连接的复用。Xenna 与其他原生调用仍按原会话锁执行。 |
+| `parallel_domain_views` | 布尔值，默认 `false`。在独立属性路径设为 `true` 时，可提前构建各域视图并完成其提交校验。需要 Ray 的读取或写入、Fuzzy 和去污仍遵循原生会话锁；对照两种设置需核对每域父引用、代表和去污决定。 |
 | `cache_mode` | `verified/refresh/off`，默认 verified；决定是否查验复用、强制新算或关闭跨 run 缓存，不改变层级验收。CLI 显式值覆盖配置。 |
 | `claim_wait_timeout_s` | 等待另一 owner 释放的最长时间，秒，有限实数 ≥0，默认 30；0 表示立即报告忙碌，超时不代表 owner 已死亡。 |
 | `poll_interval_s` | 等待所有权/依赖完成的查询间隔，秒，正有限实数，默认 0.5；减小会增加共享盘和控制面请求。 |
@@ -82,6 +87,8 @@ python -m curator_pretrain import-l0 --config /absolute/path/run.json --source-i
 重试或严格 resume 只采纳与当前计划完全一致的旧 attempt。verified 模式还可恢复同一请求未发布 application 的完整分片；refresh/off 不使用别的 application 的检查点，仍可恢复本次 application 的有限重试。已发布 application 的旧 fragments 不作为强制新算的捷径。payload SHA、行数、父版本、task/channel 和 producer 均核对；缺通道或坏 payload 的 task 重跑，同一 attempt 的重复或未知身份拒绝，不同 attempt 的完整结果不一致时也拒绝。采纳生成当前 attempt 的新回执，`adopted_from` 内保存旧回执内容、SHA 和 producer 身份；旧回执不改写。只有完整 cohort 和所有必需通道通过后才发布。`status.partition_attempts` 给出每次 planned/adopted/pending 数量。
 
 所有层级和来源的新产物，每个原件/Parquet 分片都另写一份独立标签，镜像到 `labels/`，绑定文件 SHA 和所属 artifact；`file_label_index.parquet` 仅作总目录。L0 同时保留 `source_labels.parquet`，原件不插字段；引用模式不在外部原件目录写标签。L1/L2 正文和排除表保留逐条来源标签；decision 绑定其输入层级、父 artifact 和 manifest SHA；lineage 绑定实际输入/输出和输出通道。`trace` 同时返回逐文件标签路径，并可回到 L0 原文件及 locator。缺标签、错配文件、错父版本、重复 ID、漏行或静默改标签均拒绝。[协议、刷新与历史版本](FILE_LABELS.md)。
+
+默认使用本次运行的封存文件校验记录跨操作复用 SHA-256。提交前仍完整校验直接父产物，重新启动会重新验算。可在配置中选择逐次检查，详见[校验范围与计数](PARAMETERS.md)。
 
 L0–L2 的身份/覆盖/selection/source-view 验收改为分批读取和一次性磁盘索引，不在 driver 保留全量 ID/dict。`artifact_io.sqlite_cache_kib` 控制单协调器校验缓存；索引是可丢弃 scratch，不是分布式锁。SHA 校验没有跳过，run 的 `verification_io` 报告成功校验调用、payload 字节数和累计耗时。此计量不等于整个作业的磁盘读盘量。
 

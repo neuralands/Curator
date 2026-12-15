@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -17,6 +17,7 @@ from curator_pretrain.core.artifacts import RECORD_COLUMN_TYPES, table_from_rows
 from curator_pretrain.core.contracts import ArtifactRef, ContractError
 from curator_pretrain.core.labels import decision_record
 from curator_pretrain.infra.fragments import FragmentContext
+from curator_pretrain.infra.stream_stage import FrameStageLifecycle
 from curator_pretrain.stages.s01_normalize.raw_formats import raw_layout
 from curator_pretrain.stages.s01_normalize.source_adapter import normalize_records, read_raw_records
 from curator_pretrain.stages.s01_normalize.source_readers import (
@@ -27,7 +28,7 @@ from curator_pretrain.stages.s01_normalize.source_readers import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Callable, Iterator
 
 
 from curator_pretrain.infra.native_io import write_native_fragment
@@ -135,6 +136,13 @@ class SourceNormalizationReader(BaseFileReader):
             msg = "Reader task is outside the sealed raw source inventory"
             raise ContractError(msg)
         item = inventory[path]
+        if self.source.get("resolved_l0_labels"):
+            from curator_pretrain.registry.l0_annotations import cached_store, file_identity, is_non_document
+
+            identity = file_identity(self.source, self.provenance, item)
+            cached_store(self.source["resolved_l0_labels"]).require_file(identity)
+            if is_non_document(self.source, identity["relative_name"], identity["raw_sha256"]):
+                return iter(())
         return (
             self._parquet_records(path, item, task._metadata.get("project_raw_row_groups"))
             if raw_layout(path) == ("parquet", None)
@@ -183,7 +191,14 @@ class SourceNormalizationReader(BaseFileReader):
             )
         return self.finish_records(records, task.dataset_name, task.task_id, dict(task._metadata))
 
-    def finish_records(self, records: Iterator, dataset_name: str, task_id: str, metadata: dict) -> ReaderOutput:
+    def finish_records(
+        self,
+        records: Iterator,
+        dataset_name: str,
+        task_id: str,
+        metadata: dict,
+        transform: Callable[[list[dict]], None] | None = None,
+    ) -> ReaderOutput:
         rows, excluded = normalize_records(
             records,
             self.source,
@@ -191,7 +206,7 @@ class SourceNormalizationReader(BaseFileReader):
             self.maximum_records,
             policy=self.profile["policy"]["normalize"],
             profile=self.profile,
-            apply_text_policy=False,
+            transform=transform,
         )
         errors = [row for row in excluded if row["normalization_outcome"] == "error"]
         rejected = [row for row in excluded if row["normalization_outcome"] == "reject"]
@@ -201,7 +216,8 @@ class SourceNormalizationReader(BaseFileReader):
                 {**row, "level": "L0", "id": None, "trace_content_hash": None},
                 parent,
                 row.get("normalization_outcome", "keep"),
-                row.get("reason_code", "source_record_accepted"),
+                row.get("reason_code")
+                or row.get("trace_rule_decision", {}).get("reason_code", "source_record_accepted"),
             )
             for row in [*rows, *excluded]
         ]
@@ -228,8 +244,66 @@ class SourceNormalizationReader(BaseFileReader):
 
 
 @dataclass
-class FinalizeSourceNormalization(ProcessingStage[DocumentBatch, DocumentBatch]):
+class FinalizeSourceNormalization(FrameStageLifecycle, ProcessingStage[DocumentBatch, DocumentBatch]):
     adapter: SourceNormalizationReader
+    modifiers: list[ProcessingStage] = field(default_factory=list)
+    rules: list[ProcessingStage] = field(default_factory=list)
+
+    route_stages: dict = field(default_factory=dict)
+
+    @property
+    def stages(self) -> list[ProcessingStage]:
+        if self.route_stages:
+            return [s for pair in self.route_stages.values() for stages in pair for s in stages]
+        return self.modifiers + self.rules
+
+    def _transform(self, rows: list[dict]) -> None:
+        from curator_pretrain.stages.s01_normalize.cleaning import apply_components
+
+        if self.route_stages:
+            from curator_pretrain.core.contracts import digest
+
+            by_route = {d: [] for d in self.route_stages}
+            by_record = []
+            for row in rows:
+                variants = []
+                for domain in row["primary_domain"]:
+                    recipe = self.adapter.source["record_recipes"][domain]
+                    version = {
+                        **row,
+                        "processing_domain": domain,
+                        "trace_domain_recipe": domain,
+                        "trace_domain_recipe_version": recipe["version"],
+                        "trace_domain_recipe_sha256": recipe["sha256"],
+                    }
+                    variants.append(version)
+                    by_route[domain].append(version)
+                by_record.append(variants)
+            for domain, values in by_route.items():
+                modifiers, rules = self.route_stages[domain]
+                apply_components(values, modifiers)
+                apply_components([r for r in values if r["text"].strip()], rules, rules=True)
+            for row, variants in zip(rows, by_record, strict=True):
+
+                def outcome(record):
+                    return digest([record["text"], {k: v for k, v in record.items() if k.startswith("trace_rule_")}])
+
+                if len({outcome(r) for r in variants}) == 1:
+                    row.update(variants[0])
+                else:
+                    for r in variants:
+                        origin = r["trace_record_id"]
+                        r.update(
+                            trace_route_parent_id=origin,
+                            trace_route_variant=r["processing_domain"],
+                            trace_record_id=digest({"raw_record": origin, "domain": r["processing_domain"]}),
+                        )
+                    row["_variants"] = variants
+            return
+        apply_components(rows, self.modifiers)
+        if self.rules:
+            apply_components([row for row in rows if row["text"].strip()], self.rules, rules=True)
+
     name: str = "finalize_prepared_source_normalization"
 
     def inputs(self) -> tuple[list[str], list[str]]:
@@ -258,7 +332,13 @@ class FinalizeSourceNormalization(ProcessingStage[DocumentBatch, DocumentBatch])
         prepared = (
             (row.trace_raw_locator, row.trace_source_prepared, None) for row in records.itertuples(index=False)
         )
-        result = self.adapter.finish_records(prepared, batch.dataset_name, batch.task_id, dict(batch._metadata))
+        result = self.adapter.finish_records(
+            prepared,
+            batch.dataset_name,
+            batch.task_id,
+            dict(batch._metadata),
+            transform=self._transform if self.modifiers or self.route_stages or self.rules else None,
+        )
         return DocumentBatch(
             dataset_name=batch.dataset_name, data=result.data, _metadata=result.metadata, _stage_perf=batch._stage_perf
         )

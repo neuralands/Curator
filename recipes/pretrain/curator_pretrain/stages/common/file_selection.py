@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
-from itertools import islice
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -22,10 +21,11 @@ if TYPE_CHECKING:
     from collections.abc import Iterator
 
 
-def _attribute_rows(path: str) -> Iterator[dict]:
+def _attribute_batches(path: str) -> Iterator[pa.RecordBatch]:
     with pq.ParquetFile(path) as parquet:
         for batch in parquet.iter_batches(batch_size=1024, use_threads=False):
-            yield from batch.to_pylist()
+            if batch.num_rows:
+                yield batch
 
 
 @dataclass
@@ -41,8 +41,9 @@ class CopartitionedAttributeJoin(ProcessingStage[DocumentBatch, DocumentBatch]):
         return ["data"], []
 
     def teardown(self) -> None:
-        if hasattr(self, "_rows"):
-            self._rows.close()
+        if hasattr(self, "_batches"):
+            self._batches.close()
+            self._pending = None
 
     def process(self, batch: DocumentBatch) -> DocumentBatch:
         if not hasattr(self, "_manifest"):
@@ -63,7 +64,9 @@ class CopartitionedAttributeJoin(ProcessingStage[DocumentBatch, DocumentBatch]):
             msg = "Attribute join must follow its frozen input shard/row order"
             raise ContractError(msg)
         table = _physical_table(batch)
-        attrs = pa.Table.from_pylist(list(islice(self._rows, table.num_rows)), schema=self._schema)
+        if self._offset + table.num_rows > proof["rows"]:
+            raise ContractError("Attribute join extends beyond its frozen shard")
+        attrs = self._take(table.num_rows)
         if (
             not attrs["trace_record_id"]
             .cast(pa.large_string())
@@ -73,7 +76,9 @@ class CopartitionedAttributeJoin(ProcessingStage[DocumentBatch, DocumentBatch]):
             raise ContractError(msg)
         self._offset += table.num_rows
         if self._offset == proof["rows"] and (
-            next(self._rows, None) is not None or file_sha256(Path(proof["path"])) != proof["sha256"]
+            self._pending is not None
+            or next(self._batches, None) is not None
+            or file_sha256(Path(proof["path"])) != proof["sha256"]
         ):
             msg = "Attribute file changed or contains extra occurrences"
             raise ContractError(msg)
@@ -89,6 +94,20 @@ class CopartitionedAttributeJoin(ProcessingStage[DocumentBatch, DocumentBatch]):
         return DocumentBatch(
             dataset_name=batch.dataset_name, data=table, _metadata=batch._metadata, _stage_perf=batch._stage_perf
         )
+
+    def _take(self, count: int) -> pa.Table:
+        """Align Arrow batches to the incoming frame without materializing Python records."""
+        parts = []
+        while count:
+            if self._pending is None:
+                self._pending = next(self._batches, None)
+                if self._pending is None:
+                    raise ContractError("Attribute shard ended before its frozen input")
+            take = min(count, self._pending.num_rows)
+            parts.append(self._pending.slice(0, take))
+            self._pending = self._pending.slice(take) if take < self._pending.num_rows else None
+            count -= take
+        return pa.Table.from_batches(parts, schema=self._schema)
 
     def _open(self, source: str, proof: dict) -> None:
         self.teardown()
@@ -106,5 +125,6 @@ class CopartitionedAttributeJoin(ProcessingStage[DocumentBatch, DocumentBatch]):
         if (set(self._schema.names) - {"trace_record_id"}) & BASE_LABEL_FIELDS:
             msg = "Detection attributes cannot replace identity/source labels"
             raise ContractError(msg)
-        self._rows = _attribute_rows(proof["path"])
+        self._pending = None
+        self._batches = _attribute_batches(proof["path"])
         self._source, self._offset = source, 0

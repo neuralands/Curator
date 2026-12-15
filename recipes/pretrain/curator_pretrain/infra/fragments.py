@@ -157,7 +157,7 @@ def adopt_fragments(
         _check_and_import(snapshot, receipt_paths, expected_task_ids, channel, source_normalization, index)
 
 
-def _check_and_import(  # noqa: C901,PLR0912,PLR0913,PLR0915
+def _check_and_import(
     snapshot: Snapshot,
     receipt_paths: list[Path],
     expected_task_ids: set[str],
@@ -278,8 +278,10 @@ def _import_fragments(
 
     def lineage_tables() -> Iterator[pa.Table]:
         for receipt, payload in ordered:
-            for batch in pq.ParquetFile(payload).iter_batches(
-                columns=["trace_record_id"],
+            parquet = pq.ParquetFile(payload)
+            routed = source_normalization and "trace_route_parent_id" in parquet.schema_arrow.names
+            for batch in parquet.iter_batches(
+                columns=["trace_record_id", "trace_route_parent_id"] if routed else ["trace_record_id"],
                 batch_size=io_parameters(snapshot)["parquet_batch_rows"],
                 use_threads=False,
             ):
@@ -288,14 +290,22 @@ def _import_fragments(
                         {
                             "input_artifact_id": receipt["input_artifact_id"],
                             "input_manifest_sha256": parents[receipt["input_artifact_id"]],
-                            "input_record_id": identity,
+                            "input_record_id": raw_id or identity,
                             "output_artifact_id": snapshot.application.artifact_id,
                             "output_record_id": identity,
                             "output_role": channel,
                             "application_id": snapshot.application.application_id,
-                            "relation": "raw_record" if source_normalization else "derived_from",
+                            "relation": "route_variant"
+                            if raw_id
+                            else "raw_record"
+                            if source_normalization
+                            else "derived_from",
                         }
-                        for identity in batch["trace_record_id"].to_pylist()
+                        for identity, raw_id in zip(
+                            batch["trace_record_id"].to_pylist(),
+                            batch["trace_route_parent_id"].to_pylist() if routed else [None] * batch.num_rows,
+                            strict=True,
+                        )
                     ],
                     schema=schema,
                 )

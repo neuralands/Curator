@@ -4,6 +4,8 @@
 
 本文件定义贡献者每一步需要填写或审查的参数。[main.json](configs/main.json) 是运行入口；四阶段建议值分别从下表JSON实际加载；[marin-profiles.json](configs/sources/marin-profiles.json)只保留具名来源策略、版本和覆盖，不重复保存默认值。参考固定为 Marin `e19b29901a8da95c5898d38973448ecf61509fa2`，不是随上游 main 自动变化的默认值。所有有效配置、profile 内容与 SHA-256 进入运行记录和恢复校验。
 
+Pool 的模式、记录路由和分域 Eval 字段及调整影响见[比较与保护参数](POOL_EVAL.md)。
+
 ## 每个阶段从哪个文件开始
 
 | 阶段 | 实际加载的建议参数 | 定义与使用规则 |
@@ -16,7 +18,7 @@
 
 每份文件的schema_version是结构版本，stage是1–4阶段编号，version是政策文件版本字符串，parameters包含该阶段的完整参数树。运行配置的stage_parameters为null时选择仓库默认四文件；只替换其中一阶段时，如 `"stage_parameters":{"normalize":"/absolute/path/01-normalize.json"}`。相对路径按工作配置所在目录解析。复制到仓库外再修改，四份有效JSON、版本、SHA-256及展开值均封存进run，恢复必须一致。
 
-优先级：阶段建议文件 → profile覆盖（normalize/dedup/decontam来源策略）或运行配置显式覆盖（execution/limits/quality/domains/tokenization/mix/scheduling）→ source.reader覆盖。后两者用于兼容旧配置；新贡献建议把参数改在所选阶段文件/profile中，main只负责接线。rules由阶段②提供默认，可由extensions.rules显式选择。components展示来源有效profile，run配置保留全部展开值；不能只检查文件名。
+优先级：阶段建议文件 → profile覆盖（normalize/dedup/decontam来源策略）或运行配置显式覆盖（execution/limits/quality/domains/tokenization/mix/scheduling）→ source.reader覆盖。后两者用于兼容旧配置；新贡献建议把参数改在所选阶段文件/profile中，main只负责接线。rules由阶段①提供默认，可由extensions.rules显式选择。components展示来源有效profile，run配置保留全部展开值；不能只检查文件名。
 
 修改规则：语种、类型、字段映射、提取策略和来源例外可逐来源登记；共同Pool的原生 MinHash/keep-one 和去污语义不得混合。算法/质量/域结构改动需新版本与配对验证，纯工程参数还需证明保留/排除集合及原因不变。阶段③④提供可覆盖的固定模型默认值；资产SHA、实际Pool、Eval、映射和实验预算仍需绑定真实结果。正式运行边界见START_HERE。协调器与缓存参数定义见[AUTOMATION](AUTOMATION.md#所有权与参数)。
 
@@ -53,9 +55,9 @@ NeMo 主导执行、Exact/MinHash/LSH/CC 和默认参数；Marin 固定来源转
 
 Marin 参考中的 16 个 fuzzy 保留来源绑定在 JSON 的 `source_bindings` 中。新增来源通常填写来源配置即可；新增例外要提交新 profile、原因与验证，不在 `dedup.py` 增加来源常量或 `if filename` 分支。异构 schema、页面拼接、专门文本提取属于不同问题：`bare` 不能代替缺失的来源 Adapter。
 
-同一个比较 Pool 的所有来源共享 MinHash、核验和去污特征参数；当前加载器拒绝在一次跨源比较中混用这些规则。源内 normalize 的 `bare`、`drop_fields`、`dedup_mode` 和 fuzzy 保留政策可以逐来源配置。
+同一 Fuzzy 任务共享 MinHash 配置，各保护组使用冻结的去污特征参数；当前加载器拒绝在一次跨源比较中混用这些规则。源内 normalize 的 `bare`、`drop_fields`、`dedup_mode` 和 fuzzy 保留政策可以逐来源配置。
 
-旧的 `dedup.minhash`、`dedup.verification`、`dedup.max_whitespace_run_chars` 兼容配置若保留，必须与默认 profile 完全一致，否则报错。新工作配置优先删除这些重复值，只保留 `dedup.reference_commit` 与 `dedup.reference_pool_artifact_id`。
+旧的 `dedup.minhash`、`dedup.verification`、`dedup.max_whitespace_run_chars` 兼容配置若保留，必须与默认 profile 完全一致，否则报错。新工作配置优先删除这些重复值，保留固定的参考实现版本并填写 `dedup.pool_mode`。增量模式另填历史 ArtifactRef。
 
 ## 可选 rule-based 过滤：原生 NeMo 规则
 
@@ -111,6 +113,8 @@ L0允许任意上游原始格式。现有normalize支持Parquet、JSONL/NDJSON�
 NeMo `BaseFileReader/ParquetReaderStage` 负责读入，薄 Adapter 处理映射与定位，`Modify` 压缩空白，`Score` 重算内容 ID，扩展后的原生 `ExactDeduplicationWorkflow` 完成源内全局分组；保留/排除仍用 `Filter` 和追踪 Writer。源内 Exact 采用原生 GPU MD5；它与用于内容追溯的 XXH3 分工不同。
 
 ## L1 → 去重后 L1：跨来源 Dedup
+
+下述逐步筛选适用于默认 `domain_routing.decision_order=exact_first`。[三分支参数与依赖](POOL_EVAL.md#单独生成-exactfuzzy-和去污属性)列出 `independent` 必须配套的范围和诊断模式。分区执行的 `source_local_selection=fused` 只合并筛选和排序写出，仍需排序。详见[阶段①参数](parameters/01-normalize.md)。
 
 运行配置 dedup.reference_pool_artifact_id 是已提交的原参考 Pool。候选和参考合流产生新版本，不覆盖原Pool；不能用候选自己冒充完整参考范围。来源代表顺序冻结，算法实际决定映射回稳定ID。
 
@@ -199,8 +203,18 @@ L3 分两种独立 representation：**`text` 是未训练分词的 Parquet 正�
 
 当前 Xenna 未接线 `max_workers_per_stage`，项目配置拒绝这个键；贡献者应使用 Stage 的 `num_workers()/num_workers_per_node()` 与 `Resources` 资源声明。具体定义和多核限制见 [SCALING.md](SCALING.md#多核调度与存储)。
 
-`limits.max_records` 默认为 5000、允许 1–100000 条；`limits.max_input_bytes` 默认为 67108864 bytes。它们是本 recipe 当前协调器上限，不是抽样或语义删减开关；参考 Pool 也计入合流记录上限。`ingest` 不解析记录，因此不应用记录数上限，但仍检查原文件合计物理字节预算；封存大原件可以显式调整该字节预算，不代表后续 normalize/dedup 的规模限制已解除。`--resume-run-id` 只在代码、已记录的关键依赖、所有有效配置、profile、输入引用完全相同时恢复；记录包含 Ray/Xenna、PyArrow、RAPIDS/cuDF/图组件、CuPy/RMM 与 dupekit 版本或原生指纹。它不自动认证驱动和硬件的数值等价，改变这些条件仍需运行验证。改变操作需新运行。`--from-l0` 选择封存原件重新 normalize，`--from-l1` 选择固定统一记录重新 clean；两者不能同时指定。
+`limits.max_records` 默认为 5000、允许 1–100000 条；`limits.max_input_bytes` 默认为 67108864 bytes。它们是本 recipe 当前协调器上限，不是抽样或语义删减开关；参考 Pool 也计入合流记录上限。`ingest` 不解析记录，因此不应用记录数上限，但仍检查原文件合计物理字节预算；封存大原件可以显式调整该字节预算，不代表后续 normalize/dedup 的规模限制已解除。`--resume-run-id` 只在代码、已记录的关键依赖、所有有效配置、profile、输入引用完全相同时恢复；记录包含 Ray/Xenna、PyArrow、RAPIDS/cuDF/图组件、CuPy/RMM 与 dupekit 版本或原生指纹。它不自动认证驱动和硬件的数值等价，改变这些条件仍需运行验证。改变操作需新运行。`--from-l0` 选择封存原件重新 normalize，`--from-l1` 选择已完成域清洗的正式 L1，接续跨源去重与去污；两者不能同时指定。
 
 质量与 Data Mix 的模型参数、percentile、20 域、token inventory、Base checkpoint、有效预算、seed、曝光限制继续见 README 共用参考。CPT 和 from-scratch 分组验证，不能混合拟合 Predictor。所有改变正文、筛选、评分或采样行为的 profile/组件仍须完成算法对照、管线集成、配对 Proxy/CPT 与独立复验，程序可运行不等于已发布的策略。
 
 参考源码：[Normalize](https://github.com/marin-community/marin/blob/e19b29901a8da95c5898d38973448ecf61509fa2/lib/marin/src/marin/datakit/normalize.py)、[生产 recipe](https://github.com/marin-community/marin/blob/e19b29901a8da95c5898d38973448ecf61509fa2/experiments/datakit/reference_pipeline.py)、[Decontam](https://github.com/marin-community/marin/blob/e19b29901a8da95c5898d38973448ecf61509fa2/lib/marin/src/marin/datakit/decon.py)、[DF 配置](https://github.com/marin-community/marin/blob/e19b29901a8da95c5898d38973448ecf61509fa2/experiments/datakit/decontam/config.py)。
+
+### 输入完整性检查
+
+L0–L2 默认 `automation.input_verification=operation`。同一操作多次读取直接父产物时复用已核验的清单，退出操作、提交下游结果、缓存准入和独立审计时均按各自边界核对完整字节。其他操作首次读取该父产物时重新核验。
+
+`call` 每次调用重新读取。显式选择 `run` 时，协调器可在同次运行跨操作复用封存文件的哈希，逐次核对清单、路径、文件集合、设备号、inode、大小、mtime 和 ctime。在整秒 ctime 的共享存储上，等长改写可能保留全部这些属性，因此此类文件始终重新计算 SHA。缓存上限为 32,768 项，驱逐、进程重启和独立检查会重新读取。原件、逐文件标签与正文适用相同的完整性要求。
+
+`verification_io.sha256_payload_bytes` 是实际送入 SHA-256 的正文、逐文件标签和外部原件字节数；`reused_payload_bytes` 是通过文件身份复用的字节数，`forced_audits` 是强制完整核验次数。它们衡量校验 I/O。全流程耗时另统计 L0 读取至最终分片、标签和清单提交的墙钟。
+
+`automation.gpu_eval_material` 控制一次运行中保护组对 GPU 参考材料的复用。默认 `separate` 逐组构建；候选值 `same_run` 使用已提交的索引和 DF 文件。每组先独立检查自己的 Eval 封存。参考文件、提取与自匹配策略、覆盖报告、GPU 去污参数、分批和有序 DF 来源快照必须相同才能复用。复用时重新核验并复制对应文件，将提供这些文件的产物及其 manifest SHA-256 登记为直接输入。正文的逐条血缘仍指向本域输入。每个保护组独立保留证据和准入判断。此选项影响构建时间和共享盘读写量。

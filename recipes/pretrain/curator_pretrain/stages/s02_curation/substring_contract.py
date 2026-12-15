@@ -11,8 +11,9 @@ from curator_pretrain.core.contracts import ContractError
 
 
 class SubstringBoundary(ProcessingStage[DocumentBatch, DocumentBatch]):
-    def __init__(self, *, finalize: bool = False) -> None:
+    def __init__(self, *, finalize: bool = False, independent: bool = False) -> None:
         self.finalize = finalize
+        self.independent = independent
         self.name = "substring_finalize" if finalize else "substring_prepare"
 
     def inputs(self) -> tuple[list[str], list[str]]:
@@ -64,7 +65,10 @@ class SubstringBoundary(ProcessingStage[DocumentBatch, DocumentBatch]):
             table = table.append_column(
                 "trace_substring_removed",
                 pa.array(
-                    [row["trace_substring_prior_keep"] and not row["trace_clean_keep"] for row in rows],
+                    [
+                        (self.independent or row["trace_substring_prior_keep"]) and not row["trace_clean_keep"]
+                        for row in rows
+                    ],
                     type=pa.bool_(),
                 ),
             )

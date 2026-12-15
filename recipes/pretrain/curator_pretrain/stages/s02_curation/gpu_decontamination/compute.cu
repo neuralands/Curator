@@ -6,29 +6,41 @@ extern "C" __global__ void bloom_batch(const U64 *hashes,I64 size,unsigned int *
         if(insert)atomicOr(words+at/32,mask);else if(!(words[at/32]&mask)){hit=false;break;}}
     out[i]=hit;
 }
-extern "C" __global__ void tokenize(const unsigned char *s,const I64 *offsets,I64 docs,
-    const unsigned int *alpha,I64 na,const unsigned int *space,I64 ns,int fill,
-    I64 *tc,I64 *pc,const I64 *to,const I64 *po,I64 *starts,I64 *ends,unsigned char *hasalpha,
-    I64 *pstart,I64 *pend,I64 *pdoc){
-    I64 d=(I64)blockIdx.x*blockDim.x+threadIdx.x;if(d>=docs)return;
-    I64 begin=offsets[d],limit=offsets[d+1],nt=0,np=0;
-    while(begin<limit){
-        I64 end=begin;while(end<limit && !(s[end]==10 && end+1<limit && s[end+1]==10))end++;
-        if(end>begin){
-            I64 first=nt,at=begin;
-            while(at<end){I64 before=at;unsigned int c=decode(s,at);
-                if(in_ranges(c,space,ns))continue;
-                I64 a=before,b=at;bool letter=in_ranges(c,alpha,na);
-                while(at<end){I64 prev=at;unsigned int next=decode(s,at);
-                    if(in_ranges(next,space,ns)){at=prev;break;}
-                    letter|=in_ranges(next,alpha,na);b=at;}
-                if(fill){starts[to[d]+nt]=a;ends[to[d]+nt]=b;hasalpha[to[d]+nt]=letter;}nt++;
-            }
-            if(fill){pstart[po[d]+np]=to[d]+first;pend[po[d]+np]=to[d]+nt;pdoc[po[d]+np]=d;}np++;
-        }
-        begin=(end<limit?end+2:limit);
+// bit 0 = word byte, bit 1 = alphabetic code point, bits 2/3 = document edges.
+extern "C" __global__ void classify_bytes(const unsigned char *s, I64 size,
+    const unsigned int *alpha, I64 na, const unsigned int *space, I64 ns, unsigned char *flags) {
+    I64 i = (I64)blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= size || (s[i] & 0xc0) == 0x80) return;
+    I64 next = i;
+    unsigned int c = decode(s, next);
+    bool blank = c < 128 ? (c == 32 || (c >= 9 && c <= 13) || (c >= 28 && c <= 31)) : in_ranges(c, space, ns);
+    bool letter = c < 128 ? ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) : in_ranges(c, alpha, na);
+    for (I64 j = i; j < next; ++j) flags[j] = !blank | ((j == i && letter) << 1);
+}
+extern "C" __global__ void document_edges(const I64 *offsets, I64 docs, unsigned char *flags) {
+    I64 d = (I64)blockIdx.x * blockDim.x + threadIdx.x;
+    if (d < docs && offsets[d] < offsets[d+1]) {
+        flags[offsets[d]] |= 4;
+        flags[offsets[d+1]-1] |= 8;
     }
-    if(!fill){tc[d]=nt;pc[d]=np;}
+}
+extern "C" __global__ void boundaries(const unsigned char *s, const unsigned char *flags,
+    I64 size, unsigned char *out) {
+    I64 i = (I64)blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= size) return;
+    bool first = flags[i] & 4, last = flags[i] & 8;
+    bool word = flags[i] & 1;
+    bool start = word && (first || !(flags[i-1] & 1));
+    bool end = word && (last || !(flags[i+1] & 1));
+    bool paragraph = first && (last || s[i] != 10 || s[i+1] != 10);
+    if (!first && s[i] != 10 && s[i-1] == 10 && !(flags[i-1] & 4) && s[i-2] == 10) paragraph = true;
+    // A trailing odd LF after a delimiter is a nonempty, zero-word paragraph.
+    if (last && !first && s[i] == 10 && s[i-1] == 10) {
+        I64 j = i;
+        while (!(flags[j] & 4) && s[j-1] == 10) --j;
+        paragraph = (i - j + 1) % 2 != 0;
+    }
+    out[i] = start | (end << 1) | (paragraph << 2);
 }
 extern "C" __global__ void paragraph_plan(I64 paras,int n,const I64 *first,const I64 *end,
     const I64 *doc,const unsigned char *alpha,I64 *counts,U64 *docngrams){

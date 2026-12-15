@@ -10,5 +10,7 @@ if TYPE_CHECKING:
     from curator_pretrain.orchestration.pipeline import MainPipeline
 
 
-def execute(pipeline: MainPipeline, *, parent: ArtifactRef, reference: ArtifactRef) -> ArtifactRef:
-    return pipeline._dedup(parent, reference)
+def execute(
+    pipeline: MainPipeline, *, parent: ArtifactRef, reference: ArtifactRef, fuzzy_only: bool = False
+) -> ArtifactRef:
+    return pipeline._dedup(parent, reference, fuzzy_only=fuzzy_only)
