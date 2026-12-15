@@ -14,6 +14,7 @@
 
 import uuid
 from contextlib import contextmanager
+from contextvars import ContextVar
 from copy import deepcopy
 from threading import get_ident
 from typing import TYPE_CHECKING
@@ -44,7 +45,8 @@ from .utils import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Callable, Iterator
+    from contextlib import AbstractContextManager
 
     from nemo_curator.stages.base import ProcessingStage
     from nemo_curator.stages.deduplication.fuzzy.lsh.stage import LSHStage
@@ -71,6 +73,20 @@ def _get_actor_options(stage: "ProcessingStage") -> dict:
     if get_stage_num_workers_per_node(stage) is not None:
         options["scheduling_strategy"] = "SPREAD"
     return options
+
+
+# Optional driver supplied by a parent DAG. Context-local so unrelated applications
+# keep their existing lifecycle and do not compete for the parent's reservations.
+_DRIVER = ContextVar("nemo_actor_driver", default=None)
+
+
+@contextmanager
+def borrow_driver(reservation: "Callable[[str], AbstractContextManager]") -> "Iterator[None]":
+    token = _DRIVER.set(reservation)
+    try:
+        yield
+    finally:
+        _DRIVER.reset(token)
 
 
 class RayActorPoolExecutor(BaseExecutor):
@@ -109,9 +125,11 @@ class RayActorPoolExecutor(BaseExecutor):
     @contextmanager
     def driver_session(self) -> "Iterator[RayActorPoolExecutor]":
         """Own one connection for sequential native pipelines under the caller's exclusive driver lock."""
-        if self._driver_owner is not None or ray.is_initialized():
-            raise RuntimeError("A shared executor session requires an unconnected, exclusively held Ray driver")
-        ray.init(runtime_env=_parse_runtime_env(self.config.get("runtime_env", {})))
+        borrowed = _DRIVER.get() is not None
+        if self._driver_owner is not None or ray.is_initialized() != borrowed:
+            raise RuntimeError("Actor executor driver ownership mismatch")
+        if not borrowed:
+            ray.init(runtime_env=_parse_runtime_env(self.config.get("runtime_env", {})))
         self._driver_owner = get_ident()
         self._driver_failed = False
         try:
@@ -120,7 +138,8 @@ class RayActorPoolExecutor(BaseExecutor):
         finally:
             self._driver_owner = None
             self._driver_failed = False
-            ray.shutdown()
+            if not borrowed:
+                ray.shutdown()
 
     @staticmethod
     def _get_stage_spec(stage: "ProcessingStage") -> dict:
@@ -132,7 +151,27 @@ class RayActorPoolExecutor(BaseExecutor):
             raise RuntimeError(msg)
         return stage_spec
 
-    def execute(  # noqa: PLR0912, PLR0915
+    def execute(self, stages: list["ProcessingStage"], initial_tasks: list[Task] | None = None) -> list[Task]:
+        if not stages:
+            return []
+        reserve = _DRIVER.get()
+        if reserve is None:
+            return self._execute(stages, initial_tasks)
+        if not ray.is_initialized() or self.config.get("runtime_env"):
+            raise RuntimeError("Borrowed driver needs a live connection with the same runtime environment")
+        # RAPIDS collectives must be able to acquire their entire group together.
+        with reserve("actor_pool"):
+            return self._execute(stages, initial_tasks)
+
+    def _driver_state(self) -> tuple[bool, bool]:
+        shared = self._driver_owner is not None
+        if shared and (self._driver_owner != get_ident() or self._driver_failed or not ray.is_initialized()):
+            message = "The executor session is unavailable after failure or from another driver thread"
+            raise RuntimeError(message)
+        managed = shared or _DRIVER.get() is not None
+        return shared, managed
+
+    def _execute(  # noqa: PLR0912, PLR0915
         self, stages: list["ProcessingStage"], initial_tasks: list[Task] | None = None
     ) -> list[Task]:
         """Execute the pipeline stages using ActorPool.
@@ -144,17 +183,12 @@ class RayActorPoolExecutor(BaseExecutor):
         Returns:
             List of final processed tasks
         """
-        if not stages:
-            return []
-
-        shared = self._driver_owner is not None
-        if shared and (self._driver_owner != get_ident() or self._driver_failed or not ray.is_initialized()):
-            raise RuntimeError("The executor session is unavailable after failure or from another driver thread")
+        shared, managed = self._driver_state()
         session_id = uuid.uuid4().bytes
 
         try:
             # Initialize Ray and register loguru serializer
-            if not shared:
+            if not managed:
                 register_loguru_serializer()
                 ray.init(ignore_reinit_error=True, runtime_env=_parse_runtime_env(self.config.get("runtime_env", {})))
 
@@ -216,28 +250,20 @@ class RayActorPoolExecutor(BaseExecutor):
                     logger.info(
                         f" {stage} - Creating {num_actors} actors (CPUs: {stage.resources.cpus}, GPUs: {stage.resources.gpus})"
                     )
-                    # TODO: Clean up branching logic and handling here
-                    # Check if this is a RAFT stage and create appropriate actor pool
-                    if stage_spec.get(RayStageSpecKeys.IS_RAFT_ACTOR, False):
-                        logger.info(f"  Creating RAFT actor pool for stage: {stage.name}")
-                        actor_pool = self._create_raft_actor_pool(stage, num_actors, session_id)
-                    elif stage_spec.get(RayStageSpecKeys.IS_SHUFFLE_STAGE, False):
-                        logger.info(f"  Creating Shuffle actors for stage: {stage.name}")
-                        # Workers without input still receive shuffled rows and emit output tasks.
-                        # TODO: Let shuffle stages own output dataset naming instead of inheriting input metadata.
-                        stage.dataset_name = current_tasks[0].dataset_name
-                        actor_pool = self._create_rapidsmpf_actors(stage, num_actors, len(current_tasks))
-                    else:
-                        actor_pool = self._create_actor_pool(stage, num_actors)
+                    actor_pool = self._pool_for_stage(stage, stage_spec, num_actors, session_id, current_tasks)
                     logger.info(f"Created actor pool for {stage.name} with {num_actors} actors")
                     if stage_spec.get(RayStageSpecKeys.IS_SHUFFLE_STAGE, False):
-                        current_tasks = self._process_shuffle_stage_with_rapidsmpf_actors(actor_pool, current_tasks)
-                        # Clean up actor pool
-                        self._cleanup_actors(actor_pool)
+                        try:
+                            current_tasks = self._process_shuffle_stage_with_rapidsmpf_actors(
+                                actor_pool, current_tasks
+                            )
+                        finally:
+                            self._cleanup_actors(actor_pool)
                     else:
-                        current_tasks = self._process_stage_with_pool(actor_pool, stage, current_tasks)
-                        # Clean up actor pool
-                        self._cleanup_actor_pool(actor_pool)
+                        try:
+                            current_tasks = self._process_stage_with_pool(actor_pool, stage, current_tasks)
+                        finally:
+                            self._cleanup_actor_pool(actor_pool)
 
                     logger.info(f"  Output tasks: {len(current_tasks)}")
 
@@ -254,9 +280,20 @@ class RayActorPoolExecutor(BaseExecutor):
             return final_results
         finally:
             # Clean up all Ray resources including named actors
-            if not shared:
+            if not managed:
                 logger.info("Shutting down Ray to clean up all resources...")
                 ray.shutdown()
+
+    def _pool_for_stage(
+        self, stage: "ProcessingStage", spec: dict, count: int, session_id: bytes, tasks: list[Task]
+    ) -> ActorPool | list:
+        if spec.get(RayStageSpecKeys.IS_RAFT_ACTOR, False):
+            return self._create_raft_actor_pool(stage, count, session_id)
+        if spec.get(RayStageSpecKeys.IS_SHUFFLE_STAGE, False):
+            # Workers without input still receive shuffled rows and emit output tasks.
+            stage.dataset_name = tasks[0].dataset_name
+            return self._create_rapidsmpf_actors(stage, count, len(tasks))
+        return self._create_actor_pool(stage, count)
 
     def _create_actor_pool(self, stage: "ProcessingStage", num_actors: int) -> ActorPool:
         """Create an ActorPool for a specific stage."""

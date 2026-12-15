@@ -163,17 +163,34 @@ class DetectionIndex:
                     except sqlite3.IntegrityError as exc:
                         msg = "Duplicate occurrence identity in frozen dedup input"
                         raise ContractError(msg) from exc
-                    self.quota()
+                    # File size checks still run on every bounded frame. Avoid
+                    # transaction boundaries for every tiny Parquet tail.
+                    if self.path.stat().st_size > self.quota_bytes:
+                        self.quota()
+                self.quota()
+        self._rank_occurrences(source_priority)
+
+    def _rank_occurrences(self, source_priority: tuple[str, ...]) -> None:
         cases = " ".join("WHEN ? THEN ?" for _ in source_priority)
         order = f"CASE source {cases} ELSE {len(source_priority)} END," if cases else ""
+        # Rank the narrow key view only. Retain the original identity PK rather
+        # than copying all JSON payloads through a second sorted table.
+        self.db.execute("ALTER TABLE raw RENAME TO documents")
+        self.db.execute("ALTER TABLE documents ADD COLUMN numeric_id INTEGER")
         self.db.execute(
-            f"CREATE TABLE documents AS SELECT row_number() OVER (ORDER BY {order}source,part,position,identity)-1 AS numeric_id,* FROM raw",
+            f"CREATE TABLE ranks AS SELECT identity,row_number() OVER (ORDER BY {order}source,part,position,identity)-1 AS numeric_id FROM documents",
             tuple(value for rank, source in enumerate(source_priority) for value in (source, rank)),
         )
+        self.quota()
+        self.db.execute(
+            "UPDATE documents AS d SET numeric_id=r.numeric_id FROM ranks AS r WHERE d.identity=r.identity"
+        )
+        self.db.execute("DROP TABLE ranks")
+        if self.db.execute("SELECT 1 FROM documents WHERE numeric_id IS NULL LIMIT 1").fetchone():
+            message = "Incomplete numeric identity mapping"
+            raise ContractError(message)
         self.db.execute("CREATE UNIQUE INDEX document_numeric_id ON documents(numeric_id)")
-        self.db.execute("CREATE UNIQUE INDEX document_identity ON documents(identity)")
         self.db.execute("CREATE INDEX document_hash ON documents(hash,numeric_id)")
-        self.db.execute("DROP TABLE raw")
         self.db.execute("CREATE UNIQUE INDEX document_file_row ON documents(file,row)")
         self.count = self.db.execute("SELECT COUNT(*) FROM documents").fetchone()[0]
         self.quota()

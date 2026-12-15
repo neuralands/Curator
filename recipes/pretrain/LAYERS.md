@@ -1,5 +1,7 @@
 # L0–L4 标签、产物与验收边界
 
+> L0 在下载端完成并只读接入。L1 及以后保留主域、记录 ID、版本和证书 SHA。逐文件证据与跨域代表的保护范围分开核对。 [接入与验收](L0_L2.md)
+
 `processing_domain` 是六类 L0–L2 路由；`trace_domain_recipe*` 固定归一化时的配方，派生路由使用 `trace_active_domain_recipe_sha256` 并保存冻结分配。L3 的20域 `domain_id` 独立。已有 L0 后补路由不覆盖原标签。[六域字段与发布边界](DOMAIN_RECIPES.md)。L4 本轮暂缓，历史定义保留。
 
 L0–L2当前执行采用 NeMo 原生Dedup、Marin等价CPU/CUDA去污；层级与逐文件链接契约不变。源内Exact留在L1；仅标记或仅去重仍是L1。Eval/Bloom/DF参考资产有独立文件标签且不赋予训练正文层级，详见 [GPU去污](GPU_DECONTAMINATION.md)。已有封存L0可直接复用，不必再次封存。
@@ -35,7 +37,7 @@ L0–L2当前执行采用 NeMo 原生Dedup、Marin等价CPU/CUDA去污；层级�
 
 | 层级或表示 | 独立标签的内容与连接规则 |
 | --- | --- |
-| **L0 原件** | 每个原文件一行，记录来源、revision、快照、名称、文件顺序、原字节 SHA-256、`data_types/language` 和 `level=L0`；不要求解析原文件内部的记录。 |
+| **L0 原件** | 下载端签发逐文件及逐记录标签，绑定相对路径、原字节大小、SHA、revision、快照、记录定位和证书。主入口只读。 |
 | **L1 归一化数据** | 每个分片保存本文件的逐条 `trace_record_id`、来源、locator、内容 hash、类型/语种和实际记录层级，顺序及行数与目标表一致。 |
 | **L2 去重去污结果** | 继续逐文件保存 L1 的追踪与来源标签；去重/去污依赖保存在固定产物引用中。L2 不增加质量分数、桶或域，也不保存训练 token。 |
 | **L3 正文** | 本文件的基础标签，加实际产生的各路评分、`quality_bucket/cluster_id/domain_id` 等非 payload 列；模型和政策身份仍由本次固定 manifest 与真实报告绑定。 |
@@ -47,7 +49,7 @@ L0–L2当前执行采用 NeMo 原生Dedup、Marin等价CPU/CUDA去污；层级�
 
 每份标签的 Parquet schema metadata 键 `curator_pretrain.core.file_labels` 独立保存所属 `artifact_id/artifact_kind/artifact_level`、表示、目标路径/SHA/字节数/行数及存储定位。即使脱离总目录，也能判断它绑定哪个文件；记录行的 `level` 与所属产物的 `artifact_level` 分别表达记录和产物的状态。
 
-`file_label_index.parquet` 每个目标文件一行，列出目标和独立标签的路径、SHA、行数及模式；L0 另保留 `source_labels.parquet` 总表。引用式 L0 的标签写入新产物内，记录实际 `raw_object` 定位，不写回或改动外部原件目录。所有新标签与目标进入同一 manifest/文件清单；`inspect` 校验覆盖、SHA、逐条身份/顺序/值，缺失、额外、调换或篡改都拒绝。`trace` 返回 `file_labels` 和 L0 的 `raw_origin.source_file_label` 路径。
+`file_label_index.parquet` 每个目标文件一行，列出目标和独立标签的路径、SHA、行数及模式；历史 L0 另保留 `source_labels.parquet` 总表。历史引用式 L0 的标签写入当时的产物内，记录实际 `raw_object` 定位，不写回或改动外部原件目录。所有新标签与目标进入同一 manifest/文件清单；`inspect` 校验覆盖、SHA、逐条身份/顺序/值，缺失、额外、调换或篡改都拒绝。`trace` 返回 `file_labels` 和 L0 的 `raw_origin.source_file_label` 路径。
 
 改正文、标签或物理分片布局均发布新版本；历史产物不原地补写。这项存储规则不替代任一层级的算法或方法验收。字段完整定义、长文件名处理和写批参数见[逐文件标签契约](FILE_LABELS.md)。
 
@@ -59,7 +61,7 @@ L0–L2当前执行采用 NeMo 原生Dedup、Marin等价CPU/CUDA去污；层级�
 
 L0 保留上游原始格式和字节：JSONL、WARC、Parquet、压缩包等均直接封存，不要求转成 Parquet 或插入项目 ID。项目的逐条追踪从 L1 建立。L0 封存不解析记录，不验证正文列，也不解压原件；归一化、提取和解压属于 L0 → L1 的独立处理。
 
-新 L0 每个原件都有 `labels/raw/<原文件键末扩展名改为parquet>` 独立标签，原件字节保持不变。同时保留 `source_labels.parquet` 总表，`source_label_schema_version=source-file-labels-v1`。两种表均一行对应一个原文件，包含文件顺序/名称/字节数/SHA，以及 `trace_source_id/trace_source_snapshot_id/trace_source_revision`、`level=L0`、`data_types/language`，与 manifest 来源参数和原件 inventory 逐项一致。L1–L4 每个正文、tokenized 或辅助证据分片同样独立链接标签；协议 `file_label_schema_version=file-labels-v1`、总目录与校验见[逐文件标签](FILE_LABELS.md)。这不改变任一层级的验收边界。
+历史封存模式的 L0 每个原件都有 `labels/raw/<原文件键末扩展名改为parquet>` 独立标签，原件字节保持不变。同时保留 `source_labels.parquet` 总表，`source_label_schema_version=source-file-labels-v1`。两种表均一行对应一个原文件，包含文件顺序/名称/字节数/SHA，以及 `trace_source_id/trace_source_snapshot_id/trace_source_revision`、`level=L0`、`data_types/language`，与 manifest 来源参数和原件 inventory 逐项一致。L1–L4 每个正文、tokenized 或辅助证据分片同样独立链接标签；协议 `file_label_schema_version=file-labels-v1`、总目录与校验见[逐文件标签](FILE_LABELS.md)。这不改变任一层级的验收边界。
 
 `import-l0` 的引用模式另记 `raw_storage=raw-object-v1`、`raw_object_roots`（本次明确授权的规范化绝对根）、`raw_objects`（逐文件的固定相对位置、字节数与SHA）、`l0_import.scope`（完整plan或显式冻结子集）、下载/方法两个独立pin与plan/file证据。它使用manifest schema 2.0；旧复制模式仍是1.0。原文件继续保留在固定位置，Parquet引用表不替代原始字节。全量未完成时不能把已完成子集称为完整来源；verifier持续核对外部原件，细节见[L0接入规范](AUTOMATION.md#已下载原件显式接入不再次复制)。
 

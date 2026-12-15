@@ -346,7 +346,9 @@ class Snapshot:
                 validate_tracing_columns(pa.Table.from_batches([batch]))
         with self._partition_output(channel) as (target, writer):
             with source.open("rb") as reader:
-                shutil.copyfileobj(reader, writer)
+                from curator_pretrain.infra.route_index import copy_file
+
+                copy_file(reader, writer)
                 writer.flush()
                 os.fsync(writer.fileno())
             if file_sha256(target) != expected_sha256:
@@ -654,31 +656,7 @@ class Snapshot:
             self.work, metadata, self.application.artifact_id, batch_rows=io_parameters(self)["parquet_batch_rows"]
         )
 
-    def commit(self, metadata: dict[str, Any]) -> ArtifactRef:
-        if self._closed:
-            msg = "Snapshot already committed"
-            raise ContractError(msg)
-        app = self.application
-        self.publication_guard()
-        if not any((self.work / channel).exists() for channel in ("data", "raw", "attributes", "reports")):
-            msg = "A snapshot needs a materialized main result, including for empty output"
-            raise ContractError(msg)
-        from curator_pretrain.core.boundaries import PUBLICATION_SCHEMA_VERSION, validate_publication
-
-        metadata = {
-            "level_schema_version": LEVEL_SCHEMA_VERSION,
-            "publication_schema_version": PUBLICATION_SCHEMA_VERSION,
-            "eligible_for_training": False,
-            **metadata,
-        }
-        if metadata.get("level") == "L0":
-            from curator_pretrain.core.labels import L0_LABEL_SCHEMA, write_source_file_labels
-
-            metadata["source_label_schema_version"] = L0_LABEL_SCHEMA
-            write_source_file_labels(self.work, metadata)
-        self._validate_levels(metadata)
-        validate_publication(self, metadata)
-        self._write_file_labels(metadata)
+    def _inventory(self, metadata: dict) -> list[dict]:
         inventory = []
         for path in sorted(self.work.rglob("*")):
             if not path.is_file():
@@ -691,15 +669,54 @@ class Snapshot:
                 "sha256": file_sha256(path),
             }
             if path.relative_to(self.work).parts[0] != "raw" and path.suffix == ".parquet":
-                parquet = pq.ParquetFile(path)
-                item["rows"] = parquet.metadata.num_rows
-                item["schema"] = str(parquet.schema_arrow)
+                with pq.ParquetFile(path) as parquet:
+                    item["rows"] = parquet.metadata.num_rows
+                    item["schema"] = str(parquet.schema_arrow)
+                    if item["path"].startswith("data/") and metadata.get("level") in {"L1", "L2"}:
+                        from curator_pretrain.infra.route_index import route_inventory
+
+                        if routes := route_inventory(parquet):
+                            item["route_index"] = routes
             inventory.append(item)
         with (self.work / "files.jsonl").open("xb") as stream:
             for item in inventory:
                 stream.write(canonical_json(item) + b"\n")
             stream.flush()
             os.fsync(stream.fileno())
+        return inventory
+
+    def commit(self, metadata: dict[str, Any]) -> ArtifactRef:
+        if self._closed:
+            msg = "Snapshot already committed"
+            raise ContractError(msg)
+        app = self.application
+        self.publication_guard()
+        external = metadata.get("level") == "L0" and metadata.get("upstream_binding") is not None
+        if not external and not any(
+            (self.work / channel).exists() for channel in ("data", "raw", "attributes", "reports")
+        ):
+            msg = "A snapshot needs a materialized main result, including for empty output"
+            raise ContractError(msg)
+        from curator_pretrain.core.boundaries import PUBLICATION_SCHEMA_VERSION, validate_publication
+
+        metadata = {
+            "level_schema_version": LEVEL_SCHEMA_VERSION,
+            "publication_schema_version": PUBLICATION_SCHEMA_VERSION,
+            "eligible_for_training": False,
+            **metadata,
+        }
+        if metadata.get("level") in {"L1", "L2"} and metadata.get("execution_mode", "").startswith("nemo_"):
+            metadata["primary_domain_contract"] = "single-v2"
+        if metadata.get("level") == "L0" and not external:
+            from curator_pretrain.core.labels import L0_LABEL_SCHEMA, write_source_file_labels
+
+            metadata["source_label_schema_version"] = L0_LABEL_SCHEMA
+            write_source_file_labels(self.work, metadata)
+        self._validate_levels(metadata)
+        validate_publication(self, metadata)
+        if not external:
+            self._write_file_labels(metadata)
+        inventory = self._inventory(metadata)
         primary_prefixes = {
             "attributes": ("attributes/",),
             "report": ("reports/",),
@@ -1036,7 +1053,12 @@ class ArtifactStore:
         from curator_pretrain.stages.s01_normalize.raw_objects import verify_reference_manifest
 
         verify_reference_manifest(folder, manifest, checksum=checksum)
-        self._check_labels(folder, manifest_sha, manifest, verified_files)
+        self._check_labels(folder, manifest_sha, manifest, verified_files, fresh=fresh)
+        self._record_checks(reads, hits, (reused_bytes, checked_bytes), fresh, started)
+        return manifest
+
+    def _record_checks(self, reads: int, hits: int, sizes: tuple[int, int], fresh: bool, started: float) -> None:
+        reused_bytes, checked_bytes = sizes
         with self._verification_lock:
             self.verification_metrics["payloads_hashed"] += reads
             self.verification_metrics["payloads_reused"] += hits
@@ -1045,16 +1067,22 @@ class ArtifactStore:
             self.verification_metrics["successful_calls"] += 1
             self.verification_metrics["sha256_payload_bytes"] += checked_bytes
             self.verification_metrics["elapsed_seconds"] += time.perf_counter() - started
-        return manifest
 
-    def _check_labels(self, folder: Path, manifest_sha: str, manifest: dict, verified_files: dict) -> None:
+    def _check_labels(
+        self, folder: Path, manifest_sha: str, manifest: dict, verified_files: dict, *, fresh: bool = False
+    ) -> None:
         """Reuse only the decoded comparison, after authenticating every target and label."""
         from curator_pretrain.core.boundaries import PUBLICATION_SCHEMA_VERSION
         from curator_pretrain.core.file_labels import validate_file_labels
 
+        if manifest["metadata"].get("upstream_binding") is not None:
+            from curator_pretrain.registry.l0_annotations import verify_binding
+
+            verify_binding(manifest["metadata"], manifest["operation"]["effective_parameters"], fresh=fresh)
+            return
         key = str(folder), manifest_sha
         with self._verification_lock:
-            if key in self._label_proofs:
+            if not fresh and key in self._label_proofs:
                 self.verification_metrics["file_label_reuses"] += 1
                 return
         metadata = manifest["metadata"]

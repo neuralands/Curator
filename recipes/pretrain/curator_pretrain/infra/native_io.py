@@ -30,6 +30,25 @@ class FragmentStream:
         self.scratch.mkdir()
         self.sinks, self.folders = {}, {}
         self.preserve_scratch = False
+        self._pool = None
+        self._pending = None
+        self._wait = 0.0
+        self._frames = 0
+
+    def _drain(self) -> None:
+        import time
+
+        if self._pending is not None:
+            pending, self._pending = self._pending, None
+            started = time.perf_counter()
+            pending.result()
+            self._wait += time.perf_counter() - started
+
+    def _write(self, channel: str, table: pa.Table) -> None:
+        self.sinks[channel].append(table)
+        if sum(sink.bytes for sink in self.sinks.values()) > self.settings["spill_quota_bytes"]:
+            message = "Combined task scratch quota exhausted"
+            raise ContractError(message)
 
     def append(self, context: FragmentContext, partition: str, table: pa.Table) -> Path:
         if (
@@ -40,6 +59,7 @@ class FragmentStream:
         ):
             msg = "Streaming output escaped its predeclared producer/task/channel"
             raise ContractError(msg)
+        self._drain()
         if context.channel not in self.sinks:
             self.sinks[context.channel] = ArrowSpool(
                 self.scratch / f"{context.channel}.ipc",
@@ -49,14 +69,22 @@ class FragmentStream:
             folder = new_fragment_folder(context)
             folder.mkdir()
             self.folders[context.channel] = folder
-        self.sinks[context.channel].append(table)
-        if sum(sink.bytes for sink in self.sinks.values()) > self.settings["spill_quota_bytes"]:
-            msg = "Combined task scratch quota exhausted"
-            raise ContractError(msg)
+        # Protect order across channels, including on exceptions. No asynchronous
+        # retention of a slice backed by an allocation larger than one frame.
+        if table.num_rows and table.get_total_buffer_size() <= self.settings["batch_decoded_bytes"]:
+            if self._pool is None:
+                from concurrent.futures import ThreadPoolExecutor
+
+                self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="curator-spool")
+            self._pending = self._pool.submit(self._write, context.channel, table)
+            self._frames += 1
+        else:
+            self._write(context.channel, table)
         return self.folders[context.channel] / "receipt.json"
 
     def finish(self, task: FileGroupTask, *, data_path: Path | None = None) -> FileGroupTask:
-        metadata = dict(self.metadata)
+        self._drain()
+        metadata = {**self.metadata, "spool_wait_s": self._wait, "spool_async_frames": self._frames}
         for channel in self.channels:
             context = FragmentContext(
                 self.context.attempt_root,
@@ -94,6 +122,7 @@ class FragmentStream:
     def abort(self, error: BaseException) -> None:
         """Retain observed error/row evidence without issuing completion receipts."""
         self.preserve_scratch = True
+        self._drain()
         folder = self.context.attempt_root / "incomplete" / new_id("task")
         folder.mkdir(parents=True)
         report = {
@@ -127,6 +156,9 @@ class FragmentStream:
         self.preserve_scratch = not complete
 
     def close(self) -> None:
+        if self._pool is not None:
+            self._pool.shutdown(wait=True)
+        self._drain()
         for sink in self.sinks.values():
             sink.close()
         if not self.preserve_scratch:

@@ -13,8 +13,12 @@ from bisect import bisect_right
 from collections import OrderedDict
 from pathlib import Path
 from threading import RLock, local
+from typing import TYPE_CHECKING
 
 from curator_pretrain.core.contracts import ContractError, digest
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable, Iterator
 
 NeedsSourceReviewError = ContractError
 IDENTITY = (
@@ -109,8 +113,7 @@ class AnnotationStore:
         self.raw_cache = {}
         self.parquet_cache = {}
         self.parquet_lock = RLock()
-        self.offset_cache = {}
-        self.last_offset = None
+        self.prefetched = {}
 
     def close(self):
         for value in self.cache.values():
@@ -172,10 +175,6 @@ class AnnotationStore:
         ref = self.certificates.get(key)
         if ref is None:
             msg = "L0 required sublabels are not accepted for this original file"
-            raise NeedsSourceReviewError(msg)
-        frozen = self.settings.get("l0_annotation_certificates")
-        if frozen is not None and ref[1] not in {item["certificate_sha256"] for item in frozen}:
-            msg = "L0 annotation changed after the L1 input certificates were frozen"
             raise NeedsSourceReviewError(msg)
         if ref[1] in self.cache:
             value = self.cache[ref[1]]
@@ -348,36 +347,8 @@ class AnnotationStore:
         self.cache[ref[1]] = value
         return value
 
-    def _offset_label(self, accepted, record_id):
-        # For sequential reads, verify up to 256 Parquet IDs against the actual sealed
-        # index in one query. An unrelated physical order still follows the index.
-        key = accepted["certificate_sha256"]
-        db = accepted["connection"]
-        with self.parquet_lock:
-            position = self.offset_cache.get((key, record_id))
-            if position is None:
-                found = db.execute("SELECT row_number FROM records WHERE record_id=?", (record_id,)).fetchone()
-                if found is None:
-                    raise NeedsSourceReviewError("L0 annotation does not cover the original record locator")
-                position = found[0]
-            label = self._parquet_label(accepted, position)
-            if self.last_offset == (key, position - 1) and (key, record_id) not in self.offset_cache:
-                cached = self.parquet_cache
-                relative = position - cached["starts"][cached["group"]] + 1
-                following = cached["table"]["trace_record_id"].slice(relative, 256).to_pylist()
-                self.offset_cache = {}
-                if following:
-                    placeholders = ",".join("?" for _ in following)
-                    offsets = db.execute(
-                        f"SELECT record_id,row_number FROM records WHERE record_id IN ({placeholders})", following
-                    )
-                    self.offset_cache = {(key, rid): offset for rid, offset in offsets}
-            self.last_offset = key, position
-            return label
-
-    def record(self, identity: dict, locator: dict) -> tuple[dict, dict]:
-        accepted = self.require_file(identity)
-        record_id = record_identity(identity, locator)
+    @staticmethod
+    def _connection(accepted: dict) -> sqlite3.Connection:
         if "connection" not in accepted:
             accepted["connection"] = sqlite3.connect(
                 "file:" + str(accepted["index"]) + "?mode=ro&immutable=1",
@@ -385,19 +356,65 @@ class AnnotationStore:
                 timeout=30,
                 check_same_thread=False,
             )
-        index_format = accepted["manifest"]["record_index"].get("format", "compressed-json-v1")
-        if index_format not in {"compressed-json-v1", "parquet-row-offset-v1"}:
-            msg = "Unsupported sealed annotation index format"
-            raise ValueError(msg)
-        if index_format == "parquet-row-offset-v1":
-            label = self._offset_label(accepted, record_id)
+        return accepted["connection"]
+
+    def join_records(self, source: dict, provenance: dict, records: Iterable[tuple]) -> Iterator[tuple]:
+        """Bound queries by original locator batches, independent of output order."""
+        from itertools import islice
+
+        stream = iter(records)
+        while batch := list(islice(stream, 256)):
+            lookups = {}
+            for locator, _, _ in batch:
+                item = provenance["files"][locator["file_order"]]
+                identity = file_identity(source, provenance, item)
+                rid = record_identity(identity, locator)
+                accepted = self.require_file(identity)
+                key = accepted["certificate_sha256"]
+                lookups.setdefault(key, (accepted, []))[1].append(rid)
+            try:
+                for accepted, ids in lookups.values():
+                    self.prefetch(accepted, ids)
+                yield from batch
+            finally:
+                self.prefetched.clear()
+
+    def prefetch(self, accepted: dict, ids: list[str]) -> None:
+        key = accepted["certificate_sha256"]
+        mode = accepted["manifest"]["record_index"].get("format", "compressed-json-v1")
+        if mode not in {"compressed-json-v1", "parquet-row-offset-v1"}:
+            raise ContractError("Unsupported sealed annotation index format")
+        offsets = mode == "parquet-row-offset-v1"
+        field = "row_number" if offsets else "body"
+        placeholders = ",".join("?" for _ in ids)
+        found = self._connection(accepted).execute(
+            f"SELECT record_id,{field} FROM records WHERE record_id IN ({placeholders})", ids
+        )
+        for rid, value in found:
+            if (key, rid) in self.prefetched:
+                message = f"needs_review: duplicate indexed record {key}/{rid}"
+                raise NeedsSourceReviewError(message)
+            self.prefetched[key, rid] = (offsets, value)
+        if len(set(ids)) != len(ids) or any((key, rid) not in self.prefetched for rid in ids):
+            missing = [rid for rid in ids if (key, rid) not in self.prefetched or ids.count(rid) > 1]
+            message = f"needs_review: missing or repeated locators {key}/{missing!r}"
+            raise NeedsSourceReviewError(message)
+
+    def record(self, identity: dict, locator: dict) -> tuple[dict, dict]:
+        accepted = self.require_file(identity)
+        record_id = record_identity(identity, locator)
+        key = (accepted["certificate_sha256"], record_id)
+        if key not in self.prefetched:
+            self.prefetch(accepted, [record_id])
+        offset, value = self.prefetched.pop(key)
+        if offset:
+            if type(value) is not int or value < 0:
+                message = f"needs_review: invalid label offset {key}"
+                raise NeedsSourceReviewError(message)
+            with self.parquet_lock:
+                label = self._parquet_label(accepted, value)
         else:
-            found = (
-                accepted["connection"].execute("SELECT body FROM records WHERE record_id=?", (record_id,)).fetchone()
-            )
-            if found is None:
-                raise NeedsSourceReviewError("L0 annotation does not cover the original record locator")
-            label = json.loads(zlib.decompress(found[0]) if isinstance(found[0], bytes) else found[0])
+            label = json.loads(zlib.decompress(value) if isinstance(value, bytes) else value)
         index_metadata = accepted["manifest"]["record_index"]
         override = index_metadata.get("label_revision_override")
         if override is not None:
@@ -452,6 +469,10 @@ def bind(source: dict, folder: Path) -> None:
     if len({digest(v["raw_identity"]) for v in refs}) != len(refs):
         msg = "Duplicate L0 file annotation identities"
         raise ContractError(msg)
+    if len({v["raw_identity"]["trace_source_snapshot_id"] for v in refs}) != 1 or len(
+        {v["raw_identity"]["relative_name"] for v in refs}
+    ) != len(refs):
+        raise ContractError("needs_review: conflicting upstream snapshots or duplicate paths")
     settings["l0_annotation_certificates"] = refs
     import pyarrow.parquet as pq
 
@@ -467,7 +488,8 @@ def bind(source: dict, folder: Path) -> None:
                 scopes = []
                 record_rows = 0
                 for batch in table.iter_batches(
-                    columns=["classification_scope", "primary_domain", "domain_status"], batch_size=8192
+                    columns=["classification_scope", "primary_domain", "domain_status", "trace_record_id"],
+                    batch_size=8192,
                 ):
                     for row in batch.to_pylist():
                         value = row["primary_domain"]
@@ -477,8 +499,25 @@ def bind(source: dict, folder: Path) -> None:
                             scopes.append((value, row["domain_status"]))
                         elif row["classification_scope"] == "record":
                             record_rows += 1
-                            if value:
+                            location = (
+                                source["source_id"],
+                                item["raw_identity"]["relative_name"],
+                                row["trace_record_id"],
+                            )
+                            if row["domain_status"] in ("needs_review", "unknown", "not_applicable"):
+                                message = f"needs_review: invalid domain status at {location!r}"
+                                raise ContractError(message)
+                            try:
                                 seen.update(routes(value))
+                            except ContractError as error:
+                                message = f"{error} at {location!r}"
+                                raise ContractError(message) from error
+                        else:
+                            message = f"needs_review: unrecognized label scope in {labels}"
+                            raise ContractError(message)
+                if len(scopes) != 1 or (not record_rows and scopes != [([], "not_applicable")]):
+                    message = f"needs_review: missing or inconsistent file scope in {labels}"
+                    raise ContractError(message)
                 if record_rows != record["manifest"]["record_count"]:
                     msg = "L0 record label count differs from the verified file inventory"
                     raise ContractError(msg)
@@ -489,7 +528,7 @@ def bind(source: dict, folder: Path) -> None:
     if not seen:
         msg = "needs_review: no accepted body routes in the selected L0 annotations"
         raise ContractError(msg)
-    if source.get("processing_domain") and seen != {source["processing_domain"]}:
+    if source.get("processing_domain") and source["processing_domain"] not in seen:
         raise ContractError("processing_domain conflicts with accepted L0 routes for " + source["source_id"])
     settings["files_without_body"] = files_without_body
     source["annotation_routes"] = sorted(seen)
@@ -504,24 +543,20 @@ def is_non_document(source: dict, name: str, sha256: str) -> bool:
 def routes(value):
     from curator_pretrain.registry.domain_catalog import DOMAIN_KEYS
 
-    if (
-        not isinstance(value, list)
-        or not value
-        or any(not isinstance(d, str) for d in value)
-        or set(value) - DOMAIN_KEYS
-        or len(set(value)) != len(value)
-        or (len(value) > 1 and set(value) != {"reasoning", "long_context"})
-    ):
-        msg = "needs_review: invalid primary_domain in the accepted body record"
+    if not isinstance(value, list) or len(value) != 1 or not isinstance(value[0], str) or value[0] not in DOMAIN_KEYS:
+        msg = f"needs_review: expected a single primary_domain, got {value!r}"
         raise ContractError(msg)
     return value
 
 
-def annotation(source, provenance, locator):
+def annotation(source: dict, provenance: dict, locator: dict, *, store: AnnotationStore | None = None) -> dict:
+    from curator_pretrain.core.sublabel_contract import LABEL_FIELDS
+
     settings = source["resolved_l0_labels"]
     item = provenance["files"][locator["file_order"]]
-    label, accepted = cached_store(settings).record(file_identity(source, provenance, item), locator)
+    label, accepted = (store or cached_store(settings)).record(file_identity(source, provenance, item), locator)
     return {
+        **{key: label[key] for key in LABEL_FIELDS if key in label},
         "data_types": label["data_types"],
         "language": label.get("language"),
         "primary_domain": label.get("primary_domain"),
@@ -531,3 +566,54 @@ def annotation(source, provenance, locator):
         "trace_l0_domain_status": label.get("domain_status"),
         "trace_l0_labels_json": json.dumps(label, ensure_ascii=False, sort_keys=True),
     }
+
+
+def verify_binding(metadata: dict, parameters: dict, *, fresh: bool = False) -> None:
+    """A reference is valid only for the exact files authorized by the download certificates."""
+    binding = parameters.get("upstream_binding")
+    if (
+        not binding
+        or metadata.get("level") != "L0"
+        or not metadata.get("raw_storage")
+        or metadata.get("upstream_binding") != binding
+        or metadata.get("source_snapshot_id") != parameters.get("source_snapshot_id")
+        or metadata.get("files") != parameters.get("files")
+    ):
+        message = "needs_review: upstream binding or input inventory changed"
+        raise ContractError(message)
+    pins = {digest(item["raw_identity"]) for item in binding["l0_annotation_certificates"]}
+    entries = metadata["files"]
+    identities = [file_identity(metadata, metadata, entry) for entry in entries]
+    if not pins or len(entries) != len(pins) or pins != {digest(item) for item in identities}:
+        message = f"needs_review: upstream certificate coverage mismatch for {metadata['source_id']}"
+        raise ContractError(message)
+    store = AnnotationStore(binding) if fresh else cached_store(binding)
+    try:
+        for identity, obj in zip(identities, metadata["raw_objects"], strict=True):
+            if obj["object"]["relative_path"] != identity["relative_name"]:
+                message = f"needs_review: raw path differs from certificate for {identity['relative_name']}"
+                raise ContractError(message)
+            store.require_file(identity)
+    finally:
+        if fresh:
+            store.close()
+
+
+def select_upstream(sources: list[dict], requested: list[str]) -> list[dict]:
+    """--from-l0 may name download snapshots directly, without a Curator artifact."""
+    missing = [s["source_id"] for s in sources if not s.get("resolved_l0_labels") or not s.get("input_root")]
+    if missing:
+        message = f"needs_review: missing input_root or verified l0_labels for {missing!r}"
+        raise ContractError(message)
+    if not requested:
+        return []
+    snapshots = {
+        s["resolved_l0_labels"]["l0_annotation_certificates"][0]["raw_identity"]["trace_source_snapshot_id"]
+        for s in sources
+    }
+    if not snapshots.intersection(requested):
+        return requested
+    if set(requested) != snapshots or len(requested) != len(snapshots):
+        message = "Select exactly the configured upstream snapshots, without mixing local artifact IDs"
+        raise ContractError(message)
+    return []

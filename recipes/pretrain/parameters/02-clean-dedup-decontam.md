@@ -1,5 +1,7 @@
 # 阶段②：领域清洗、NeMo Dedup 与 Marin 等价 Decontam
 
+> 主模板使用分片参数，主域由下载端证书唯一确定。请先检查模式和发布边界。 [接入与验收](../L0_L2.md)
+
 源内正文规则随 L0 → L1 执行。跨来源比较、增量引用、专项保护、诊断及封存参数见[Pool/Eval](../POOL_EVAL.md)。
 
 唯一建议值来源是 [02-clean-dedup-decontam.json](../configs/stages/02-clean-dedup-decontam.json)，当前版本3。复制到仓库外修改并由 stage_parameters.clean 选择，完整有效配置进入运行身份。来源差异通过具名 profile 和规则作用范围表达，不按文件名写条件。

@@ -120,17 +120,7 @@ class NormalizeOperations:
                 receipts = [Path(task._metadata[f"project_{channel}_receipt"]) for task in outputs]
                 adopt_fragments(snapshot, receipts, plan, channel, source_normalization=True)
             total = snapshot.counts["data"] + snapshot.counts["errors"] + snapshot.counts["rejected"]
-            extra_variants = 0
-            if route_stages:
-                import pyarrow.compute as pc
-                import pyarrow.parquet as pq
-
-                for path in (snapshot.work / "decisions").glob("*.parquet"):
-                    with pq.ParquetFile(path) as parquet:
-                        if "trace_route_variant" in parquet.schema_arrow.names:
-                            for batch in parquet.iter_batches(columns=["trace_route_variant"], batch_size=8192):
-                                extra_variants += pc.sum(pc.equal(batch.column(0), "long_context")).as_py() or 0
-            if total - extra_variants > self.max_records:
+            if total > self.max_records:
                 msg = "Source exceeds the current coordinator record bound; distributed tracking joins are pending"
                 raise ContractError(msg)
             if snapshot.counts["errors"]:
@@ -143,10 +133,9 @@ class NormalizeOperations:
                 "source_id": source["source_id"],
                 "raw_parent_artifact_id": raw.artifact_id,
                 "normalization_order_status": "pending",
-                "input_records": total - extra_variants,
+                "input_records": total,
                 "processing_subjects": total,
                 "non_document_files": source.get("resolved_l0_labels", {}).get("files_without_body", []),
-                "additional_route_variants": extra_variants,
                 "error_records": snapshot.counts["errors"],
                 "rejected_records": snapshot.counts["rejected"],
                 "l1_plan": l1_plan,
@@ -168,7 +157,9 @@ class NormalizeOperations:
         parameters["processing_profile"] = profile
         parameters["reader"] = source["reader"]
         parameters["source_recipe"] = source["resolved_source_recipe"]
-        parameters["sublabel_policy"] = source["resolved_sublabel_profile"]
+        parameters["sublabel_policy"] = (
+            None if source.get("resolved_l0_labels") else source["resolved_sublabel_profile"]
+        )
         parameters["l1_plan"] = l1_plan
         mapped = self._execute("nemo_normalize:" + source["source_id"], parameters, (raw,), apply)
         if prepare_only:

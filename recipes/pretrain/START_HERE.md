@@ -1,5 +1,7 @@
 # 从 L0 开始：先读这一页
 
+> **主线必填 input_root 和 l0_labels。** 先准备上游原件及证书。来源声明和旧标签表都不能单独完成接入。 [接入与验收](L0_L2.md)
+
 先按[从 L0 到分域 L2](POOL_EVAL.md)核对原件、记录标签、比较范围和 Eval，再选[域配方](DOMAIN_RECIPES.md)与[正文构造](SOURCE_RECIPES.md)。已有 L0 可直接 `--from-l0`。
 
 **先确认这次走哪条路线。** 运行 `curator-pretrain plan --config run.json`，查看 `decision_order`、`fuzzy_scope` 和 `eval_mode`。正式发布走默认 `exact_first`。[三分支诊断](POOL_EVAL.md#单独生成-exactfuzzy-和去污属性) 使用 `independent`、`domain`、`diagnostic`，运行至 `decontam` 也只生成 L1 诊断结果。
@@ -23,7 +25,7 @@ Infra 支撑各阶段的工程执行；业务步骤由 orchestration 编排，�
 | 原始格式 | L0 原样保留 JSONL、WARC、Parquet、压缩包等上游格式与字节，附来源、版本和 SHA-256 | `--until ingest` 不解析记录、不解压、不要求正文列；不能把提取正文或 Parquet binary 包装当作上游原件。 |
 | 归一化格式 | 支持Parquet、JSONL/NDJSON、JSON、HTML/text、WARC/ARC，含gzip/bz2/xz/zstd及ZIP/TAR，归一化为Parquet L1 | 使用所需NeMo可选依赖与[Reader边界](parameters/01-normalize.md)；PDF/OCR、未知格式先封存L0，不能改后缀绕过。 |
 | 输入正文 | 先按[来源配方](SOURCE_RECIPES.md)选择现成正文、题答、消息或仓库构造；原 ID 可缺失，位置追踪必须存在 | 构造在非空、内容 ID 和源内 exact 之前；现成标量正文按 Marin 转换。不要把结构化列表直接 str()，也不要把 Numina 专有有效性字段套到所有 Math 数据。 |
-| 规模 | 默认 bounded：5000 条/64MiB 总量，记录最多100000；大输入工程候选选择 partitioned 阶段①文件 | partitioned 已接线原 row-group 任务、有界 frame、多 P、磁盘索引和逐片属性关联；单文件 Reader、frame、scratch 预算仍执行。单来源排序仍为一个 worker，真实 GPU/大簇及目标规模未验收；先查 SCALING，不能只放宽旧总量或独立去重后拼接。 |
+| 规模 | 有界版 bounded：5000 条/64MiB 总量，记录最多100000；大输入工程候选选择 partitioned 阶段①文件 | partitioned 已接线原 row-group 任务、有界 frame、多 P、磁盘索引和逐片属性关联；单文件 Reader、frame、scratch 预算仍执行。单来源排序仍为一个 worker，真实 GPU/大簇及目标规模未验收；先查 SCALING，不能只放宽旧总量或独立去重后拼接。 |
 | 环境 | 正式运行需要 Linux、同一 fork 的 NeMo 和 recipe；默认源内 exact 需要 CUDA/RAPIDS | `preflight --static-only` 可在其他平台查文件/配置，但不替代正式运行。不要改平台检测或换 CPU 引擎冒充主线。 |
 | 数据位置 | 原件、配置、tracking_root、报告和模型均在源码仓库外；默认输出到个人持久盘 | `team/Data` 及其后代/别名默认只读；写入具体团队产物须有当前持续任务中的明确授权，不能用试写探测权限。个人目录不覆盖旧产物。 |
 | Eval | `evaluation.mode` 为 `release` 或 `diagnostic`；`eval-check --config run.json --domain math` 验证实际数据 | 缺专项时检查关联域和共享代表；其他无依赖域可完成。 |
@@ -37,17 +39,17 @@ Infra 支撑各阶段的工程执行；业务步骤由 orchestration 编排，�
 
 ```bash
 python -m curator_pretrain components --config /absolute/path/my-run.json
-python -m curator_pretrain preflight --config /absolute/path/my-run.json --until clean
-python -m curator_pretrain run --config /absolute/path/my-run.json --until clean
+python -m curator_pretrain preflight --config /absolute/path/my-run.json --until normalize
+python -m curator_pretrain run --config /absolute/path/my-run.json --until normalize
 ```
 
 5. 从返回的 ArtifactRef 用 `inspect` 核对 manifest，用 `trace` 回溯保留/排除记录。检查全部 `data/rejected/errors/decisions/lineage`；输出都是 Parquet。确认保留数、排除数、错误数和来源范围，交付固定引用。具体命令见[结果检查](README.md#a5-检查产物与回溯记录)。
 
-已有下载原件先看 [L0 接入桥](AUTOMATION.md#已下载原件显式接入不再次复制)，避免重新复制 TB 文件。重复运行默认验证复用成功产物；用 `status/cache-explain` 查看节点和原因。更换配置创建新 run；只有原配置/源码完全相同才用 resume。缺少 Eval/参考 Pool 时依赖节点会阻塞，独立上游可以完成；目标没有完成时仍以非零退出，不授予 L2。
+下载端材料按 [接入契约](L0_L2.md) 填写。status 与 cache-explain 解释节点和复用原因。只有参数、输入和代码均未变时才可恢复。
 
 默认模型及 tokenizer 已固定在阶段③④文件；`python -m curator_pretrain model-defaults --config /absolute/path/my-run.json` 可只读查看实际选择。允许贡献者覆盖，不能直接使用浮动 main；更换 Qwen token 资产时同时修改长度计数和正式分词配置。模型文件的实际 SHA、政策、Eval 和数据路径仍须核实，不能把默认模型配置当作运行验收。
 
-上述clean命令适用于已接线的文本Reader；HTML/WARC复用NeMo提取器，压缩和容器记录保留可重放的原件定位。默认仍是 bounded；大输入工程路线选择 [partitioned 阶段①文件](configs/stages/01-normalize-partitioned.json)，先读 [SCALING](SCALING.md) 的单文件预算、单来源排序和实际 GPU/规模边界。未知格式停在 ingest，不改写或改后缀。
+上述 normalize 命令适用于已接线的文本Reader；HTML/WARC复用NeMo提取器，压缩和容器记录保留可重放的原件定位。主模板选用 partitioned；大输入工程路线选择 [partitioned 阶段①文件](configs/stages/01-normalize-partitioned.json)，先读 [SCALING](SCALING.md) 的单文件预算、单来源排序和实际 GPU/规模边界。未知格式停在 ingest，不改写或改后缀。
 
 `preflight` 在 `ingest` 只检查原文件位置和物理字节预算，不解压、不解析记录；`normalize` 起检查 Parquet metadata/正文列，JSONL、压缩和容器等按阶段① `execution.preflight_sample_records_per_file`（默认128条/文件）做前缀探测。触及上限时 `rows_exact=false`，正式 Reader 仍检查全部记录。它还检查冻结输入、参考范围、规则参数和可发现的运行依赖，不启动 Ray、不下载模型、不授予训练资格。`selected_rule_policy` 显示实际选择；`effective_rule_filters` 展开内置规则参数，自定义组件依其自身定义校验。`--static-only` 跳过运行环境要求，成功也不表示可以在本机执行主线。输出有 `errors` 时退出码为 2，禁止继续；`static_checks_passed` 只说明所列前置检查通过，不代表 GPU、NFS 或逐条内容已经验收。
 

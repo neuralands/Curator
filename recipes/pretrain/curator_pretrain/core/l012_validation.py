@@ -20,6 +20,9 @@ if TYPE_CHECKING:
 
     from curator_pretrain.core.artifacts import Snapshot
 
+LOCATOR_WRITE_ROWS = 1024
+LOCATOR_MATCH_ROWS = 256
+EDGE_WRITE_ROWS = 4096
 LAYOUT_FIELDS = frozenset({"trace_normalize_partition", "trace_normalize_row_index", "trace_normalize_layout_sha256"})
 STABLE_FIELDS = (
     (PROTECTED_COLUMNS - {"level"}) | BASE_LABEL_FIELDS - {"level"} | {"source_payload_json", "text"} | LAYOUT_FIELDS
@@ -75,6 +78,7 @@ class LocatorVerifier:
     def __init__(self, snapshot: Snapshot, index: EvidenceIndex):
         self.snapshot, self.index = snapshot, index
         self.files = {}
+        self.pending = []
         index.connection.execute(
             "CREATE TABLE locators (source TEXT, file_order INTEGER, policy TEXT, locator TEXT, found INTEGER, PRIMARY KEY(source,file_order,policy,locator)) WITHOUT ROWID"
         )
@@ -87,7 +91,13 @@ class LocatorVerifier:
         )
         key = ref.artifact_id, entry["file_order"], policy_hash
         self.files[key] = ref, entry, policies.get(policy_hash)
-        self.index.connection.execute("INSERT OR IGNORE INTO locators VALUES (?,?,?,?,0)", (*key, digest(locator)))
+        self.pending.append((*key, digest(locator)))
+        if len(self.pending) >= LOCATOR_WRITE_ROWS:
+            self.flush()
+
+    def flush(self) -> None:
+        self.index.connection.executemany("INSERT OR IGNORE INTO locators VALUES (?,?,?,?,0)", self.pending)
+        self.pending.clear()
 
     def verify(self, *, full_raw_cohort: bool = False) -> None:
         from curator_pretrain.infra.partitioned import partitioned_settings
@@ -103,8 +113,24 @@ class LocatorVerifier:
             enforce_file_budget=False,
         )
 
+        self.flush()
+        db = self.index.connection
         for key, (ref, entry, policy) in self.files.items():
             count = 0
+            matched = []
+
+            # Keep the same replay policy for compressed streams and archives.
+            # Bind distinct bounded groups without issuing one query per record.
+            def mark(positions: list[str], subject: tuple = key) -> None:
+                if not positions:
+                    return
+                slots = ",".join("?" for _ in positions)
+                db.execute(
+                    f"UPDATE locators SET found=1 WHERE source=? AND file_order=? AND policy=? AND locator IN ({slots})",  # noqa: S608 - only bound parameter placeholders
+                    (*subject, *positions),
+                )
+                positions.clear()
+
             for locator, _, _ in read_raw_records(
                 self.snapshot.store.root / ref.relative_path,
                 [entry],
@@ -112,11 +138,11 @@ class LocatorVerifier:
                 options=options,
                 extract=False,
             ):
-                self.index.connection.execute(
-                    "UPDATE locators SET found=1 WHERE source=? AND file_order=? AND policy=? AND locator=?",
-                    (*key, digest(locator)),
-                )
+                matched.append(digest(locator))
+                if len(matched) >= LOCATOR_MATCH_ROWS:
+                    mark(matched)
                 count += 1
+            mark(matched)
             if full_raw_cohort:
                 expected = self.index.connection.execute(
                     "SELECT COUNT(*) FROM locators WHERE source=? AND file_order=? AND policy=?", key
@@ -217,6 +243,13 @@ def _lineage(snapshot: Snapshot, index: EvidenceIndex) -> None:
             ),
         )
     parent_metadata = {}
+    # Buffer only the narrow edge keys. Join parent identities in batches instead
+    # of doing a SELECT for each emitted row, preserving (role, ID) uniqueness.
+    db = index.connection
+    db.execute(
+        "CREATE TEMP TABLE edge_keys(output_id TEXT PRIMARY KEY,parent TEXT,identity TEXT,origin TEXT) WITHOUT ROWID"
+    )
+    pending = []
     for edge in channel_rows(snapshot, snapshot.work, "lineage"):
         parent = parents.get(edge.get("input_artifact_id"))
         require(
@@ -224,9 +257,8 @@ def _lineage(snapshot: Snapshot, index: EvidenceIndex) -> None:
             and edge.get("output_artifact_id") == snapshot.application.artifact_id
             and edge.get("application_id") == snapshot.application.application_id
             and edge.get("input_manifest_sha256") == parent.manifest_sha256
-            and (
-                edge.get("input_record_id") == edge.get("output_record_id") or edge.get("relation") == "route_variant"
-            ),
+            and edge.get("input_record_id") == edge.get("output_record_id")
+            and edge.get("relation") != "route_variant",
             "One-to-one lineage must bind the actual producer, record and frozen parent manifest",
         )
         if parent.artifact_id not in parent_metadata:
@@ -240,25 +272,30 @@ def _lineage(snapshot: Snapshot, index: EvidenceIndex) -> None:
                     ),
                 )
             parent_metadata[parent.artifact_id] = manifest["metadata"]
-        if parent_metadata[parent.artifact_id]["level"] == "L0":
-            origin = parent_metadata[parent.artifact_id]["source_snapshot_id"]
-            if edge.get("relation") == "route_variant":
-                require(
-                    any(
-                        edge["output_record_id"] == digest({"raw_record": edge["input_record_id"], "domain": d})
-                        for d in ("reasoning", "long_context")
-                    ),
-                    "Invalid raw-to-route lineage",
-                )
-        else:
-            require(edge.get("relation") != "route_variant", "Only raw L0 can parent a route variant")
-            match = index.connection.execute(
-                "SELECT row_hash FROM records WHERE cohort=? AND identity=?",
-                ("parent:" + parent.artifact_id, edge["input_record_id"]),
-            ).fetchone()
-            require(match is not None, "Lineage points to a record absent from its declared parent")
-            origin = match[0]
-        index.add("edges", [(str(edge.get("output_role")) + "\0" + edge["output_record_id"], origin, None)])
+        meta = parent_metadata[parent.artifact_id]
+        output = str(edge.get("output_role")) + "\0" + edge["output_record_id"]
+        pending.append(
+            (
+                output,
+                "parent:" + parent.artifact_id,
+                edge["input_record_id"],
+                meta["source_snapshot_id"] if meta["level"] == "L0" else None,
+            )
+        )
+        if len(pending) >= EDGE_WRITE_ROWS:
+            db.executemany("INSERT INTO edge_keys VALUES(?,?,?,?)", pending)
+            pending.clear()
+    db.executemany("INSERT INTO edge_keys VALUES(?,?,?,?)", pending)
+    db.execute(
+        "INSERT INTO records SELECT 'edges',e.output_id,coalesce(e.origin,p.row_hash),NULL FROM edge_keys e "
+        "LEFT JOIN records p ON e.parent=p.cohort AND e.identity=p.identity "
+        "WHERE e.origin IS NOT NULL OR p.identity IS NOT NULL"
+    )
+    require(
+        index.count("edges") == db.execute("SELECT count(*) FROM edge_keys").fetchone()[0],
+        "Lineage points to a record absent from its declared parent",
+    )
+    db.execute("DROP TABLE edge_keys")
     require(
         index.equal("emitted", "edges"),
         "Every retained, rejected, error and decision record needs exactly one lineage edge",
@@ -423,15 +460,11 @@ def _source_decisions(snapshot: Snapshot, index: EvidenceIndex, raw: ArtifactRef
             and row.get("parent_manifest_sha256") == raw.manifest_sha256,
             "A source decision must identify the consumed L0",
         )
-        if row.get("trace_route_variant"):
-            require(set(row["primary_domain"]) == {"reasoning", "long_context"}, "Unexpected variant protection")
-            index.add("variant_" + row["trace_route_variant"], [(row["trace_route_parent_id"], "routed", None)])
+        require(not row.get("trace_route_variant"), "needs_review: obsolete primary-domain variant")
         index.add("raw_decisions", [(row["trace_record_id"], digest([row["decision"], row["reason_code"]]), None)])
     require(
-        index.equal("variant_reasoning", "variant_long_context")
-        and index.count("variant_long_context") == metadata.get("additional_route_variants", 0)
-        and index.count("raw_decisions") == metadata["input_records"] + index.count("variant_long_context"),
-        "Every split original requires both decisions and counts once in the raw denominator",
+        index.count("raw_decisions") == metadata["input_records"],
+        "Every original subject must have exactly one decision",
     )
     require(index.equal("raw_decisions", "raw_subjects"), "Every source input requires exactly one matching decision")
 
@@ -472,7 +505,7 @@ def _ordered_source(snapshot: Snapshot, metadata: dict, proofs: dict) -> None:
         and parent["counts"]["errors"] == 0
         and parent["metadata"]["input_records"] == metadata["input_records"]
         and parent["counts"]["decisions"]
-        == metadata["input_records"] + metadata.get("additional_route_variants", 0)
+        == metadata["input_records"]
         == snapshot.counts["data"] + parent["counts"]["rejected"] + duplicates,
         "Final L1 must balance its actual source, exclusions and Exact removals and retain the executed plan",
     )
@@ -705,9 +738,10 @@ def _domain_routing(snapshot: Snapshot) -> None:
             if row.get("trace_l0_certificate_sha256")
             else [frozen["source_routes"].get(row["trace_source_id"])]
         )
-        if row.get("trace_route_variant"):
-            require(row["trace_route_variant"] in routes, "Variant missing from accepted L0 routes")
-            routes = [row["trace_route_variant"]]
+        require(
+            isinstance(routes, list) and len(routes) == 1 and not row.get("trace_route_variant"),
+            "needs_review: expected one certified record route",
+        )
         domain = routes[0]
         require(
             domain is not None

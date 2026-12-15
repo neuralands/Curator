@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import time
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
@@ -34,6 +35,7 @@ class DependencyGraph:
         self.run = run
         self.journal = ExecutionJournal(run.store, run.run_id)
         self.nodes = {node.name: node for node in nodes}
+        self.ready_at = {}
         if len(self.nodes) != len(nodes) or any(set(node.dependencies) - self.nodes.keys() for node in nodes):
             msg = "DAG nodes must be unique and every dependency must be declared"
             raise ContractError(msg)
@@ -50,6 +52,7 @@ class DependencyGraph:
 
     def execute(self) -> dict[str, Any]:
         values, outcomes, pending, running = {}, {}, set(self.nodes), {}
+        self.started = time.monotonic()
         for node in self.nodes.values():
             self._record(node.name, "planned", dependencies=list(node.dependencies))
         with ThreadPoolExecutor(max_workers=self.run.automation["max_ready_nodes"]) as executor:
@@ -87,7 +90,13 @@ class DependencyGraph:
         return {"values": values, "outcomes": outcomes}
 
     def _submit(self, executor: ThreadPoolExecutor, pending: set, running: dict, values: dict, outcomes: dict) -> None:
-        for name in sorted(pending):
+        now = time.monotonic()
+        for name in pending:
+            if all(dep in values for dep in self.nodes[name].dependencies):
+                self.ready_at.setdefault(name, now)
+        # FIFO by readiness, with deterministic ties. No late large source
+        # can indefinitely displace an already runnable small source.
+        for name in sorted(pending, key=lambda k: (self.ready_at.get(k, float("inf")), k)):
             dependencies = self.nodes[name].dependencies
             failed = [
                 dependency
@@ -102,7 +111,23 @@ class DependencyGraph:
                 all(dependency in values for dependency in dependencies)
                 and len(running) < self.run.automation["max_ready_nodes"]
             ):
-                self._record(name, "ready")
+                self._record(
+                    name,
+                    "ready",
+                    dependency_s=self.ready_at[name] - self.started,
+                    queue_s=time.monotonic() - self.ready_at[name],
+                    in_flight=len(running),
+                )
                 inputs = {dependency: values[dependency] for dependency in dependencies}
-                running[executor.submit(self.nodes[name].execute, inputs)] = name
+                running[executor.submit(self._invoke, name, inputs)] = name
                 pending.remove(name)
+
+    def _invoke(self, name: str, inputs: dict) -> object:
+        start = time.monotonic()
+        self.run.store.event(self.run.run_id, "dag_started", node=name, unix_ns=time.time_ns())
+        try:
+            return self.nodes[name].execute(inputs)
+        finally:
+            self.run.store.event(
+                self.run.run_id, "dag_finished", node=name, unix_ns=time.time_ns(), wall_s=time.monotonic() - start
+            )

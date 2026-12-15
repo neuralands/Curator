@@ -24,7 +24,7 @@ def annotate_routes(pipeline: MainPipeline, parent: ArtifactRef) -> ArtifactRef:
     return pipeline._map(
         "nemo_domain_routes",
         parent,
-        [AssignRoutes(plan["source_routes"], plan["recipes"])],
+        [AssignRoutes(plan["recipes"])],
         {"domain_plan": plan},
         metadata={"domain_routes": plan["source_routes"], "domain_plan_sha256": digest(plan)},
     )

@@ -107,9 +107,38 @@ class GPUDecontaminationStage(ProcessingStage[DocumentBatch, DocumentBatch]):
         from curator_pretrain.stages.s02_curation.gpu_decontamination.mark import mark_batch
 
         table = batch.to_pyarrow()
+        import cupy as cp
+
+        from curator_pretrain.stages.s02_curation.gpu_decontamination.features import FeatureBudgetError
+
         results = []
-        for part in bounded_tables(table, self.settings.batch_bytes):
-            results.extend(mark_batch(part, self.policy, self.settings, self.bloom, self._drop))
+        stats = {"batches": 0, "allocation_splits": 0, "feature_splits": 0, "peak_input_bytes": 0}
+
+        max_split_depth = 2
+
+        def compute(part: pa.Table, depth: int) -> None:
+            try:
+                values = mark_batch(part, self.policy, self.settings, self.bloom, self._drop)
+            except (cp.cuda.memory.OutOfMemoryError, FeatureBudgetError) as exc:
+                if len(part) <= 1 or depth >= max_split_depth:
+                    raise
+                reason = "feature_splits" if isinstance(exc, FeatureBudgetError) else "allocation_splits"
+            else:
+                if len(values) != len(part):
+                    message = "GPU Mark produced incomplete evidence"
+                    raise ContractError(message)
+                stats["batches"] += 1
+                stats["peak_input_bytes"] = max(stats["peak_input_bytes"], part.nbytes)
+                results.extend(values)
+                return
+            # Outside the except block so the failed device frame is released.
+            stats[reason] += 1
+            middle = len(part) // 2
+            compute(part.slice(0, middle), depth + 1)
+            compute(part.slice(middle), depth + 1)
+
+        for part in bounded_tables(table.select(["text", "trace_source_id"]), self.settings.batch_bytes):
+            compute(part, 0)
         result_array = pa.array(
             results,
             type=pa.struct(
@@ -137,7 +166,7 @@ class GPUDecontaminationStage(ProcessingStage[DocumentBatch, DocumentBatch]):
         return DocumentBatch(
             data=table,
             dataset_name=batch.dataset_name,
-            _metadata={**batch._metadata, "gpu_decontamination_kernel": self.kernel_identity},
+            _metadata={**batch._metadata, "gpu_decontamination_kernel": self.kernel_identity, "mark_batches": stats},
             _stage_perf=batch._stage_perf,
         )
 

@@ -1,5 +1,7 @@
 # DEFAULT L0–L2 配方
 
+> 从已签发的 L0 记录读取唯一主域，辅助标签可多选。使用分片参数时按实际配方、输入版本与保护范围核对结果。 [接入与验收](../../../L0_L2.md)
+
 版本 `1`。基础模板不是第七个路由；共享算法只在 stages/ 与 NeMo 内实现。
 
 - 配方：[default_recipe.json](default_recipe.json)。步骤完全继承 Default 时无需复制 Python 文件；覆盖步骤需具名版本化入口。

@@ -126,10 +126,16 @@ def sorted_rows(
     if window is not None:
         window["rows"] = min(batch_rows, max(1, buffer_bytes // max(1, largest_row)))
     if not runs and buffered:
-        table = pa.concat_tables(buffered).sort_by([(key, "ascending") for key in keys])
+        import pyarrow.compute as pc
+
+        # Only order the keys and fetch the bounded output slice. The original
+        # wide table need not coexist with a second sorted copy of every body.
+        table = pa.concat_tables(buffered)
         buffered.clear()
-        for batch in table.to_batches(max_chunksize=window["rows"] if window else batch_rows):
-            yield from batch.to_pylist()
+        order = pc.sort_indices(table.select(list(keys)), sort_keys=[(key, "ascending") for key in keys])
+        rows = window["rows"] if window else batch_rows
+        for start in range(0, table.num_rows, rows):
+            yield from table.take(order.slice(start, rows)).to_pylist()
         return
     flush()
     # Account for one decoded batch per open run. A row group's encoded size

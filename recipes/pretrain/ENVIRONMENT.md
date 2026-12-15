@@ -1,5 +1,7 @@
 # L0–L2 统一运行环境：NeMo 原生优先
 
+> 主入口需要同一环境中的 NeMo、Ray、Arrow 与 GPU 依赖。启动前固定可见 GPU。既有环境收据只对应当时版本，本候选还需单卡复核。 [接入与验收](L0_L2.md)
+
 ## Domain 环境入口
 
 六个 [Domain 包](DOMAIN_RECIPES.md) 各有 runtime/requirements/acceptance 入口，目前无额外依赖。基础锁共同解析；新增增量必须登记联合锁并检查实际安装版本。资源声明通过现有执行器和 GPU 设置接线；环境互斥时分开作业，不在一个 worker 热切换依赖。

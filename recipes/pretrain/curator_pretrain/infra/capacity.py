@@ -165,5 +165,15 @@ def estimate(config, *, rows_per_file, corpus_bytes, host_bytes, workers, peak_f
         "measured_host_peak_factor": peak_factor,
         "device_bytes_available_after_resident_state": device_bytes,
         "measured_device_peak_factor": device_factor,
+        "estimated_original_files": math.ceil(
+            sum(len(s["files"]) for s in config["sources"]) * corpus_bytes / physical
+        )
+        if physical and corpus_bytes
+        else None,
+        "physical_byte_equivalent_packs": math.ceil(corpus_bytes / config["execution"]["raw_task_bytes"])
+        if corpus_bytes and config["execution"].get("raw_task_bytes")
+        else None,
+        "per_worker_decoded_bytes": config["execution"]["batch_decoded_bytes"],
+        "per_node_spill_ceiling_bytes": config["execution"]["spill_quota_bytes"] * workers,
         "seconds_at_target_scale": None,
     }

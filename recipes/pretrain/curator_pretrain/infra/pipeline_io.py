@@ -157,8 +157,6 @@ class NativePipelineIO:
     def _execute_tasks(
         self, name: str, stages: list[ProcessingStage], tasks: list[Task], input_bytes: int
     ) -> list[Task]:
-        from nemo_curator.pipeline import Pipeline
-
         from curator_pretrain.infra.runtime import compact_stage_batch
 
         settings = partitioned_settings(self.config["execution"])
@@ -169,11 +167,10 @@ class NativePipelineIO:
             and len(stages) == 1
             and getattr(stages[0], "compact_gpu_safe", False)
         ):
-            return self.native_session.compact_gpu(stages[0], tasks)
+            return self.native_session.compact_gpu(stages[0], tasks, input_bytes=input_bytes, limit=gpu_limit)
         limit = settings["compact_work_bytes"]
         if not limit or input_bytes > limit or any(stage.resources.requires_gpu for stage in stages):
-            with self.native_session.distributed():
-                return Pipeline(name=name, stages=stages).run(executor=self._executor(), initial_tasks=tasks) or []
+            return self.native_session.pipeline(name, stages, self._executor(), tasks)
         return compact_stage_batch(stages, tasks)
 
     def _run_tasks(
@@ -193,6 +190,19 @@ class NativePipelineIO:
         plan = {task._metadata["project_partition_id"] for task in tasks}
         pending, recovered = recover_tasks(snapshot, tasks, required_channels)
         result = []
+        if required_channels == ("data",):
+            from collections import Counter
+
+            from curator_pretrain.infra.route_index import reuse_files
+
+            pending, result = reuse_files(snapshot, pending)
+            if result:
+                self.store.event(
+                    self.run_id,
+                    "projected_shards",
+                    operation=snapshot.application.operation,
+                    modes=dict(Counter(item._metadata["transfer_mode"] for item in result)),
+                )
         window = partitioned_settings(self.config.get("execution", {}))["task_window"]
         for start in range(0, len(pending), window):
             snapshot.publication_guard()
@@ -206,6 +216,15 @@ class NativePipelineIO:
         if len(outputs) != len(tasks) or any(not isinstance(task, FileGroupTask) for task in outputs):
             msg = "NeMo did not return every planned partition; failed or incomplete tasks cannot be published"
             raise ContractError(msg)
+        self.store.event(
+            self.run_id,
+            "task_io",
+            operation=snapshot.application.operation,
+            logical_tasks=len(tasks),
+            recovered=len(recovered),
+            spool_wait_s=sum(t._metadata.get("spool_wait_s", 0) for t in result),
+            async_frames=sum(t._metadata.get("spool_async_frames", 0) for t in result),
+        )
         receipts = [Path(task._metadata["project_fragment_receipt"]) for task in outputs]
         adopt_fragments(snapshot, receipts, plan, channel, source_normalization=source_normalization)
         return outputs

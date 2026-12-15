@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 import sys
-from contextlib import closing
+from contextlib import closing, nullcontext
 from copy import deepcopy
 from pathlib import Path
 from typing import Any
@@ -64,8 +64,12 @@ class MainPipeline(NativePipelineIO, NormalizeOperations, CurationOperations, Do
             raise ContractError(msg)
         self.components = resolve_extensions(config, RECIPE_DIR)
         store = ArtifactStore(config["tracking_root"])
+        if not input_artifacts:
+            from curator_pretrain.registry.l0_annotations import select_upstream
+
+            raw_artifacts = select_upstream(config["sources"], raw_artifacts or [])
         self.l0_refs = resolve_l0_inputs(
-            store, raw_artifacts or [], {source["source_id"] for source in config["sources"]}
+            store, raw_artifacts or [], {source["source_id"]: source for source in config["sources"]}
         )
         self.l1_refs = (
             resolve_l1_inputs(
@@ -201,7 +205,13 @@ class MainPipeline(NativePipelineIO, NormalizeOperations, CurationOperations, Do
 
         prepare_ray_state(self.ray_state_controls)
         # Ray 2.55 disables StateHead with the dashboard; Xenna needs its API.
-        with RayClient(include_dashboard=self.backend == "xenna"), closing(self.native_session):
+        import ray
+
+        # An embedding application can have called ray.init() without
+        # exporting RAY_ADDRESS. Never start a second head in that case.
+        cluster = nullcontext() if ray.is_initialized() else RayClient(include_dashboard=self.backend == "xenna")
+        with cluster, closing(self.native_session):
+            self.native_session.start(lambda tag, **info: self.store.event(self.run_id, tag, **info))
             if self.backend == "xenna":
                 from ray.util.state import list_actors
                 from ray.util.state.exception import RayStateApiException

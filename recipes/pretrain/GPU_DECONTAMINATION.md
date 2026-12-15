@@ -1,5 +1,7 @@
 # Marin 等价 GPU 去污：实现、接入和验收
 
+> 独立诊断对完整候选执行 Mark，DF 样本来自排序基线。分开核对 GPU DF 与 Mark。读写在内的阶段耗时不可当作内核时间。 [接入与验收](L0_L2.md)
+
 本模块属于 L1→L2 的去污步骤。**NeMo 原生 Dedup 与 Marin 等价 Decontam 是两项不同政策。** Exact 使用原生 MD5；Fuzzy 使用原生 GPU MinHash/LSH/CC。去污固定参考 Marin `e19b29901a8da95c5898d38973448ecf61509fa2`，不因此改变特征或阈值。
 
 当前状态：GPU 模块和主线接线已实现，默认 `backend=cpu` 保留现有路线。代码 `a443940` 已通过真实 H100/NVRTC/cuDF/NeMo 合成集成验收，具体范围见下方记录；生产 L2、完整 CLI 和规模仍需独立证据。主机 C++ 对照继续作为辅助检查。

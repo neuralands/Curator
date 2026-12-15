@@ -1,21 +1,21 @@
 {
   "schema_version": "1.0",
   "stage": 1,
-  "version": "9",
+  "version": "10",
   "parameters": {
     "automation": {
       "cache_mode": "verified",
-      "input_verification": "operation",
-      "gpu_eval_material": "separate",
-      "parallel_domain_views": false,
-      "reuse_df_driver": false,
+      "input_verification": "run",
+      "gpu_eval_material": "same_run",
+      "parallel_domain_views": true,
+      "reuse_df_driver": true,
       "claim_wait_timeout_s": 30,
       "poll_interval_s": 0.5,
       "heartbeat_interval_s": 10,
       "max_attempts": 1,
       "retry_initial_s": 1,
       "retry_max_s": 30,
-      "max_ready_nodes": 1
+      "max_ready_nodes": 3
     },
     "normalize": {
       "text_conversion": "utf8_replace_else_str",
@@ -47,16 +47,19 @@
       "parquet_batch_rows": 1024,
       "arrow_use_threads": false,
       "data_mode": "partitioned",
-      "source_local_selection": "separate",
+      "source_local_selection": "fused",
+      "minhash_input_mode": "prefetch",
+      "minhash_batch_bytes": 16777216,
+      "minhash_tasks_per_call": 4,
       "batch_decoded_bytes": 67108864,
-      "native_shuffle_pool_bytes": 0,
+      "native_shuffle_pool_bytes": 536870912,
       "sort_buffer_bytes": 67108864,
       "sort_merge_fan_in": 16,
       "spill_quota_bytes": 68719476736,
       "task_window": 64,
       "raw_task_bytes": 67108864,
       "compact_work_bytes": 33554432,
-      "compact_gpu_work_bytes": 0,
+      "compact_gpu_work_bytes": 33554432,
       "preflight_sample_records_per_file": 128
     },
     "limits": {

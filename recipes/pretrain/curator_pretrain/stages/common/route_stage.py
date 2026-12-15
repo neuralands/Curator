@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Attach execution routes from verified L0 records or an explicit legacy source binding."""
+"""Attach execution routes from certified L0 records only."""
 
 from dataclasses import dataclass
 
@@ -13,7 +13,6 @@ from curator_pretrain.shared.arrow import _physical_table
 
 @dataclass
 class AssignRoutes(ProcessingStage[DocumentBatch, DocumentBatch]):
-    legacy: dict
     recipes: dict
     name: str = "frozen_domain_assignment"
 
@@ -38,16 +37,20 @@ class AssignRoutes(ProcessingStage[DocumentBatch, DocumentBatch]):
                 if k in table.column_names
             ),
         ]
+        from curator_pretrain.registry.l0_annotations import routes as certified_routes
+
         routes, heads = [], []
         for row in table.select(fields).to_pylist():
-            if row.get("primary_domain") is not None:
-                domains = row["primary_domain"]
-                if not row.get("trace_l0_certificate_sha256") or not domains or set(domains) - self.recipes.keys():
-                    msg = "Record routing requires verified L0 domains and pinned processing recipes"
-                    raise ContractError(msg)
-                chosen = [row["trace_route_variant"]] if row.get("trace_route_variant") else domains
-            else:
-                chosen = [self.legacy[row["trace_source_id"]]]
+            if row.get("trace_route_variant"):
+                message = "needs_review: legacy routing variant requires upstream resolution"
+                raise ContractError(message)
+            chosen = certified_routes(row.get("primary_domain"))
+            if not row.get("trace_l0_certificate_sha256") or chosen[0] not in self.recipes:
+                message = "needs_review: missing L0 binding or route recipe"
+                raise ContractError(message)
+            if row.get("trace_processing_routes") not in (None, chosen):
+                message = "needs_review: routing changed after L0 verification"
+                raise ContractError(message)
             routes.append(chosen)
             heads.append(chosen[0])
         for key, arr in (
@@ -89,9 +92,24 @@ class FilterRoutes(ProcessingStage[DocumentBatch, DocumentBatch]):
             from curator_pretrain.orchestration.domain_views import matches_domains
 
             wanted = set(self.domains)
-            memberships = table[self.field].to_pylist()
-            mask = [matches_domains(domains, wanted, self.mode) for domains in memberships]
-            table = table.filter(pa.array(mask, type=pa.bool_()))
+            if self.mode == "routes":
+                import pyarrow.compute as pc
+
+                memberships = table[self.field]
+                if memberships.null_count or not pc.all(pc.equal(pc.list_value_length(memberships), 1)).as_py():
+                    message = "needs_review: non-singleton domain membership"
+                    raise ContractError(message)
+                heads = pc.list_element(memberships, 0)
+                if heads.null_count or not pc.all(pc.equal(heads, table["processing_domain"])).as_py():
+                    message = "needs_review: routing and active domain disagree"
+                    raise ContractError(message)
+                mask = pc.is_in(heads, value_set=pa.array(sorted(wanted), type=heads.type))
+            else:
+                # Inherited exact protection can legitimately cover several domains.
+                mask = pa.array(
+                    [matches_domains(v, wanted, self.mode) for v in table[self.field].to_pylist()], type=pa.bool_()
+                )
+            table = table.filter(mask)
         return DocumentBatch(
             dataset_name=batch.dataset_name, data=table, _metadata=batch._metadata, _stage_perf=batch._stage_perf
         )

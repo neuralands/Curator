@@ -1,5 +1,7 @@
 # 预训练数据与组件贡献指南
 
+> **从下载端证书开始。** 每条正文只绑定一个主域。先核对原件和标签，再确认运行模式。 [接入与验收](L0_L2.md)
+
 **[先看主流程图](assets/main-pipeline.svg) · [三分支配置和依赖图](POOL_EVAL.md#单独生成-exactfuzzy-和去污属性) · [首次建池、增量和分域 Eval](POOL_EVAL.md)**
 
 每个来源在 L0 → L1 内完成正文构造、归一化、域清洗、源内 Exact 策略、筛选与排序，只发布一次正式 L1。下游可选择两条路线。
@@ -29,7 +31,7 @@
 
 **逐层操作必读：[L0–L4 标签、真实证据和验收边界](LAYERS.md)**。其中逐层区分数据集 metadata 与逐条 Parquet 标签，定义 L3 的 score/bucket/cluster/domain、两种 representation，以及 L4 的专项报告和停止条件。
 
-**任何层级、任何来源：每个文件都有独立标签。** L0–L4 每个原件或 Parquet 分片在 `labels/` 下对应一份标签，镜像相对目录并将末扩展名替换为 `.parquet`，绑定文件 SHA；L1 起保留逐条 ID。正文、tokenized、属性与排除证据均由提交器统一处理。总目录 `file_label_index.parquet` 和 L0 的 `source_labels.parquet` 继续保留。详见[逐文件标签、链接与贡献规则](FILE_LABELS.md)。
+**任何层级、任何来源：每个文件都有独立标签。** L0–L4 每个原件或 Parquet 分片在 `labels/` 下对应一份标签，镜像相对目录并将末扩展名替换为 `.parquet`，绑定文件 SHA；L1 起保留逐条 ID。正文、tokenized、属性与排除证据均由提交器统一处理。总目录 `file_label_index.parquet` 和历史 L0 的 `source_labels.parquet` 继续保留。详见[逐文件标签、链接与贡献规则](FILE_LABELS.md)。
 
 **当前 L0–L2 入口**：正文、排除和 decision 保留来源标签，lineage 绑定父 manifest。改来源标签、正文或处理政策都发布新版本。相同请求、分片恢复及来源追加使用[自动化与恢复指南](AUTOMATION.md)，不绕过层级验收。
 
@@ -45,7 +47,7 @@
 
 箭头表示数据依赖。可并发的节点仍受可用资源、调度上限和 Ray 会话锁约束。
 
-五项联合改造以同一提交验收：来源 sublabel、[联合环境](ENVIRONMENT.md)、[实际目录与贡献接口](REPOSITORY_DESIGN.md)、[Marin infra 与规模边界](SCALING.md)、下方细化流程图。[联合验收记录](MARIN_ALIGNMENT.md#015-五项联合验收范围候选)分别列出各项证据和缺口。默认 bounded 保留；大输入的 partitioned 工程候选和参数入口见 [阶段①](parameters/01-normalize.md)。构建、CPU、GPU、规模和正式数据准入分别记录，不用旧版报告代替新版执行。
+五项联合改造以同一提交验收：来源 sublabel、[联合环境](ENVIRONMENT.md)、[实际目录与贡献接口](REPOSITORY_DESIGN.md)、[Marin infra 与规模边界](SCALING.md)、下方细化流程图。[联合验收记录](MARIN_ALIGNMENT.md#015-五项联合验收范围候选)分别列出各项证据和缺口。有界版 bounded 保留；大输入的 partitioned 工程候选和参数入口见 [阶段①](parameters/01-normalize.md)。构建、CPU、GPU、规模和正式数据准入分别记录，不用旧版报告代替新版执行。
 
 ## 本轮联合验收状态
 
@@ -88,7 +90,7 @@ Megatron-LM 训练读取边界可能需要 `.bin/.idx`；正式数据版本仍�
 | 操作 | 当前入口与组件 | 实现及验证边界 |
 | --- | --- | --- |
 | 封存原始 L0 | `run --until ingest` | 只封存原始文件和来源，不进行 normalize；仍要求已准备好的同一 fork Linux 环境 |
-| 接入已下载的 L0 原件 | `import-l0 --config ... --source-id ... --download-plan ... --object-root ...` | 按明确根、固定 plan、实际回执和 SHA 封存零复制引用；支持完整 plan 或显式冻结子集，原件继续保留原格式 |
+| 接入已下载的 L0 原件 | run --config ... --until ingest | 核验原件、完整证书与标签，保存引用。 |
 | 验证复用、恢复与状态 | `--cache-mode verified/refresh/off`、`status`、`cache-explain`、`run-update` | L0–L2 的参数/导入闭包、完整分片回执恢复和来源更新已接线；不能因质量配置变化清空全部上游；无 stale owner 自动抢占 |
 | 正式接入 Parquet、归一化 | `run --until normalize`；NeMo `Pipeline`、`FilePartitioningStage`、`BaseFileReader` 扩展及 `ParquetReaderStage` | 已通过真实 Linux/NeMo/Xenna 合成 CPU 接入；覆盖 Code 的源内 exact 例外及独立 QA 契约样例。原生 GPU Exact 组件已通过，默认 Normalize CLI 与真实来源仍须分别验收 |
 | 域清洗、非空检查与逐来源发布 | `run --until normalize`，复用 NeMo `Modify`、`Score`、`Filter` 和 `ParquetWriter` | 兼容入口 `--until clean` 只合流已发布的 L1，清洗规则在源内 Exact 前执行 |
@@ -146,7 +148,7 @@ recipe 已分为 `orchestration/`、`core/`、独立的 `infra/`、`registry/`�
 
 | 贡献操作 | 固定输入 → 输出 | 当前调用与下一道门槛 |
 | --- | --- | --- |
-| 接入/封存 | 任意上游原始文件 → 同格式 L0 | `--until ingest` 复制封存；已有下载区可用 `import-l0` 核验并封存固定对象引用；均不解析、解压或改写原件 |
+| 接入 | 下载端原件和对应证书 | --until ingest 在个人空间登记引用。原件保持原格式。 |
 | 修改字段映射或 normalize profile | 同一个 L0 → 独立 L1-A/L1-B | `--from-l0 <id> --until normalize`；对照正文、内容 ID、保留/排除与来源还原 |
 | 修改清洗方法 | 同一个 L0 → 独立清洗并排序的 L1-A/L1-B | 路线 B；分别继续同一 dedup/decontam/quality/domain 政策 |
 | 跨源去重 | 清洗后 L1＋固定参考 Pool | `--until dedup` 在默认流程返回去重后 L1，三分支仅返回 Exact 和 Fuzzy 属性 |
@@ -205,7 +207,7 @@ L0 不要求正文列，也不因归档而删除字段或解压原件。normaliz
 | `stage_parameters` | 四阶段文件选择；null使用仓库建议值，按normalize/clean/quality/mix键替换指定文件。[每阶段参数、覆盖顺序和版本规则](PARAMETERS.md#每个阶段从哪个文件开始)。 |
 | `sources[].reader / role` | reader选择提取器、解码/成员预算和glob范围；role默认training，evaluation_reference禁止进入训练normalize。[逐项定义](parameters/01-normalize.md)。 |
 | `source_recipes / sources[].source_recipe / input_root` | 完整来源配方目录、该来源选择及上游相对路径根。null 按具名来源绑定，未知现成正文用 field_text；题答、消息或仓库按[来源指南](SOURCE_RECIPES.md)选择，不能只改 data_types。 |
-| `sublabel_profiles / sources[].sublabel_profile` | 原厂子标签、别名和路径/代码块补标的版本化政策文件及来源选择；默认随 Normalize 提取，详细参数、Nemotron 绑定、unknown 和多标签规则见 [SUBLABELS.md](SUBLABELS.md)。不调用模型。 |
+| `sublabel_profiles / sources[].sublabel_profile` | 仅历史参考链路使用的标签政策，主线继承下载端标签；默认随 Normalize 提取，详细参数、Nemotron 绑定、unknown 和多标签规则见 [SUBLABELS.md](SUBLABELS.md)。不调用模型。 |
 | `execution.backend` | 正式调度所用 NeMo 执行器，取 `xenna` 或 `ray_data`，默认 `xenna`；两者分别调用 `XennaExecutor`、`RayDataExecutor`。 |
 | `execution.executor_config` | 传给所选原生执行器的选项对象，默认 `{}`，表示沿用该版本 NeMo 的默认设置；具体键由对应执行器 API 定义，不在此另造参数。实际对象进入运行记录与恢复校验。 |
 | `extensions` | 版本化组件选择对象；不填写时使用内置 `marin_whitespace@1`，不附加额外 map。具体入口和参数见[组件接线](#component-interfaces)。 |
@@ -220,7 +222,7 @@ L0 不要求正文列，也不因归档而删除字段或解压原件。normaliz
 | `language` | 本配置赋给该来源记录的语种字符串，如 `zh`、`en`；未知时 `null`。当前不是自动语言识别开关，也不会自动读取原始 payload 的同名字段。 |
 | `data_types` | 内容类型标签列表，可多选。当前配置把它赋给该来源的全部正常记录；需要按记录区分时，应补相应 Adapter，或将可明确区分的来源子集分别配置。 |
 | `upstream_level` | 外部来源声称的数据层级，仅作为来源说明保留。它不会决定本地处理后的 `level`。 |
-| `limits.max_records` | 总量准入预算（条）。默认 bounded 为5000、允许1–100000；partitioned 建议文件设 null 取消项目总量配额，仍执行单文件、frame、scratch 与全量发布检查。正数约束来源正常/错误总数及合流主结果，超限停止而非抽样。见[阶段①](parameters/01-normalize.md)。 |
+| `limits.max_records` | 总量准入预算（条）。有界版 bounded 为5000、允许1–100000；partitioned 建议文件设 null 取消项目总量配额，仍执行单文件、frame、scratch 与全量发布检查。正数约束来源正常/错误总数及合流主结果，超限停止而非抽样。见[阶段①](parameters/01-normalize.md)。 |
 | `limits.max_input_bytes` | 物理输入总字节准入预算。bounded 默认67108864字节（64MiB）；partitioned 建议文件设 null，可显式设正数。新来源按原件计算，from-l1 按所选正文片计算；不是解码或 RSS 上限。 |
 | `eval_manifest` | 正式评测材料清单的路径；尚未提供时保持 `null`。不得用示例 benchmark 代替。 |
 | `processing_profiles / processing_profile` | 前者选择版本化参数文件，后者在来源条目中选择具名策略；默认值、覆盖和 16 个 Marin 来源绑定见 [PARAMETERS.md](PARAMETERS.md)。 |
@@ -242,7 +244,7 @@ L0 不要求正文列，也不因归档而删除字段或解压原件。normaliz
 | `level=L4` | 有专项质量依据的高质量 synthetic、long-context、reasoning 或 agentic 数据 | 对应旧方案的 L3；必须有专项类型、报告和上游处理证据，没有自动升级 CLI。 |
 | `level_schema_version` | 项目层级语义版本，当前固定字符串 `"2.0"` | 正文记录和 artifact metadata 都保存；与 `schema_version="1.0"` 的配置/manifest 格式版本不同。 |
 | `data_types` | 内容性质，可用值为 `web`、`code`、`math`、`synthetic`、`long_context`、`reasoning`、`agentic`、`other` | 按实际内容选择，可多选；它不是质量排名，也不是 20 域聚类编号。 |
-| `sublabels` | 逐记录的原厂子标签及 CPU 规则标签，如 `code_language:python` | L0→L1 自动提取；保留原值与证据，未知为 unknown，多语言可多选。与自然语言、质量分数和二十个语义域分开，L2 不因这些标签升级为 L3。[规则与配置](SUBLABELS.md)。 |
+| `sublabels` | 逐记录的原厂子标签及 CPU 规则标签，如 `code_language:python` | 从下载端证书关联的记录标签继承；保留原值与证据，未知为 unknown，多语言可多选。与自然语言、质量分数和二十个语义域分开，L2 不因这些标签升级为 L3。[规则与配置](SUBLABELS.md)。 |
 | 质量桶 | 固定评分策略下的 percentile 分桶结果 | 作为 L3 准备属性产生，不能手工以 L0–L4 代替。 |
 | `decontamination_status` | 去污染执行状态 | 当前相关产物为 `eval_pending`；没有正式去污证据时不能标记完成。 |
 | `eligible_for_training` | 是否具备训练准入条件的显式标记 | 当前正式归一化、清洗及参考去重预览均为 `false`。字段缺失同样不构成准入证据。 |
@@ -378,7 +380,7 @@ python -m curator_pretrain validation-plan --kind new_data
 
 1. 固定同一来源的 L0 ArtifactRef、原字段映射及标签证书。记录 A、B 改变的配方、参数与预期影响。
 2. 在对应域的 `extensions.cleaner`、`after_clean` 或 `rules` 选择组件。正文构造之后执行改写和规则，更新内容哈希，再做源内 Exact 与排序。保留来源例外、规则分数和排除原因。
-3. 分别运行 `curator-pretrain run --config A.json --from-l0 <id> --until normalize` 和使用 `B.json` 的相同命令，取得 L1-A 与 L1-B。核对逐条正文差异、排除原因、双路分母和完整原件追踪。
+3. 分别运行 `curator-pretrain run --config A.json --from-l0 <id> --until normalize` 和使用 `B.json` 的相同命令，取得 L1-A 与 L1-B。核对逐条正文差异、排除原因、两组实验的分母和完整原件追踪。
 4. 两臂分别与同一背景成员比较，使用相同的域 Eval、DF 政策和资源预算。保留各自的分片标签、代表变动及去污结果。后续按成对 Proxy/CPT 协议验收并发布方法。
 
 #### B4. 各自完成 L2，再用相同策略构建 L3

@@ -27,6 +27,18 @@ STAGE_SECTIONS = {
 DEFAULT_STAGE_DIR = RECIPE_DIR / "configs" / "stages"
 
 
+def _stage_path(stage: str, filename: str, selection: dict[str, str], folder: Path | None) -> Path:
+    if stage not in selection:
+        return (DEFAULT_STAGE_DIR / filename).resolve(strict=True)
+    value = selection[stage]
+    if not isinstance(value, str) or not value:
+        msg = f"Parameter file for {stage} must be a nonempty path"
+        raise ContractError(msg)
+    if value == "@stages/01-normalize-partitioned.json" and stage == "normalize":
+        return (DEFAULT_STAGE_DIR / "01-normalize-partitioned.json").resolve(strict=True)
+    return ((folder or Path.cwd()) / Path(value).expanduser()).resolve(strict=True)
+
+
 def load_stage_parameters(selection: dict[str, str] | None = None, *, folder: Path | None = None) -> dict[str, Any]:
     selection = {} if selection is None else selection
     if not isinstance(selection, dict) or set(selection) - set(STAGE_FILES):
@@ -34,14 +46,7 @@ def load_stage_parameters(selection: dict[str, str] | None = None, *, folder: Pa
         raise ContractError(msg)
     files, parameters = {}, {}
     for index, (stage, filename) in enumerate(STAGE_FILES.items(), start=1):
-        path = DEFAULT_STAGE_DIR / filename
-        if stage in selection:
-            value = selection[stage]
-            if not isinstance(value, str) or not value:
-                msg = f"Parameter file for {stage} must be a nonempty path"
-                raise ContractError(msg)
-            path = (folder or Path.cwd()) / Path(value).expanduser()
-        path = path.resolve(strict=True)
+        path = _stage_path(stage, filename, selection, folder)
         payload = path.read_text(encoding="utf-8")
         blob = json.loads(payload)
         inherited = None

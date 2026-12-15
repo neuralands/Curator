@@ -7,7 +7,7 @@ from curator_pretrain.core.contracts import ContractError, digest
 from curator_pretrain.registry.extensions import resolve_component
 from curator_pretrain.registry.source_recipes import source_binding
 
-L1_SCHEMA = "ordered-clean-source-v1"
+L1_SCHEMA = "ordered-single-primary-v2"
 
 
 def whitespace(cap: int):
@@ -39,7 +39,7 @@ def describe_l1(source: dict, profile: dict, components: dict, mode: str) -> dic
         ),
         "domain": {k: recipe[k] for k in ("name", "version", "sha256")},
         "reader": source["reader"],
-        "sublabel_sha256": source["resolved_sublabel_profile"]["policy_sha256"],
+        "sublabel_sha256": (source.get("resolved_l0_labels") or source["resolved_sublabel_profile"])["policy_sha256"],
         "normalize": normalize,
         "layout": mode,
         "exact": profile["policy"]["dedup"].get("implementation", "marin"),
@@ -69,6 +69,7 @@ def require_ordered_source(manifest: dict, expected: dict | None = None, *, df_o
         or metadata.get("selection_status") != "completed"
         or metadata.get("l1_usage") != ("df_only" if df_only else "source")
         or contract.get("schema") != L1_SCHEMA
+        or not contract.get("l0_certificates")
         or plan.get("sha256") != digest(contract)
         or not metadata.get("raw_parent_artifact_id")
         or metadata.get("source_id") != contract["source"]["source_id"]

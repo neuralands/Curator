@@ -107,9 +107,12 @@ def _input_specs(
             }
             for ref in refs
         ]
+    from curator_pretrain.registry.l0_annotations import select_upstream
+
+    raw = select_upstream(config["sources"], raw)
     if raw:
         store = _store(config)
-        refs = resolve_l0_inputs(store, raw, set(sources))
+        refs = resolve_l0_inputs(store, raw, sources)
         specs = []
         for ref in refs:
             metadata = store.verify(ref)["metadata"]

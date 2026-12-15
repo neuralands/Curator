@@ -299,6 +299,36 @@ class CurationOperations:
         finally:
             index.close()
 
+    def _mark_tasks(self, snapshot: Snapshot, parent: ArtifactRef, stages: list, policy: dict) -> None:
+        from time import perf_counter
+
+        mark_started = perf_counter()
+        outputs = self._run_tasks(snapshot, self._artifact_tasks((parent,)), stages)
+        if policy.get("backend", "cpu") == "cuda":
+            self.store.event(
+                self.run_id,
+                "gpu_mark_with_io",
+                application=snapshot.application.application_id,
+                wall_s=perf_counter() - mark_started,
+                observed_batches=sum((t._metadata.get("mark_batches") or {}).get("batches", 0) for t in outputs),
+                splits={
+                    k: sum((t._metadata.get("mark_batches") or {}).get(k, 0) for t in outputs)
+                    for k in ("feature_splits", "allocation_splits")
+                },
+            )
+            kernels = {
+                str(task._metadata.get("gpu_decontamination_kernel")): task._metadata.get("gpu_decontamination_kernel")
+                for task in outputs
+            }
+            snapshot.write_rows(
+                "reports",
+                [
+                    {"backend": "cuda", "kernel": value, "validation_status": "executed_not_acceptance"}
+                    for value in kernels.values()
+                    if value
+                ],
+            )
+
     def _decontam(
         self, parent: ArtifactRef, sample: ArtifactRef, reference: ArtifactRef, *, attributes_only: bool = False
     ) -> ArtifactRef:
@@ -336,13 +366,32 @@ class CurationOperations:
         df_sources = normalized_df_inputs(self.store, sample, pipeline=self)
 
         reference_batch_rows = self.config["resolved_stage_parameters"]["parameters"]["eval_reference"]["batch_rows"]
+        from time import perf_counter
+
         shared = getattr(self, "gpu_eval_material", None)
-        key, donor = None, None
+        key, donor, promise = None, None, None
         if shared is not None and policy.get("backend") == "cuda":
             from curator_pretrain.stages.s02_curation.gpu_decontamination.prepared import material_key
 
             key = material_key(evaluation, policy, df_sources, reference_batch_rows)
-            donor = shared.get(key)
+            from concurrent.futures import Future
+
+            # All callers share one dictionary scoped to the current DAG. Only
+            # the owner may publish a donor; readers never see the staging path.
+            candidate = Future()
+            active = shared.setdefault(key, candidate)
+            if active is candidate:
+                promise = candidate
+            else:
+                waiting = perf_counter()
+                donor = active.result()
+                self.store.event(
+                    self.run_id,
+                    "gpu_eval_material_reused",
+                    material_key=key,
+                    wait_s=perf_counter() - waiting,
+                    donor=donor.artifact_id,
+                )
 
         def apply(snapshot: Snapshot) -> dict[str, Any]:
             if donor is not None:
@@ -364,6 +413,7 @@ class CurationOperations:
                     from curator_pretrain.stages.s02_curation.gpu_decontamination.df import build_df
 
                     shuffle_pool_bytes = settings["native_shuffle_pool_bytes"]
+                    df_started = perf_counter()
                     if self.automation["reuse_df_driver"]:
                         from nemo_curator.backends.ray_actor_pool import RayActorPoolExecutor
 
@@ -386,6 +436,13 @@ class CurationOperations:
                             snapshot,
                             shuffle_pool_bytes=shuffle_pool_bytes,
                         )
+                    self.store.event(
+                        self.run_id,
+                        "gpu_build_df",
+                        application=snapshot.application.application_id,
+                        wall_s=perf_counter() - df_started,
+                        material_key=key,
+                    )
                     if key is not None:
                         from curator_pretrain.stages.s02_curation.gpu_decontamination.prepared import (
                             save_drop_locations,
@@ -442,22 +499,7 @@ class CurationOperations:
                     ),
                 ]
             stages = self._frame_stages(snapshot, parent, [*computations, self._writer(snapshot, parent.artifact_id)])
-            outputs = self._run_tasks(snapshot, self._artifact_tasks((parent,)), stages)
-            if policy.get("backend", "cpu") == "cuda":
-                kernels = {
-                    str(task._metadata.get("gpu_decontamination_kernel")): task._metadata.get(
-                        "gpu_decontamination_kernel"
-                    )
-                    for task in outputs
-                }
-                snapshot.write_rows(
-                    "reports",
-                    [
-                        {"backend": "cuda", "kernel": value, "validation_status": "executed_not_acceptance"}
-                        for value in kernels.values()
-                        if value
-                    ],
-                )
+            self._mark_tasks(snapshot, parent, stages, policy)
             if snapshot.counts["data"] != self.store.verify(parent)["counts"]["data"]:
                 msg = "Decontamination must emit a result for every deduplicated input"
                 raise ContractError(msg)
@@ -481,27 +523,33 @@ class CurationOperations:
                 "eval_catalog_sha256": evaluation["catalog_sha256"],
             }
 
-        material_parent = donor.to_dict() if donor is not None else None
-        inputs = (parent, sample, *df_sources) + ((donor,) if donor is not None else ())
-        marked = self._execute(
-            "nemo_independent_decontamination" if attributes_only else "nemo_marin_decontamination",
-            {
-                "policy": policy,
-                "eval_manifest": evaluation,
-                **(
-                    {"gpu_eval_material_key": key, "gpu_eval_material_parent": material_parent}
-                    if key is not None
-                    else {}
-                ),
-                "sample_pool": sample.to_dict(),
-                "reference_pool": reference.to_dict(),
-                "df_normalized_source_artifact_ids": [ref.artifact_id for ref in df_sources],
-            },
-            tuple(dict.fromkeys(inputs)),
-            apply,
-        )
-        if key is not None:
-            shared.setdefault(key, marked)
+        try:
+            material_parent = donor.to_dict() if donor is not None else None
+            inputs = (parent, sample, *df_sources) + ((donor,) if donor is not None else ())
+            marked = self._execute(
+                "nemo_independent_decontamination" if attributes_only else "nemo_marin_decontamination",
+                {
+                    "policy": policy,
+                    "eval_manifest": evaluation,
+                    **(
+                        {"gpu_eval_material_key": key, "gpu_eval_material_parent": material_parent}
+                        if key is not None
+                        else {}
+                    ),
+                    "sample_pool": sample.to_dict(),
+                    "reference_pool": reference.to_dict(),
+                    "df_normalized_source_artifact_ids": [ref.artifact_id for ref in df_sources],
+                },
+                tuple(dict.fromkeys(inputs)),
+                apply,
+            )
+        except BaseException as error:
+            if promise is not None:
+                promise.set_exception(error)
+                shared.pop(key, None)
+            raise
+        if promise is not None:
+            promise.set_result(marked)
         if attributes_only:
             return marked
         return self._select(

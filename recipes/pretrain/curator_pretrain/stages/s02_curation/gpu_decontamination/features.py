@@ -18,6 +18,10 @@ from curator_pretrain.core.contracts import ContractError
 from curator_pretrain.stages.s02_curation.gpu_decontamination.kernels import device_unicode, module
 
 
+class FeatureBudgetError(ContractError):
+    """The complete batch is too large. Only a record boundary is a legal split."""
+
+
 class DeviceFeatures:
     def __init__(self, texts: pa.ChunkedArray | pa.Array, settings: GPUSettings) -> None:
         import cupy as cp
@@ -67,7 +71,7 @@ class DeviceFeatures:
         self.total = int(self.feature_offsets[-1].get())
         if self.total > settings.max_batch_features:
             msg = "GPU feature expansion exceeds batch budget; lower the text batch, never truncate"
-            raise ContractError(msg)
+            raise FeatureBudgetError(msg)
 
     def _find_spans(self) -> None:
         import cupy as cp

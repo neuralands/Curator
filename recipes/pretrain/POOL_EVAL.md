@@ -4,13 +4,13 @@
 
 ## 从 L0 确定路线
 
-已有 L0 使用 `run --config run.json --from-l0 <id> --until normalize`。每个原件保留上游字节、SHA-256、单独标签文件及其总目录。v2 输入在来源配置的 `l0_labels` 中填写 `annotation_root`、`policy_sha256`、`declaration_profile_sha256`、`label_revision` 和 `certificates`。每个证书给出相对路径 `path` 和 SHA-256，分别绑定原件的来源、revision、快照、相对名、字节数和摘要。执行时按原记录定位查询实际标签。旧 v1 的显式来源路线可用于复现。
+已有 L0 使用 `run --config run.json --from-l0 <id> --until normalize`。每个原件保留上游字节、SHA-256、单独标签文件及其总目录。v2 输入在来源配置的 `l0_labels` 中填写 `annotation_root`、`policy_sha256`、`declaration_profile_sha256`、`label_revision` 和 `certificates`。每个证书给出相对路径 `path` 和 SHA-256，分别绑定原件的来源、revision、快照、相对名、字节数和摘要。执行时按原记录定位查询实际标签。旧 v1 来源声明仅供历史复核，不能进入当前主线。
 
 | 已验收的原始记录 | 处理与追溯 |
 | --- | --- |
 | `primary_domain=["math"]`，同时有多个 `data_types` | 用 Math 配方。辅助类型和元数据随原记录标签保留。 |
 | 同一文件的部分记录为 Code，其他为 Web | 使用各行自己的标签。来源构造、源内去重和 DF 仍按逻辑来源组织。 |
-| `["reasoning","long_context"]` | 两路独立执行已冻结的规则。结果相同则保存一条正文。结果不同时保存各自的内容哈希、路线和共同原记录 ID。原始分母计一次，保护范围包含两域。 |
+| 主域超过一个或主域未知 | 停在输入验证并报告位置，由下载端修订。跨域 Exact 的保护范围按不同记录合并。 |
 | 空域或无法关联证书 | 查看原定位、证书版本及缺口。正文需要审定。元数据的 `not_applicable` 在证据中登记。 |
 
 正文构造与 Domain 清洗都在 L0 → L1。单来源比较最终正文，按来源政策执行 Exact，按内容 ID 排序后发布一个正式 L1。比较清洗方法时，从同一个 L0 分别产生 L1-A 和 L1-B，保留两套排除和逐文件 lineage。分片大小、任务并发和来源身份各自独立。
@@ -86,6 +86,6 @@ flowchart TD
 
 ## 看懂独立发布和恢复
 
-先检查运行结果的 `domain_results`、`protection_groups`、`nodes`，再核对每个视图的 Manifest、逐文件标签、`decisions`、`rejected` 和 `lineage`。一个域的材料缺失时，已完成的无依赖域仍返回可复核的引用。双路线以及跨域 Exact 代表按记录需要的全部域匹配；依赖域未就绪时保留其等待状态。只有所有目标都完成才能将整次发布报告为完成。
+先检查运行结果的 `domain_results`、`protection_groups`、`nodes`，再核对每个视图的 Manifest、逐文件标签、`decisions`、`rejected` 和 `lineage`。一个域的材料缺失时，已完成的无依赖域仍返回可复核的引用。跨域 Exact 代表按记录需要的全部域匹配；依赖域未就绪时保留其等待状态。只有所有目标都完成才能将整次发布报告为完成。
 
 固定源和分片布局后，DF 使用规范化参考视图。改变 Domain 正文清洗时，DF 另取同一 L0、源内 Exact 和固定排序下的基线视图。变更某域专项材料时，复用可验证的 L1 和比较证据，重新计算依赖该域的保护组。变更公共材料时重验全部依赖域。重新发布产生新引用，正式 L2 保持无评分、无聚类、未做训练分词。

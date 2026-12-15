@@ -79,6 +79,11 @@ def _same_records(actual: dict[str, dict[str, Any]], expected: dict[str, dict[st
 def _raw(snapshot: Snapshot, metadata: dict[str, Any]) -> None:
     from curator_pretrain.core.labels import validate_source_file_labels
 
+    if metadata.get("upstream_binding") is not None:
+        from curator_pretrain.registry.l0_annotations import verify_binding
+
+        verify_binding(metadata, snapshot.application.parameters)
+        return
     validate_source_file_labels(snapshot.work, metadata)
     labels = snapshot.application.parameters.get("source_labels", snapshot.application.parameters)
     require(
@@ -224,6 +229,8 @@ def _checked_origins(
             "Record locator does not refer to a file in its consumed L0 inventory",
         )
         entry = files[locator["file_order"]]
+        if origin.get("upstream_binding"):
+            require(bool(row.get("trace_l0_certificate_sha256")), "A certified L0 record lost its binding")
         if row.get("trace_l0_certificate_sha256"):
             from curator_pretrain.registry.l0_annotations import file_identity, record_identity
 
@@ -241,13 +248,14 @@ def _checked_origins(
                 and label["primary_domain"] == row["primary_domain"],
                 "Record routing must preserve the exact original annotated subject and its label",
             )
-            if row.get("trace_route_variant"):
-                require(
-                    row["trace_route_variant"] in row["primary_domain"]
-                    and row.get("trace_route_parent_id")
-                    == digest({"snapshot": row["trace_source_snapshot_id"], "locator": locator}),
-                    "Route variant lacks its exact raw parent",
-                )
+            from curator_pretrain.core.sublabel_contract import LABEL_FIELDS
+            from curator_pretrain.registry.l0_annotations import routes
+
+            routes(label["primary_domain"])
+            require(
+                all(row.get(k) == label.get(k) for k in LABEL_FIELDS),
+                "Inherited sublabels or evidence changed after binding",
+            )
         if locator_check is not None:
             locator_check(raw_ref, origin, locator, entry, policies, row)
         elif "reader_policy_sha256" in locator:
@@ -264,17 +272,9 @@ def _checked_origins(
         else:
             _locator_bounds(snapshot, raw_ref, locator, entry, parquet_metadata)
         require(
-            row["trace_record_id"]
-            == (
-                digest(
-                    {
-                        "raw_record": digest({"snapshot": row["trace_source_snapshot_id"], "locator": locator}),
-                        "domain": row["trace_route_variant"],
-                    }
-                )
-                if row.get("trace_route_variant")
-                else digest({"snapshot": row["trace_source_snapshot_id"], "locator": locator})
-            ),
+            not row.get("trace_route_variant")
+            and not row.get("trace_route_parent_id")
+            and row["trace_record_id"] == digest({"snapshot": row["trace_source_snapshot_id"], "locator": locator}),
             "Business record ID no longer matches its frozen raw-source locator",
         )
         assert_level(row["level"], row.get("data_types", []))

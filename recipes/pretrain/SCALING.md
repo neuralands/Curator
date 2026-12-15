@@ -1,5 +1,7 @@
 # NeMo 原生 L0–L2：资源、分片与规模验收
 
+> 主模板启用分片、受限预取和阶段级资源排队。分片版和兼容版必须分开计时。一次运行中分别核对分支等待、计算、写入与审计。 [接入与验收](L0_L2.md)
+
 当前以原生 NeMo 执行器、GPU MD5/MinHash/LSH/CC 为主；CPU 负责读取/来源构造/规则、追踪、紧凑 ID 索引及提交。Fuzzy 不再搬到 CPU 做 Marin 签名/containment。GPU 直读冻结 Parquet 的 text＋业务ID，关联紧凑数字ID后直接运行原生算子；不把整篇正文装进 SQLite JSON 再重写签名输入。
 
 ## 容量上限怎样选择
@@ -24,9 +26,9 @@
 
 ## 六域协调与调度
 
-六域共用 DAG、Ray/Xenna 和任务恢复。`automation.max_ready_nodes` 控制协调器同时执行的就绪节点数，默认 1。每个 worker 请求的资源由原生 Stage 或 Workflow 指定。`exact_first` 使用全局 Exact 的选择结果。实验政策 `independent` 在 Domain 清洗后分别求全局 Exact、源内 Exact 后的域内 Fuzzy、以及独立去污属性。域内 Fuzzy 的输入是正式 L1，三路属性在最终决定时汇合。调度时仍受原生工作流与显存资源约束。跨域代表、保护范围、热键、大连通分量、spill 与卡间通信分别验收。
+六域共用 DAG、Ray/Xenna 和任务恢复。`automation.max_ready_nodes` 控制协调器同时执行的就绪节点数，分片版为 3，有界版为 1。每个 worker 请求的资源由原生 Stage 或 Workflow 指定。`exact_first` 使用全局 Exact 的选择结果。实验政策 `independent` 在 Domain 清洗后分别求全局 Exact、源内 Exact 后的域内 Fuzzy、以及独立去污属性。域内 Fuzzy 的输入是正式 L1，三路属性在最终决定时汇合。调度时仍受原生工作流与显存资源约束。跨域代表、保护范围、热键、大连通分量、spill 与卡间通信分别验收。
 
-DF 采样绑定完整的 Normalize 祖先、原有逻辑分片顺序和各片前缀。重分片后需重新比较样本与判定。`automation.gpu_eval_material` 默认为 `separate`。实验值 `same_run` 允许同次运行中使用相同实际 Eval 文件、参考验证政策、去污政策、读取批行数和有序 DF 来源的保护组复用已核验的 Bloom 与 DF 资产。每个域仍须提供自身封存授权，独立提交标签、决定和验收证据。多域共享一张卡时按现有资源调度排队。
+DF 采样绑定完整的 Normalize 祖先、原有逻辑分片顺序和各片前缀。重分片后需重新比较样本与判定。`automation.gpu_eval_material` 在有界版为 separate，分片版为 same_run。实验值 `same_run` 允许同次运行中使用相同实际 Eval 文件、参考验证政策、去污政策、读取批行数和有序 DF 来源的保护组复用已核验的 Bloom 与 DF 资产。每个域仍须提供自身封存授权，独立提交标签、决定和验收证据。多域共享一张卡时按现有资源调度排队。
 
 ## 数据与恢复
 
@@ -173,3 +175,9 @@ Actor 失败/超时单独记录，有限重建空闲 slot，不自动把失败 t
 真实 Megatron/评测命令尚未接入此 API。外部进程必须有独立进程组、终止/检查点监督和孤儿进程清理证据后才能接入；仅杀 Ray actor 不是外部 GPU 进程已经释放的证明。验收需覆盖快慢 trial 独立完成、排队超时、进程失败、持久化失败和 coordinator 恢复，再做真实单卡/多节点验证。CPU callback 检查不能代替训练调度验收。
 
 </details>
+
+## 单卡的小来源合批
+
+使用主模板时，只有 compact_gpu_safe 的原生变换可合并派发，目前是共享 MD5。按 Stage 类型、内部组件类型、CPU 申请及字节上限分组。每批最多 8 个请求，累计输入不超过 compact_gpu_work_bytes，等候伙伴最多 3 ms。前两项限制在途对象与输入体积，短超时确保单个来源和尾批也能推进。计时不包括后续排队。在 native_compact_group 事件核对实际请求数和收集时间。
+
+各请求各自执行 Stage、写入分片并独立提交。合并的是任务派发，不能据此宣称多个来源只用了一次 CUDA kernel。CPU 解码、文件写出和设备资源分别排队。CPU 侧大流水线采用独立子进程，驱动连接与 Actor 组由调用方按运行范围管理。实际吞吐和并发度以同一输入的 trace 为准。

@@ -13,6 +13,10 @@
 
 # NVIDIA NeMo Curator
 
+**[预训练 L0 → L2 快速接入](recipes/pretrain/L0_L2.md)** · [执行图](recipes/pretrain/assets/main-pipeline.svg) · [逐文件追踪](recipes/pretrain/FILE_LABELS.md)
+
+下载端交付原件、逐文件及逐记录标签和证书。Curator 从每条正文的唯一主域选择清洗配方。正式发布和三分支诊断的结果分别管理。
+
 ## 🚀 预训练数据贡献入口 · Pretraining Pipeline
 
 基于 **NeMo Curator + Marin + CLIMB** 的四阶段主流程：**接入与域清洗 → 跨源去重与去污 → 质量评分与域构建 → Data Mix**。

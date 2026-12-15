@@ -5,6 +5,10 @@ from __future__ import annotations
 
 import json
 from collections import Counter
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    import sqlite3
 
 import pyarrow as pa
 
@@ -52,7 +56,7 @@ def _vote(identity, routes, evidence, inherited_policy):
     if exact is None:
         raise ContractError("Global Exact omits an official L1 occurrence")
     protected = sorted(set(exact["trace_exact_protection_domains"]))
-    if not routes or not set(routes) <= set(protected):
+    if not isinstance(routes, list) or len(routes) != 1 or not set(routes) <= set(protected):
         raise ContractError("Exact lost an occurrence's eval protection domains")
     ex = exact["exact_duplicate"]
     exrep = exact["exact_representative_record_id"]
@@ -146,7 +150,7 @@ def decision_rows(db, policy):
         )
 
 
-def resolve_representatives(db):
+def _resolve_shortcuts(db: sqlite3.Connection) -> None:
     """Resolve original edges on disk; retain both immediate and terminal references."""
     # Most native duplicate edges point directly to an admissible representative.
     # Complete these in one statement, keeping the original edges for the audit.
@@ -154,6 +158,27 @@ def resolve_representatives(db):
         "UPDATE decision AS d SET terminal=winner.terminal FROM decision AS winner "
         "WHERE d.state='duplicate' AND d.terminal IS NULL AND d.next=winner.id AND winner.state='keep'"
     )
+    # Resolve long, acyclic paths in bulk. Keep the original next edge untouched
+    # for the exact cycle and pending-representative policy below.
+    db.execute("CREATE TEMP TABLE jumps(id TEXT PRIMARY KEY, target TEXT) WITHOUT ROWID")
+    db.execute("INSERT INTO jumps SELECT id,next FROM decision WHERE state='duplicate' AND terminal IS NULL")
+    remaining = db.execute("SELECT count(*) FROM jumps").fetchone()[0]
+    for _ in range(remaining.bit_length()):
+        db.execute(
+            "UPDATE decision AS d SET terminal=w.terminal FROM jumps j JOIN decision w ON j.target=w.id "
+            "WHERE d.id=j.id AND w.terminal IS NOT NULL AND d.terminal IS NULL"
+        )
+        db.execute("DELETE FROM jumps WHERE id IN (SELECT id FROM decision WHERE terminal IS NOT NULL)")
+        if not db.execute("SELECT 1 FROM jumps LIMIT 1").fetchone():
+            break
+        db.execute("CREATE TEMP TABLE leap AS SELECT a.id,b.target FROM jumps a JOIN jumps b ON b.id=a.target")
+        db.execute("UPDATE jumps AS j SET target=l.target FROM leap l WHERE l.id=j.id")
+        db.execute("DROP TABLE leap")
+    db.execute("DROP TABLE jumps")
+
+
+def resolve_representatives(db: sqlite3.Connection) -> None:
+    _resolve_shortcuts(db)
     db.execute("CREATE TEMP TABLE walk(pos INTEGER PRIMARY KEY, id TEXT UNIQUE)")
     while head := db.execute(
         "SELECT id FROM decision WHERE state='duplicate' AND terminal IS NULL LIMIT 1"
@@ -228,7 +253,9 @@ def build_attributes(pipeline, official, pool, branches):
             for (kind, scope), ref in branches.items():
                 required = ["trace_record_id", "trace_content_hash", *FIELDS[kind]]
 
-                def entries():
+                def entries(
+                    ref: ArtifactRef = ref, required: list[str] = required, kind: str = kind, scope: str = scope
+                ):
                     for row in pipeline.store.iter_rows(ref, columns=required):
                         if any(row.get(k) is None for k in required if k != "trace_substring_removed"):
                             raise ContractError("Branch omits a required detection field")

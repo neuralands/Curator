@@ -6,11 +6,22 @@ from __future__ import annotations
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
+from typing import TYPE_CHECKING
 
 import pyarrow as pa
 import pyarrow.parquet as pq
 
 from curator_pretrain.core.contracts import ContractError, digest
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
+
+def _detach_slice(batch: pa.RecordBatch, start: int, rows: int) -> pa.RecordBatch:
+    piece = batch.slice(start, rows)
+    if piece.get_total_buffer_size() > piece.nbytes * 2:
+        return piece.take(pa.array(range(len(piece)), type=pa.int64()))
+    return piece
 
 
 def _read_range(path, start, rows, budget):
@@ -35,8 +46,8 @@ def _read_range(path, start, rows, budget):
                 ):
                     lo, hi = max(pos, start), min(stop, pos + len(batch))
                     if lo < hi:
-                        piece = batch.slice(lo - pos, hi - lo)
-                        total += piece.nbytes
+                        piece = _detach_slice(batch, lo - pos, hi - lo)
+                        total += piece.get_total_buffer_size()
                         if total > budget or batch.nbytes > budget:
                             raise ContractError("Projected MinHash input exceeds its decoded-byte limit")
                         pieces.append(piece)
@@ -66,7 +77,7 @@ def _load(task):
         if source.metadata.num_rows != spec["rows"]:
             raise ContractError("MinHash mapping length differs from the source range")
         mapping = source.read(columns=["trace_record_id", CURATOR_DEDUP_ID_STR], use_threads=False)
-    if data.nbytes + mapping.nbytes > spec["budget_bytes"]:
+    if data.get_total_buffer_size() + mapping.get_total_buffer_size() > spec["budget_bytes"]:
         raise ContractError("Staged MinHash input and mapping exceed the host byte budget")
     return data, mapping, time.perf_counter() - started
 
@@ -84,13 +95,63 @@ def _projections(tasks, prefetch):
             yield task, data, mapping, decoded_s, wait_s
 
 
+class _SplitSignatures:
+    """Bound allocation retries and retain one result per original task."""
+
+    def signatures_for(self, frames: list, retries: int = 0) -> Iterator[tuple]:
+        import cudf
+
+        max_retries = 2
+
+        # Retry allocation failures before writing any signature. The
+        # indivisible unit is one original logical input mapping.
+        try:
+            frame = frames[0] if len(frames) == 1 else cudf.concat(frames, ignore_index=True)
+            signatures = self.hash_frame(frame)
+        except MemoryError:
+            if len(frames) == 1 or retries >= max_retries:
+                raise
+        else:
+            yield signatures, len(frames), retries
+            return
+        middle = len(frames) // 2
+        yield from self.signatures_for(frames[:middle], retries + 1)
+        yield from self.signatures_for(frames[middle:], retries + 1)
+
+    def emit_group(self, group: list, results: list) -> None:
+        if not group:
+            return
+        frames = [item[1] for item in group]
+        first = 0
+        for signatures, count, retries in self.signatures_for(frames):
+            entries = group[first : first + count]
+            first += count
+            group_id = digest([task.task_id for task, _, _ in entries])
+            if sum(len(item[1]) for item in entries) != len(signatures):
+                raise ContractError("Native signatures changed the size of a work group")
+            offset = 0
+            for task, original, metrics in entries:
+                finish = offset + len(original)
+                output = self.write_signatures(task, signatures.iloc[offset:finish])
+                output._metadata["minhash_input_metrics"] = {
+                    **metrics,
+                    "combined_tasks": count,
+                    "allocation_retries": retries,
+                    "work_group_id": group_id,
+                }
+                results.append(output)
+                offset = finish
+            del signatures
+        group.clear()
+
+
 def staged_minhash(mode, batch_bytes, task_window, kwargs):
     from nemo_curator.stages.deduplication.fuzzy.minhash import MinHashStage
     from nemo_curator.stages.resources import Resources
 
     from curator_pretrain.stages.s02_curation.native_inputs import align_occurrences
 
-    class StagedMinHash(MinHashStage):
+    class StagedMinHash(_SplitSignatures, MinHashStage):
         def process_batch(self, tasks):
             import cudf
 
@@ -100,38 +161,19 @@ def staged_minhash(mode, batch_bytes, task_window, kwargs):
             byte_count = 0
             results = []
 
-            def flush():
-                if not group:
-                    return
-                frames = [item[1] for item in group]
-                frame = frames[0] if len(frames) == 1 else cudf.concat(frames, ignore_index=True)
-                signatures = self.hash_frame(frame)
-                group_id = digest([task.task_id for task, _, _ in group])
-                offset = 0
-                for task, original, metrics in group:
-                    finish = offset + len(original)
-                    output = self.write_signatures(task, signatures.iloc[offset:finish])
-                    output._metadata["minhash_input_metrics"] = {
-                        **metrics,
-                        "combined_tasks": len(group),
-                        "work_group_id": group_id,
-                    }
-                    results.append(output)
-                    offset = finish
-                if offset != len(signatures):
-                    raise ContractError("Native signatures changed the size of a work group")
-                group.clear()
-
             projections = _projections(tasks, mode == "prefetch")
             try:
                 for task, data, mapping, read_s, wait_s in projections:
                     spec = task._metadata["native_occurrence_mapping"]
+                    if group and byte_count + data.nbytes + mapping.nbytes > batch_bytes:
+                        self.emit_group(group, results)
+                        byte_count = 0
                     frame = align_occurrences(
                         cudf.DataFrame.from_arrow(data), cudf.DataFrame.from_arrow(mapping), spec
                     )
                     size = int(frame.memory_usage(deep=True).sum())
                     if group and byte_count + size > batch_bytes:
-                        flush()
+                        self.emit_group(group, results)
                         byte_count = 0
                     group.append(
                         (
@@ -142,9 +184,9 @@ def staged_minhash(mode, batch_bytes, task_window, kwargs):
                     )
                     byte_count += size
                     if byte_count >= batch_bytes:
-                        flush()
+                        self.emit_group(group, results)
                         byte_count = 0
-                flush()
+                self.emit_group(group, results)
             finally:
                 projections.close()
             return results

@@ -150,8 +150,18 @@ def normalize_records(
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     policy = policy or {"bare": False, "drop_fields": [], "max_whitespace_run_chars": 128}
     reader_hash = digest(reader_policy(source.get("reader")))
-    sublabels = Sublabeler(
-        source.get("resolved_sublabel_profile") or resolve_sublabel_profile(source, load_sublabel_profiles())
+    store = None
+    if source.get("resolved_l0_labels"):
+        from curator_pretrain.registry.l0_annotations import cached_store
+
+        store = cached_store(source["resolved_l0_labels"])
+        records = store.join_records(source, provenance, records)
+    sublabels = (
+        None
+        if store
+        else Sublabeler(
+            source.get("resolved_sublabel_profile") or resolve_sublabel_profile(source, load_sublabel_profiles())
+        )
     )
     rows, errors, originals = [], [], []
     for locator, record_payload, record_issue in records:
@@ -197,7 +207,7 @@ def normalize_records(
         if source.get("resolved_l0_labels"):
             from curator_pretrain.registry.l0_annotations import annotation, routes
 
-            base.update(annotation(source, provenance, locator))
+            base.update(annotation(source, provenance, locator, store=store))
             domains = base["primary_domain"]
             try:
                 routes(domains)
@@ -206,7 +216,6 @@ def normalize_records(
                 errors.append(
                     {
                         **base,
-                        **sublabels(original, None),
                         "reason_code": "not_applicable" if metadata_only else "primary_domain_needs_review",
                         "normalization_outcome": "reject" if metadata_only else "error",
                     }
@@ -216,6 +225,8 @@ def normalize_records(
             recipe = source["record_recipes"][head]
             base.update(
                 processing_domain=head,
+                trace_processing_routes=[head],
+                trace_active_domain_recipe_sha256=recipe["sha256"],
                 trace_domain_recipe=head,
                 trace_domain_recipe_version=recipe["version"],
                 trace_domain_recipe_sha256=recipe["sha256"],
@@ -229,7 +240,8 @@ def normalize_records(
             else None
         )
         if error or not isinstance(payload, dict):
-            base.update(sublabels(original, None))
+            if sublabels is not None:
+                base.update(sublabels(original, None))
             errors.append(
                 {
                     **base,
@@ -239,7 +251,8 @@ def normalize_records(
             )
             continue
         if text is None:
-            base.update(sublabels(original, None))
+            if sublabels is not None:
+                base.update(sublabels(original, None))
             errors.append({**base, "reason_code": "empty_text", "normalization_outcome": "reject"})
             continue
         original_value = original.get(source.get("id_field", "id")) if isinstance(original, dict) else None
@@ -252,13 +265,24 @@ def normalize_records(
                 original_id.encode("utf-8")
         except UnicodeEncodeError:
             base["trace_source_record_id"] = None
-            base.update(sublabels(original, None))
+            if sublabels is not None:
+                base.update(sublabels(original, None))
             errors.append({**base, "reason_code": "invalid_unicode_fields", "normalization_outcome": "error"})
             continue
         replaced = (
             PROTECTED_COLUMNS
             | L3_ATTRIBUTE_COLUMNS
-            | {"domain", "cluster", "reason_code", "normalization_outcome", "id"}
+            | {
+                "primary_domain",
+                "sublabels",
+                "sublabel_evidence",
+                "sublabel_schema_version",
+                "domain",
+                "cluster",
+                "reason_code",
+                "normalization_outcome",
+                "id",
+            }
             | {
                 "eligible_for_training",
                 "normalization_status",
@@ -296,13 +320,10 @@ def normalize_records(
         for row in rows:
             row["text"] = limit_whitespace(row["text"], policy["max_whitespace_run_chars"])
     kept = []
-    for row, original in (
-        (variant, original)
-        for row, original in zip(rows, originals, strict=True)
-        for variant in row.pop("_variants", [row])
-    ):
+    for row, original in zip(rows, originals, strict=True):
         text = row["text"]
-        row.update(sublabels(original, text))
+        if sublabels is not None:
+            row.update(sublabels(original, text))
         row["id"] = row["trace_content_hash"] = content_id(text)
         decision = row.get("trace_rule_decision")
         reason = "empty_text" if not text.strip() else None

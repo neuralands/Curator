@@ -261,44 +261,21 @@ class FinalizeSourceNormalization(FrameStageLifecycle, ProcessingStage[DocumentB
         from curator_pretrain.stages.s01_normalize.cleaning import apply_components
 
         if self.route_stages:
-            from curator_pretrain.core.contracts import digest
+            from curator_pretrain.registry.l0_annotations import routes
 
-            by_route = {d: [] for d in self.route_stages}
-            by_record = []
+            by_route = {domain: [] for domain in self.route_stages}
             for row in rows:
-                variants = []
-                for domain in row["primary_domain"]:
-                    recipe = self.adapter.source["record_recipes"][domain]
-                    version = {
-                        **row,
-                        "processing_domain": domain,
-                        "trace_domain_recipe": domain,
-                        "trace_domain_recipe_version": recipe["version"],
-                        "trace_domain_recipe_sha256": recipe["sha256"],
-                    }
-                    variants.append(version)
-                    by_route[domain].append(version)
-                by_record.append(variants)
+                (domain,) = routes(row["primary_domain"])
+                recipe = self.adapter.source["record_recipes"][domain]
+                if row["processing_domain"] != domain or row["trace_domain_recipe_sha256"] != recipe["sha256"]:
+                    message = f"needs_review: unbound domain recipe for {row['trace_record_id']}"
+                    raise ValueError(message)
+                by_route[domain].append(row)
             for domain, values in by_route.items():
-                modifiers, rules = self.route_stages[domain]
-                apply_components(values, modifiers)
-                apply_components([r for r in values if r["text"].strip()], rules, rules=True)
-            for row, variants in zip(rows, by_record, strict=True):
-
-                def outcome(record):
-                    return digest([record["text"], {k: v for k, v in record.items() if k.startswith("trace_rule_")}])
-
-                if len({outcome(r) for r in variants}) == 1:
-                    row.update(variants[0])
-                else:
-                    for r in variants:
-                        origin = r["trace_record_id"]
-                        r.update(
-                            trace_route_parent_id=origin,
-                            trace_route_variant=r["processing_domain"],
-                            trace_record_id=digest({"raw_record": origin, "domain": r["processing_domain"]}),
-                        )
-                    row["_variants"] = variants
+                if values:
+                    modifiers, rules = self.route_stages[domain]
+                    apply_components(values, modifiers)
+                    apply_components([r for r in values if r["text"].strip()], rules, rules=True)
             return
         apply_components(rows, self.modifiers)
         if self.rules:

@@ -38,8 +38,6 @@ BASE_LABEL_FIELDS = (
             "trace_l0_labels_json",
             "trace_l0_label_revision",
             "trace_l0_domain_status",
-            "trace_route_variant",
-            "trace_route_parent_id",
             "trace_domain_recipe_sha256",
             "trace_active_domain_recipe_sha256",
         }

@@ -19,7 +19,9 @@ if TYPE_CHECKING:
     from curator_pretrain.core.artifacts import ArtifactStore
 
 
-def resolve_l0_inputs(store: ArtifactStore, artifact_ids: list[str], source_ids: set[str]) -> tuple[ArtifactRef, ...]:
+def resolve_l0_inputs(
+    store: ArtifactStore, artifact_ids: list[str], sources: dict[str, dict]
+) -> tuple[ArtifactRef, ...]:
     if len(set(artifact_ids)) != len(artifact_ids):
         msg = "Fixed L0 input identities must be distinct"
         raise ContractError(msg)
@@ -29,9 +31,19 @@ def resolve_l0_inputs(store: ArtifactStore, artifact_ids: list[str], source_ids:
         metadata = store.verify(ref)["metadata"]
         validate_level_metadata(metadata)
         source = metadata.get("source_id")
-        if metadata["level"] != "L0" or source not in source_ids:
+        if metadata["level"] != "L0" or source not in sources:
             msg = "Each fixed L0 must be raw and have a matching source field/profile configuration"
             raise ContractError(msg)
+        configured = sources[source]
+        if (
+            not metadata.get("upstream_binding")
+            or metadata["upstream_binding"] != configured.get("resolved_l0_labels")
+            or metadata.get("raw_object_roots") != [configured.get("input_root")]
+            or metadata.get("revision") != configured.get("revision")
+            or metadata.get("role", "training") != configured.get("role", "training")
+        ):
+            message = f"needs_review: L0 reference does not match the certified source {source!r}"
+            raise ContractError(message)
         if source in seen_sources:
             msg = "One run accepts one raw snapshot per source; compare raw versions in separate runs"
             raise ContractError(msg)
@@ -67,6 +79,9 @@ def _partition_ids(path: Path, allowed_levels: frozenset[str] = frozenset({"L1"}
 
 def _ready_metadata(metadata: dict) -> None:
     validate_level_metadata(metadata)
+    if metadata.get("primary_domain_contract") != "single-v2" or metadata.get("additional_route_variants"):
+        message = "needs_review: legacy routing is read-only. Rebuild from certified upstream L0"
+        raise ContractError(message)
     if metadata.get("diagnostic_only"):
         msg = "A partial Eval diagnostic cannot enter a comparison Pool or be promoted"
         raise ContractError(msg)

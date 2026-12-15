@@ -1,5 +1,7 @@
 # 自动复用、依赖节点与 L0 下载接入
 
+> 下载材料按证书与原件绑定。恢复须匹配单主域、版本、上游证书与输入签名。主模板和有界版的协调参数不同。 [接入与验收](L0_L2.md)
+
 `run --until clean` 合流已完成清洗的正式 L1。新清洗方法从同一 L0 启动。部分完成的运行在 `domain_results` 返回各域发布引用和等待节点。[比较范围及分域恢复](POOL_EVAL.md)
 
 Domain 继承链、步骤源码、有效参数/逐项来源、环境增量及最终锁进入执行身份。域任务使用不可变的有效配置，不修改并行节点的配置。L2 政策变更不改写已有 L0；显式 `--from-l0` 继续核验并复用原资产。共享实现变更仍可能保守失效，不能声称所有变化都能细粒度复用。
@@ -45,16 +47,16 @@ L0–L4、L2 无评分/聚类、同一完整 L2 的 L3 联合属性以及训练�
 
 | 参数 | 定义、单位、默认及调整影响 |
 | --- | --- |
-| `input_verification` | 默认 `operation`。同一操作反复读取直接父产物可复用清单。`call` 用于逐次重验，`run` 另允许同一协调器跨操作复用封存文件哈希。完整审计与时间戳精度规则见[参数说明](PARAMETERS.md#输入完整性检查)。 |
-| `reuse_df_driver` | 布尔值，默认 `false`。启用时一次 GPU DF 构建里的抽样、聚合与阈值处理共用一个独占的 Actor Pool 驱动连接。各 Stage 自己归还执行资源。异常会终止这次连接的复用。Xenna 与其他原生调用仍按原会话锁执行。 |
-| `parallel_domain_views` | 布尔值，默认 `false`。在独立属性路径设为 `true` 时，可提前构建各域视图并完成其提交校验。需要 Ray 的读取或写入、Fuzzy 和去污仍遵循原生会话锁；对照两种设置需核对每域父引用、代表和去污决定。 |
+| `input_verification` | 主模板 run，有界版 operation。同一操作反复读取直接父产物可复用清单。`call` 用于逐次重验，`run` 另允许同一协调器跨操作复用封存文件哈希。完整审计与时间戳精度规则见[参数说明](PARAMETERS.md#输入完整性检查)。 |
+| `reuse_df_driver` | 布尔值，有界版 false，分片版 true。启用时一次 GPU DF 构建里的抽样、聚合与阈值处理共用一个独占的 Actor Pool 驱动连接。各 Stage 自己归还执行资源。异常会终止这次连接的复用。Xenna 与其他原生调用仍按原会话锁执行。 |
+| `parallel_domain_views` | 布尔值，有界版 false，分片版 true。在独立属性路径设为 `true` 时，可提前构建各域视图并完成其提交校验。需要 Ray 的读取或写入、Fuzzy 和去污仍遵循原生会话锁；对照两种设置需核对每域父引用、代表和去污决定。 |
 | `cache_mode` | `verified/refresh/off`，默认 verified；决定是否查验复用、强制新算或关闭跨 run 缓存，不改变层级验收。CLI 显式值覆盖配置。 |
 | `claim_wait_timeout_s` | 等待另一 owner 释放的最长时间，秒，有限实数 ≥0，默认 30；0 表示立即报告忙碌，超时不代表 owner 已死亡。 |
 | `poll_interval_s` | 等待所有权/依赖完成的查询间隔，秒，正有限实数，默认 0.5；减小会增加共享盘和控制面请求。 |
 | `heartbeat_interval_s` | owner 心跳间隔，秒，正有限实数，默认 10；心跳写入失败会失去本次发布资格，心跳超时不触发抢占。 |
 | `max_attempts` | 每个逻辑操作本次调用最多的尝试次数，整数 1–64，默认 1；只有明确暂时性的 EAGAIN/ETIMEDOUT/ECONNRESET/ENETUNREACH 会退避重试。校验、schema、算法错误不自动修补重跑。 |
 | `retry_initial_s / retry_max_s` | 首次重试等待和指数退避上限，秒，正有限实数，默认 1/30；后者必须 ≥ 前者。每次重试创建独立 attempt。 |
-| `max_ready_nodes` | 同一 coordinator 同时调用的就绪节点数，整数 1–64，默认 1；不是 NeMo worker 数或 GPU 数。提高后仍受 NeMo Resources 约束，需独立后端与共享盘并发验收。 |
+| max_ready_nodes | 就绪节点并发上限。有界版为 1，分片版为 3。资源不足时仍需等待，不能由此推断实际并发。 |
 
 所有权通过同一 tracking root 内的原子独占文件创建取得，记录 owner token、run、PID、host 与心跳。取得后再次查缓存；发布前同时检查节点 owner、协调器 owner、取消状态与源码身份。同一 run 只允许一个 coordinator。没有使用 `flock` 或 SQLite/WAL 充当多机锁。
 
@@ -64,7 +66,7 @@ L0–L4、L2 无评分/聚类、同一完整 L2 的 L3 联合属性以及训练�
 
 ## 已下载原件：显式接入，不再次复制
 
-普通 `run --until ingest` 保留原有复制模式。已有下载原件可用 `import-l0` 封存 `raw-object-v1` 引用，原文件继续保持上游格式与字节；引用表是控制信息，不是把原件包装成 Parquet binary，也不授予 L1。
+主入口 --until ingest 验证并登记上游原件和证书，个人目录只存引用清单。以下 import-l0 段落仅用于历史复核。
 
 ```bash
 python -m curator_pretrain import-l0 --config /absolute/path/run.json --source-id <source_id> --download-plan /authorized/raw-root/metadata/l0-transfer/plans/<plan_id>.json --object-root /authorized/raw-root --scope complete
@@ -86,7 +88,7 @@ python -m curator_pretrain import-l0 --config /absolute/path/run.json --source-i
 
 重试或严格 resume 只采纳与当前计划完全一致的旧 attempt。verified 模式还可恢复同一请求未发布 application 的完整分片；refresh/off 不使用别的 application 的检查点，仍可恢复本次 application 的有限重试。已发布 application 的旧 fragments 不作为强制新算的捷径。payload SHA、行数、父版本、task/channel 和 producer 均核对；缺通道或坏 payload 的 task 重跑，同一 attempt 的重复或未知身份拒绝，不同 attempt 的完整结果不一致时也拒绝。采纳生成当前 attempt 的新回执，`adopted_from` 内保存旧回执内容、SHA 和 producer 身份；旧回执不改写。只有完整 cohort 和所有必需通道通过后才发布。`status.partition_attempts` 给出每次 planned/adopted/pending 数量。
 
-所有层级和来源的新产物，每个原件/Parquet 分片都另写一份独立标签，镜像到 `labels/`，绑定文件 SHA 和所属 artifact；`file_label_index.parquet` 仅作总目录。L0 同时保留 `source_labels.parquet`，原件不插字段；引用模式不在外部原件目录写标签。L1/L2 正文和排除表保留逐条来源标签；decision 绑定其输入层级、父 artifact 和 manifest SHA；lineage 绑定实际输入/输出和输出通道。`trace` 同时返回逐文件标签路径，并可回到 L0 原文件及 locator。缺标签、错配文件、错父版本、重复 ID、漏行或静默改标签均拒绝。[协议、刷新与历史版本](FILE_LABELS.md)。
+所有层级和来源的派生产物，每个 Parquet 分片都另写一份独立标签，镜像到 `labels/`，绑定文件 SHA 和所属 artifact；`file_label_index.parquet` 仅作总目录。历史封存模式同时保留 `source_labels.parquet`，原件不插字段；引用模式不在外部原件目录写标签。L1/L2 正文和排除表保留逐条来源标签；decision 绑定其输入层级、父 artifact 和 manifest SHA；lineage 绑定实际输入/输出和输出通道。`trace` 同时返回逐文件标签路径，并可回到 L0 原文件及 locator。缺标签、错配文件、错父版本、重复 ID、漏行或静默改标签均拒绝。[协议、刷新与历史版本](FILE_LABELS.md)。
 
 默认使用本次运行的封存文件校验记录跨操作复用 SHA-256。提交前仍完整校验直接父产物，重新启动会重新验算。可在配置中选择逐次检查，详见[校验范围与计数](PARAMETERS.md)。
 

@@ -1,5 +1,7 @@
 # 仓库设计与贡献代码位置
 
+> registry/l0_annotations.py 管理只读绑定。infra/route_index.py 为域视图登记行组。orchestration/independent_graph.py 管理属性依赖。生产准入仍由发布校验决定。 [接入与验收](L0_L2.md)
+
 [比较清单](curator_pretrain/registry/comparison_pool.py)冻结候选和历史成员。[评测策略](curator_pretrain/registry/domain_eval.py)解析公共与各域清单。[保护组](curator_pretrain/orchestration/protection_groups.py)按实际记录分组，返回各域产物与等待状态。[执行示例](POOL_EVAL.md)。
 
 ## 六域完整配方与实际 DAG

@@ -238,13 +238,10 @@ def load_recipe(name: str, version: str = "1") -> dict:
 def bind_domain(source: dict) -> dict:
     route = source.get("processing_domain")
     if source.get("annotation_routes"):
-        route = source["annotation_routes"][0]
-    if route is None:
-        choices = set(source.get("data_types", [])) & DOMAIN_KEYS
-        if len(choices) != 1:
-            msg = "Ambiguous/unknown processing_domain: select one of six routes explicitly; content labels remain multi-valued"
-            raise ContractError(msg)
-        route = next(iter(choices))
+        # This is only the source-level reader binding. Every document uses its certified route.
+        route = route or (source.get("domain_recipe") or {}).get("name") or source["annotation_routes"][0]
+        if route not in source["annotation_routes"]:
+            raise ContractError("Source-level reader recipe is not in the certified route set")
     if route not in DOMAIN_KEYS:
         msg = "processing_domain must select one of the six supported routes, never Default/_template"
         raise ContractError(msg)
@@ -301,7 +298,8 @@ def execute_step(pipeline: MainPipeline, recipe: dict, step: str, **kwargs: obje
             or metadata.get("eligible_for_training") is not False
             or manifest["counts"]["data"] != pipeline.store.verify(kwargs["parent"])["counts"]["data"]
         ):
-            raise ContractError("Independent detector must cover its entire unselected input")
+            message = "Independent detector must cover its entire unselected input"
+            raise ContractError(message)
         return result
     if step == "normalize":
         from curator_pretrain.registry.l1_plan import require_ordered_source

@@ -278,37 +278,30 @@ def _import_fragments(
 
     def lineage_tables() -> Iterator[pa.Table]:
         for receipt, payload in ordered:
-            parquet = pq.ParquetFile(payload)
-            routed = source_normalization and "trace_route_parent_id" in parquet.schema_arrow.names
-            for batch in parquet.iter_batches(
-                columns=["trace_record_id", "trace_route_parent_id"] if routed else ["trace_record_id"],
-                batch_size=io_parameters(snapshot)["parquet_batch_rows"],
-                use_threads=False,
-            ):
-                yield pa.Table.from_pylist(
-                    [
-                        {
-                            "input_artifact_id": receipt["input_artifact_id"],
-                            "input_manifest_sha256": parents[receipt["input_artifact_id"]],
-                            "input_record_id": raw_id or identity,
-                            "output_artifact_id": snapshot.application.artifact_id,
-                            "output_record_id": identity,
-                            "output_role": channel,
-                            "application_id": snapshot.application.application_id,
-                            "relation": "route_variant"
-                            if raw_id
-                            else "raw_record"
-                            if source_normalization
-                            else "derived_from",
-                        }
-                        for identity, raw_id in zip(
-                            batch["trace_record_id"].to_pylist(),
-                            batch["trace_route_parent_id"].to_pylist() if routed else [None] * batch.num_rows,
-                            strict=True,
-                        )
-                    ],
-                    schema=schema,
-                )
+            with pq.ParquetFile(payload) as parquet:
+                for batch in parquet.iter_batches(
+                    columns=["trace_record_id"],
+                    batch_size=io_parameters(snapshot)["parquet_batch_rows"],
+                    use_threads=False,
+                ):
+                    ids = batch.column(0).cast(pa.string())
+                    values = (
+                        receipt["input_artifact_id"],
+                        parents[receipt["input_artifact_id"]],
+                        ids,
+                        snapshot.application.artifact_id,
+                        ids,
+                        channel,
+                        snapshot.application.application_id,
+                        "raw_record" if source_normalization else "derived_from",
+                    )
+                    yield pa.Table.from_arrays(
+                        [
+                            item if item is ids else pa.repeat(pa.scalar(item, pa.string()), len(ids))
+                            for item in values
+                        ],
+                        schema=schema,
+                    )
 
     folder = snapshot.work.parent / "scratch" / "lineage"
     folder.mkdir(parents=True, exist_ok=True)

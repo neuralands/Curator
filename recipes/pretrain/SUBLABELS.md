@@ -5,9 +5,9 @@
 本次原生Dedup和GPU去污不改变sublabel定义；属性随稳定记录ID和逐文件标签传递。算法内部整数ID不能替代业务/来源ID，筛选后保留完整排除证据。
 
 
-子标签在 **L0→L1** 时提取，与 `data_types`、自然语言 `language` 和后续二十个语义 `domain_id` 分开。默认仅提取原厂字符串标签、统一名称，并在缺失时用路径或代码块规则补标；不调用模型、不增加质量门槛、不删除记录。L2 保留这些来源标签，仍然未评分、未聚类。
+主线按原始记录身份读取下载端已验收的标签及证据。禁止用路径、文件名或代码块重推主域。标签问题交下载端修订。下文的提取规则只供历史复核。
 
-## 贡献者从哪里配置
+## 历史参考链路的标签配置
 
 建议值集中在 [sublabel-profiles.json](configs/labels/sublabel-profiles.json)。运行配置的 `sublabel_profiles` 可指定一份复制到仓库外的政策文件；省略/null 使用仓库默认文件。`sources[].sublabel_profile` 可选择具名 profile，例如 `"sublabel_profile": "code_metadata_and_rules"`。无需修改算法或按文件名增加数据集分支。
 

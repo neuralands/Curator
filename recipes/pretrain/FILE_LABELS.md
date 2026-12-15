@@ -1,5 +1,7 @@
 # 每个文件都有独立标签：L0–L4 通用契约
 
+> 下载端管理 L0 标签与证书。主线只读引用。下文镜像目录和本地写入规则适用于 L1 及以后和历史封存工具。 [接入与验收](L0_L2.md)
+
 六域路由字段随正文、属性、决定和排除的逐文件标签投影保存；`processing_domain` 不替代 L3 `domain_id`。旧 L0 不重写，新增路由在派生表和运行计划中链接原父版本。Eval/DF 资产独立标为参考材料，不进入训练池。
 
 L0–L2当前执行采用 NeMo 原生Dedup、Marin等价CPU/CUDA去污；层级与逐文件链接契约不变。源内Exact留在L1；仅标记或仅去重仍是L1。Eval/Bloom/DF参考资产有独立文件标签且不赋予训练正文层级，详见 [GPU去污](GPU_DECONTAMINATION.md)。已有封存L0可直接复用，不必再次封存。
@@ -20,7 +22,7 @@ L0–L2当前执行采用 NeMo 原生Dedup、Marin等价CPU/CUDA去污；层级�
 | L4 每个分片 | 本文件实际具备的来源、层级和专项标签 | 同样独立生成；高分或有标签文件都不能替代专项验收。 |
 | attributes、decisions、lineage、rejected、errors、reports | 各表自身的非 payload 列；仅有 payload 的控制报告使用一行文件标签 | 无分级属性/报告仍无 `level`；例如 L2 产物中的 L1 排除记录继续标 L1，不被所属产物的层级覆盖。 |
 
-L0 引用模式没有原件副本时，`raw/...` 是 artifact 内的逻辑文件键；标签上下文另存实际 `raw_object` 根、位置和 SHA。标签写入本次新产物内，不写回外部原件目录。原有 `source_labels.parquet` 作为 L0 总标签表继续保留。
+下载端 L0 使用原件相对名和 SHA 核验标签及证书。主入口只在个人跟踪区登记 raw_objects.parquet 引用和版本。历史 source_labels.parquet 仅用于核对旧文件目录。
 
 ## 独立文件中有哪些绑定信息
 

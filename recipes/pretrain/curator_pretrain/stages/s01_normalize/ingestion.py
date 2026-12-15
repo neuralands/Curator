@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Seal original assets through the common artifact transaction."""
+"""Bind certified external inputs. Only the legacy reference runner copies originals."""
 
 from __future__ import annotations
 
@@ -29,9 +29,40 @@ def ingest_source(run: TrackedRun, source: dict[str, Any], inventory: list[dict[
         **({"processing_domain": source["processing_domain"]} if source.get("processing_domain") else {}),
     }
 
+    if binding := source.get("resolved_l0_labels"):
+        from curator_pretrain.stages.s01_normalize.raw_objects import RAW_OBJECT_SCHEMA
+
+        root = str(Path(source["input_root"]).resolve(strict=True))
+        snapshot_id = binding["l0_annotation_certificates"][0]["raw_identity"]["trace_source_snapshot_id"]
+        parameters.update(
+            upstream_binding=binding,
+            source_snapshot_id=snapshot_id,
+            raw_storage=RAW_OBJECT_SCHEMA,
+            raw_object_roots=[root],
+            raw_objects=[
+                {
+                    "file_order": entry["file_order"],
+                    "object": {
+                        "schema_version": RAW_OBJECT_SCHEMA,
+                        "storage_root": root,
+                        "relative_path": entry["relative_name"],
+                        "bytes": entry["bytes"],
+                        "sha256": entry["sha256"],
+                    },
+                }
+                for entry in inventory
+            ],
+        )
+
     def apply(snapshot: Snapshot) -> dict[str, Any]:
-        for item, filename in zip(inventory, sorted(source["files"]), strict=True):
-            snapshot.copy_raw(Path(filename), f"{item['file_order']:06d}-{item['name']}", item["sha256"])
+        if binding:
+            import pyarrow as pa
+            import pyarrow.parquet as pq
+
+            pq.write_table(pa.Table.from_pylist(parameters["raw_objects"]), snapshot.work / "raw_objects.parquet")
+        else:
+            for item, filename in zip(inventory, sorted(source["files"]), strict=True):
+                snapshot.copy_raw(Path(filename), f"{item['file_order']:06d}-{item['name']}", item["sha256"])
         provenance = {
             **parameters,
             "source_snapshot_id": snapshot_id,

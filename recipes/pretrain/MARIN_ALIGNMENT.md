@@ -1,5 +1,7 @@
 # 当前方法对照与验收边界
 
+> 记录主域与标签证书为项目输入契约。源内与跨源 Exact 共用 MD5 的独立属性路径仅供诊断。 [接入与验收](L0_L2.md)
+
 Domain 正文改写与规则先于源内 Exact。全局比较范围和公共/各域 Eval 是项目政策；Marin 的特征、Bloom、DF 与因果命中须在同一材料上逐记录对照。[Pool 与分域验收](POOL_EVAL.md)。
 
 本轮采用 NeMo 原生执行/去重，Marin 作为来源处理和等价去污参考；不再要求公共 Dedup 签名或环境与 Marin 位级相同。[六域设计](DOMAIN_RECIPES.md)、[GPU 去污](GPU_DECONTAMINATION.md)、[当前环境](ENVIRONMENT.md) 是当前入口。
@@ -30,7 +32,7 @@ Domain 正文改写与规则先于源内 Exact。全局比较范围和公共/各
 
 本版同时包含 sublabel、联合 CPU/CUDA 环境、实际目录迁移、Marin infra 接线及两次 Exact 的矢量流程图。旧模块兼容入口转发到唯一实现，不复制处理逻辑。公共语义、来源绑定和16个 fuzzy 例外沿用固定版本；新增 msgspec 0.20.0 对齐 Marin 的分区键编码。实现提交 `6ce0b4364f36d63af6570e01d3cdc9d8bf254a47` 的 [Linux 联合回归](https://github.com/neuralands/Curator/actions/runs/47200705386)通过；本地95项 CPU 契约、8项预检/完整读取检查与687个链接通过。
 
-新 partitioned 路线的文件任务、frame、外部排序、磁盘 occurrence/DF 索引和逐片属性关联见 [SCALING](SCALING.md)。Marin 的稀疏属性与本版 dense occurrence 过渡明确区分；全局 Exact/MinHash 是逻辑独立分支，当前顺序调用不宣称已获得并行加速。默认 bounded 保留。**整体仍未完成五项全部验收：真实 GPU、目标规模和镜像发布尚缺证据；正式 Pool/Eval 与训练准入另设门槛。** 历史报告不替代新版执行。
+新 partitioned 路线的文件任务、frame、外部排序、磁盘 occurrence/DF 索引和逐片属性关联见 [SCALING](SCALING.md)。Marin 的稀疏属性与本版 dense occurrence 过渡明确区分；全局 Exact/MinHash 是逻辑独立分支，当前顺序调用不宣称已获得并行加速。有界版 bounded 保留。**整体仍未完成五项全部验收：真实 GPU、目标规模和镜像发布尚缺证据；正式 Pool/Eval 与训练准入另设门槛。** 历史报告不替代新版执行。
 
 ### Sublabel 验收
 
@@ -66,7 +68,7 @@ Domain 正文改写与规则先于源内 Exact。全局比较范围和公共/各
 
 与组织基线 `3f31aa5` 比较，本轮保持 Marin 的 normalize 语义值、来源构造/绑定、16个 fuzzy 保留来源、去重/去污内核及阈值、Eval 范围不变。NeMo Reader、Modify、Score、Filter、Parquet Writer 与现有执行器继续承担计算。新增或修正的项目能力为：
 
-- L0 的 `source_labels.parquet` 逐文件绑定原件SHA、来源快照和标签；L1/L2 的逐条标签、Reader政策、完整决定和父manifest链接须通过发布检查。
+- 下载端标签由原件 SHA、版本、记录定位和证书共同绑定。派生层验收还要核对父 manifest 和逐文件证据。
 - L0–L2 使用精确磁盘身份索引验收全量 cohort、基础标签、locator 和 lineage；缺失、重复、错父版本或静默丢行拒绝提交，不用抽样替代。
 - `semantic-v2` 分开完整审计和步骤复用身份。已知 L0–L2 家族消费实际参数、顺序父引用与可证明的本地导入闭包；动态组件保守扩展整个实现命名空间，无法证明时回退。修改质量配置不再无理由重算未消费它的上游；修改共享实现仍可安全失效。
 - 运行前固定逻辑task及通道集合，跨attempt恢复完整合法fragment，并保存原receipt的 `adopted_from` 链；损坏/缺片的任务重算，未知/歧义回执拒绝。
@@ -138,7 +140,7 @@ raw Parquet 改用 NeMo Reader 的 Arrow 批接口，按固定 Zephyr `iter_parq
 
 - 本轮实际 NeMo CPU 主线已运行，依赖通过原站/国内镜像按固定版本与 SHA 获取；此前 RAPIDS 26.8 环境准备未完成，尚无 GPU 主线通过记录。没有降级依赖或用参考 CPU 引擎替代正式 GPU 验收。
 - 正式 Eval Manifest 仍未封存。最初的 HumanEval/GSM8K 准备记录与后续下载批次分开保存；最新状态以已验证的批次清单为准，不能把原始资产、部分物化或传输完成当作完整必需范围通过。详见 [EVAL_BENCH.md](EVAL_BENCH.md)。
-- partitioned 已接线多片 normalize 和文件属性关联，但真实 GPU、生产大簇物化/拆分/分批、对照表中尚未支持的12项来源及共享盘规模/故障验证仍有工作。默认 bounded 总量保护保留；partitioned 的 null 总量配额不取消 Reader、frame、scratch 或层级验收。
+- partitioned 已接线多片 normalize 和文件属性关联，但真实 GPU、生产大簇物化/拆分/分批、对照表中尚未支持的12项来源及共享盘规模/故障验证仍有工作。有界版 bounded 总量保护保留；partitioned 的 null 总量配额不取消 Reader、frame、scratch 或层级验收。
 - L3评分/20域/tokenizer执行器、CLIMB训练评测与训练准入是独立待完成部分，不以本次 L0–L2 参数复查替代。
 
 ## 结束前必须复查的使用规则

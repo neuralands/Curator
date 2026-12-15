@@ -1,14 +1,16 @@
 # 阶段①：L0 → L1
 
-Domain 的 `extensions.cleaner`、`after_clean`、`rules` 在最终内容哈希和源内 Exact 之前执行。逐记录标签和双路线参数见[Pool/Eval](../POOL_EVAL.md)。
+> 主模板使用分片参数，主域由下载端证书唯一确定。请先检查模式和发布边界。 [接入与验收](../L0_L2.md)
+
+Domain 的 `extensions.cleaner`、`after_clean`、`rules` 在最终内容哈希和源内 Exact 之前执行。逐记录标签和单主域规则见[Pool/Eval](../POOL_EVAL.md)。
 
 权威默认文件位于 [Default L1](../curator_pretrain/domain_recipes/default/l1/default_l1_normalize_parameters.json)，旧阶段路径为兼容链接。源内 Exact 使用 NeMo GPU MD5；保存正文的 `id/trace_content_hash` 仍为既有 XXH3 内容身份，两者职责不同。已有封存 L0 可跳过复制。Domain覆盖顺序与逐项来源见 [DOMAIN_RECIPES](../DOMAIN_RECIPES.md)。
 
-建议值由 [01-normalize.json](../configs/stages/01-normalize.json) 实际加载；大输入的工程候选为 [01-normalize-partitioned.json](../configs/stages/01-normalize-partitioned.json)，在 `stage_parameters.normalize` 指向所选文件；来源差异写在 `sources[].reader`、字段映射与版本化 normalize profile 中。更改先建新配置/版本，不覆盖原件或恢复中的 run。WARC/HTML 的依赖来自 NeMo `text_cpu`；zstd 流使用 recipe 的 `raw_readers` 可选依赖，安装方式见[环境说明](../README.md)。
+建议值由 [01-normalize.json](../configs/stages/01-normalize.json) 实际加载；主模板显式选择 [01-normalize-partitioned.json](../configs/stages/01-normalize-partitioned.json)，在 `stage_parameters.normalize` 指向所选文件；来源差异写在 `sources[].reader`、字段映射与版本化 normalize profile 中。更改先建新配置/版本，不覆盖原件或恢复中的 run。WARC/HTML 的依赖来自 NeMo `text_cpu`；zstd 流使用 recipe 的 `raw_readers` 可选依赖，安装方式见[环境说明](../README.md)。
 
 同文件的 `automation` 是工程协调器配置；各键的定义、秒/次数/并发单位、建议值和失败行为见 [AUTOMATION.md](../AUTOMATION.md#所有权与参数)。它不修改下表的 Marin 处理语义。
 
-来源子标签的独立建议文件为 [sublabel-profiles.json](../configs/labels/sublabel-profiles.json)，选择、字段、词表、别名、路径及代码块规则的每个参数见 [SUBLABELS.md](../SUBLABELS.md)。它在本阶段从原始 payload 提取；仅是项目标签扩展，不改变 Marin 正文、去重、去污政策。未确定标签保留 unknown，不丢弃数据。
+来源子标签的独立建议文件为 [sublabel-profiles.json](../configs/labels/sublabel-profiles.json)，选择、字段、词表、别名、路径及代码块规则的每个参数见 [SUBLABELS.md](../SUBLABELS.md)。历史参考链路可从原始 payload 提取，当前主入口按证书继承；仅是项目标签扩展，不改变 Marin 正文、去重、去污政策。未确定标签保留 unknown，不丢弃数据。
 
 | 参数 | 定义、建议值与调整规则 |
 | --- | --- |
@@ -28,7 +30,7 @@ Domain 的 `extensions.cleaner`、`after_clean`、`rules` 在最终内容哈希�
 | `execution.parquet_batch_rows` | Arrow请求批大小，默认1024行。原始Parquet实际批数还取`min(请求行数, max(1, max_decoded_bytes // max_record_bytes))`；partitioned 再以 `batch_decoded_bytes` 约束来源 frame，再受 frame 字节约束，默认 `min(1024,256MiB/8MiB,64MiB/8MiB)=8` 行；不是逻辑分片数。 |
 | `execution.arrow_use_threads` | 默认false，是否启用每个Parquet Reader内部的解码线程；外层并发较多时避免过度抢核。 |
 | `execution.ray_state_api_limit` | State API允许的最大请求行数，默认40000、整数且至少40000，与固定Xenna 0.2.0的请求量一致。新建head前设置两个Ray上限；显式较低环境值拒绝。现有集群需由owner在启动前设置，主线只读检查，不重启服务。 |
-| `execution.data_mode` | `bounded` 或 `partitioned`，默认 `bounded`。前者保留有界参考交接；后者选择原 row-group 任务、frame、磁盘索引及文件关联。使用完整的 [partitioned 建议文件](../configs/stages/01-normalize-partitioned.json)，不是只放宽旧路线总量上限。 |
+| `execution.data_mode` | `bounded` 或 `partitioned`，主模板为 partitioned，兼容版为 bounded。前者保留有界参考交接；后者选择原 row-group 任务、frame、磁盘索引及文件关联。使用完整的 [partitioned 建议文件](../configs/stages/01-normalize-partitioned.json)，不是只放宽旧路线总量上限。 |
 | `execution.batch_decoded_bytes` | 正整数，默认67108864字节（64MiB），约束 frame 的 Arrow 数据或 raw envelope 序列化量。超大单记录、超批失败，不截断。它不是进程 RSS 或 Parquet page 解码的硬上限。 |
 | `execution.sort_buffer_bytes` | 正整数，默认67108864字节；外部排序 run 的累计 Arrow 缓冲及流式写出目标缓冲。合并、排序、转换仍会有额外副本；不足时降低行批或调整已预约内存。 |
 | `execution.sort_merge_fan_in` | 整数2–128，默认16；单次 merge 同时打开的 run 数。增大会减少 merge 轮次，同时增加文件句柄和解码缓冲。 |
@@ -47,7 +49,7 @@ JusText和Trafilatura的额外参数采用[原生构造器](../../../nemo_curato
 
 CPU执行也需要完整的NeMo运行依赖。`regex`与`tqdm`已列为原生依赖；preflight会实际导入所选backend。Xenna需要Ray dashboard的State API，主线通过原生`RayClient`启动或连接服务并检查API；外接Ray也必须提供该API与上述请求上限。这不是要求贡献者手动打开网页。
 
-封存数据的默认校验范围是 `automation.input_verification=operation`。配置、完整复核边界和 I/O 计数见[公共参数](../PARAMETERS.md)。
+有界版的校验范围是 `automation.input_verification=operation`。配置、完整复核边界和 I/O 计数见[公共参数](../PARAMETERS.md)。
 
 ### 源内 Exact 之后怎样发布 L1
 

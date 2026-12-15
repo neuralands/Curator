@@ -20,6 +20,7 @@
       ],
       "source_recipe": null,
       "input_root": null,
+      "l0_labels": null,
       "language": null,
       "data_types": [
         "web"
@@ -44,7 +45,7 @@
   "evaluation": {"mode": "release", "domain_manifests": {}},
   "processing_profiles": null,
   "eval_catalog": null,
-  "stage_parameters": null,
+  "stage_parameters": {"normalize": "@stages/01-normalize-partitioned.json"},
   "source_recipes": null,
   "sublabel_profiles": null,
   "domain_routing": {

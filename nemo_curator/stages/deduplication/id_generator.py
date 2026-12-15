@@ -103,7 +103,9 @@ def create_id_generator_actor(filepath: str | None = None, storage_options: dict
         storage_options (dict[str, Any] | None): Storage options to pass to fsspec.open.
     """
     register_loguru_serializer()  # TODO: instead of calling before each ray.init we can call it a packages __init__
-    ray.init(ignore_reinit_error=True)
+    owns_connection = not ray.is_initialized()
+    if owns_connection:
+        ray.init(ignore_reinit_error=True)
 
     try:
         if filepath is None:
@@ -129,7 +131,8 @@ def create_id_generator_actor(filepath: str | None = None, storage_options: dict
 
     finally:
         # Shutdown Ray to allow future pipelines to call ray.init with their own configuration
-        ray.shutdown()
+        if owns_connection:
+            ray.shutdown()
 
 
 def write_id_generator_to_disk(filepath: str, storage_options: dict[str, Any] | None = None) -> None:

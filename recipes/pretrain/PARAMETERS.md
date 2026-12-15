@@ -1,5 +1,7 @@
 # 主流程参数：NeMo 原生 Dedup 与 Marin 等价 Decontam
 
+> 建议先查看 main.json 中显式选择的分片配置。无显式选择的历史配置仍读取有界版。 [接入与验收](L0_L2.md)
+
 六域差异写在 `domain_recipes/<domain>/<domain>_parameters.json`；完整值和逐项来源由 `domain-plan` 展示。Default 的 L1/L2 参数是权威文件，旧 `configs/stages` 入口为兼容链接。继承、允许覆盖、比较范围与资源定义见 [DOMAIN_RECIPES](DOMAIN_RECIPES.md)。
 
 本文件定义贡献者每一步需要填写或审查的参数。[main.json](configs/main.json) 是运行入口；四阶段建议值分别从下表JSON实际加载；[marin-profiles.json](configs/sources/marin-profiles.json)只保留具名来源策略、版本和覆盖，不重复保存默认值。参考固定为 Marin `e19b29901a8da95c5898d38973448ecf61509fa2`，不是随上游 main 自动变化的默认值。所有有效配置、profile 内容与 SHA-256 进入运行记录和恢复校验。
@@ -211,10 +213,10 @@ L3 分两种独立 representation：**`text` 是未训练分词的 Parquet 正�
 
 ### 输入完整性检查
 
-L0–L2 默认 `automation.input_verification=operation`。同一操作多次读取直接父产物时复用已核验的清单，退出操作、提交下游结果、缓存准入和独立审计时均按各自边界核对完整字节。其他操作首次读取该父产物时重新核验。
+有界版默认 `automation.input_verification=operation`。同一操作多次读取直接父产物时复用已核验的清单，退出操作、提交下游结果、缓存准入和独立审计时均按各自边界核对完整字节。其他操作首次读取该父产物时重新核验。
 
 `call` 每次调用重新读取。显式选择 `run` 时，协调器可在同次运行跨操作复用封存文件的哈希，逐次核对清单、路径、文件集合、设备号、inode、大小、mtime 和 ctime。在整秒 ctime 的共享存储上，等长改写可能保留全部这些属性，因此此类文件始终重新计算 SHA。缓存上限为 32,768 项，驱逐、进程重启和独立检查会重新读取。原件、逐文件标签与正文适用相同的完整性要求。
 
 `verification_io.sha256_payload_bytes` 是实际送入 SHA-256 的正文、逐文件标签和外部原件字节数；`reused_payload_bytes` 是通过文件身份复用的字节数，`forced_audits` 是强制完整核验次数。它们衡量校验 I/O。全流程耗时另统计 L0 读取至最终分片、标签和清单提交的墙钟。
 
-`automation.gpu_eval_material` 控制一次运行中保护组对 GPU 参考材料的复用。默认 `separate` 逐组构建；候选值 `same_run` 使用已提交的索引和 DF 文件。每组先独立检查自己的 Eval 封存。参考文件、提取与自匹配策略、覆盖报告、GPU 去污参数、分批和有序 DF 来源快照必须相同才能复用。复用时重新核验并复制对应文件，将提供这些文件的产物及其 manifest SHA-256 登记为直接输入。正文的逐条血缘仍指向本域输入。每个保护组独立保留证据和准入判断。此选项影响构建时间和共享盘读写量。
+`automation.gpu_eval_material` 控制一次运行中保护组对 GPU 参考材料的复用。有界版 separate 逐组构建。分片版 same_run 使用已提交的索引和 DF 文件。每组先独立检查自己的 Eval 封存。参考文件、提取与自匹配策略、覆盖报告、GPU 去污参数、分批和有序 DF 来源快照必须相同才能复用。复用时重新核验并复制对应文件，将提供这些文件的产物及其 manifest SHA-256 登记为直接输入。正文的逐条血缘仍指向本域输入。每个保护组独立保留证据和准入判断。此选项影响构建时间和共享盘读写量。

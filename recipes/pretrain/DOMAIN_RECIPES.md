@@ -1,5 +1,7 @@
 # 六 Domain L0–L2 配方与维护约定
 
+> 来源协议决定样本构造。下载端逐记录主域决定执行配方。两类身份均需保留。 [接入与验收](L0_L2.md)
+
 实际入口是 `curator-pretrain domain-plan --config /个人路径/run.json`，只读输出继承后的完整步骤、有效政策、逐项参数来源、环境/源码身份与比较范围。执行仍使用 `run` 的既有 `--until` / `--from-l0` / `--from-l1`。没有新增调度器或六套框架。
 
 ## 六个路由与三种不同身份
@@ -13,7 +15,7 @@
 | reasoning | [REASONING_GUIDE](curator_pretrain/domain_recipes/reasoning/REASONING_GUIDE.md) | 同上；不新增统一正确性门槛 |
 | long_context | [LONG_CONTEXT_GUIDE](curator_pretrain/domain_recipes/long_context/LONG_CONTEXT_GUIDE.md) | 同上；完整记录、有界处理、不截断 |
 
-已验收的 L0 v2 标签按记录的 `primary_domain` 选路线。同一来源可含多个域。Reasoning 与 Long Context 可双路，`data_types` 保留所有内容类型。L3 的 20 个语义域另由聚类产生。旧版来源绑定可用于复现。证书、分母与恢复见[分域流程](POOL_EVAL.md)。
+已验收的 L0 v2 标签按记录的 `primary_domain` 选路线。同一来源可含多个域。Reasoning 和 Long Context 互为独立域，每条记录只选择一个，`data_types` 保留所有内容类型。L3 的 20 个语义域另由聚类产生。旧版来源绑定仅供历史复核。证书、分母与恢复见[分域流程](POOL_EVAL.md)。
 
 ## Default 的真实阶段接口
 
@@ -44,7 +46,7 @@ L1 的权威内容是 [default_l1_normalize_parameters.json](curator_pretrain/do
 
 `domain_routing.fuzzy_scope` 为 `pool`（默认）或 `domain`：前者是共享比较任务，要求去重算法、签名、Substring 和去重执行环境兼容；已分别执行的域清洗规则可以不同；只运行一次共享计算，再派生完整域视图。后者为每域跨来源 Fuzzy，保留共同 Global Exact，但**不声称跨域 Fuzzy 已执行**。不兼容池、混合拓扑或隐式互相删除代表会在规划阶段被拒绝。代表顺序为显式 `dedup.source_priority`，其余来源按名字；再按冻结 shard/row/trace ID。该列表是优先保留的来源 ID，默认空列表。
 
-公共必选清单与各域专项并集决定记录的保护范围。双路线或跨域代表可能需要多个域。完整冻结的规范化来源基线提供 DF。各域可独立完成或等待。[材料维护和缓存](POOL_EVAL.md)
+公共必选清单与各域专项并集决定记录的保护范围。跨域代表可能需要多个域。完整冻结的规范化来源基线提供 DF。各域可独立完成或等待。[材料维护和缓存](POOL_EVAL.md)
 
 ## 环境与贡献验收
 

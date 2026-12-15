@@ -99,6 +99,12 @@ class MainGraph:
             msg = "Configured source revision disagrees with the selected frozen L0"
             raise ContractError(msg)
         if fixed is not None:
+            metadata = self.pipeline.store.verify(fixed)["metadata"]
+            if not metadata.get("upstream_binding") or metadata["upstream_binding"] != source.get(
+                "resolved_l0_labels"
+            ):
+                message = "needs_review: fixed L0 does not carry this source's certified upstream binding"
+                raise ContractError(message)
             return fixed
         inventory = source_inventory(source)
         if self.pipeline.source_update_snapshot is not None:

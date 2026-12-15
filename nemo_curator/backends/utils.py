@@ -190,6 +190,7 @@ def get_available_cpu_gpu_resources(
     init_and_shutdown: bool = False, ignore_head_node: bool = False
 ) -> tuple[int, int]:
     """Get available CPU and GPU resources from Ray."""
+    init_and_shutdown = init_and_shutdown and not ray.is_initialized()
     if init_and_shutdown:
         ray.init(ignore_reinit_error=True)
     time.sleep(0.2)  # ray.available_resources() returns might have a lag
