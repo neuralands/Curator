@@ -1,6 +1,6 @@
 # Marin 等价 GPU 去污：实现、接入和验收
 
-> **[第七版双入口](PIPELINES.md)**　[单域 Test](curator_pretrain/orchestration/domain_test/README.md) · [全局 Product](curator_pretrain/orchestration/product/README.md) · [验收](STREAMING_MATRIX.md)
+> **[第七版双入口](PIPELINES.md)**　[单域 Test](curator_pretrain/orchestration/domain_test/README.md) · [全局 Product](curator_pretrain/orchestration/product/README.md) · [验收](V7_CHECKLIST.md)
 
 **仅 Product 调用**　普通 Mark 只等适用 Index、Bloom、Source DF、Global DF 与清洗正文。联合保护需 Exact 确定成员范围。同特征每文档至多一次。D0 为原独立视图，D1 从清洗后抽样并独立算键，D2 只在口径相同且键已经就绪时借用。每来源局部取最多 5000 篇，阈值 max(5, floor(0.005 × 实际篇数))。全局每来源最多贡献 1000000 篇，至少 50 篇且 3 个来源。局部公共特征仍按政策贡献全局计数。Mark 不受 DF 入样或重复标记限制。
 

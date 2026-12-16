@@ -1,6 +1,6 @@
 # L0 → L2 第七版开发交接
 
-> **[第七版双入口](PIPELINES.md)**　[单域 Test](curator_pretrain/orchestration/domain_test/README.md) · [全局 Product](curator_pretrain/orchestration/product/README.md) · [验收](STREAMING_MATRIX.md)
+> **[第七版双入口](PIPELINES.md)**　[单域 Test](curator_pretrain/orchestration/domain_test/README.md) · [全局 Product](curator_pretrain/orchestration/product/README.md) · [验收](V7_CHECKLIST.md)
 
 **执行入口已迁移**　从 [Test](curator_pretrain/orchestration/domain_test/README.md) 或 [Product](curator_pretrain/orchestration/product/README.md) 开始。旧图见[第六版流程](assets/main-pipeline-v1.svg)。下文整个第六版仅用于旧任务恢复与对照。
 

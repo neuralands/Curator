@@ -1,6 +1,6 @@
 # 当前方法对照与验收边界
 
-> **[第七版双入口](PIPELINES.md)**　[单域 Test](curator_pretrain/orchestration/domain_test/README.md) · [全局 Product](curator_pretrain/orchestration/product/README.md) · [验收](STREAMING_MATRIX.md)
+> **[第七版双入口](PIPELINES.md)**　[单域 Test](curator_pretrain/orchestration/domain_test/README.md) · [全局 Product](curator_pretrain/orchestration/product/README.md) · [验收](V7_CHECKLIST.md)
 
 **功能边界**　来源构造、方向核验和去污染语义参考 Marin e19b2990。Exact 由 NeMo MD5 归约。公共候选使用 24 字符、260 维、20 bands。Marin 的 5 字符、286 维配置只用于历史对照。六域在拟删除方选择核验政策，连通本身不授权删除。
 

@@ -74,18 +74,35 @@ L0 不要求正文列，也不因归档而删除字段或解压原件。normaliz
 
 #### A4. 执行与恢复
 
+从[单域 Test](configs/pipelines/domain_test.json) 或 [全局 Product](configs/pipelines/product.json) 复制个人 `run.json`，在独立的运行目录执行。模板预填的域和输入路径仅作示例。切换域时按[来源与测试域的绑定](DOMAIN_RECIPES.md#domain-binding)核对所有字段。
+
 ```sh
 curator-pretrain domain-plan --config run.json
 curator-pretrain plan --config run.json
 curator-pretrain preflight --config run.json
-curator-pretrain run --config run.json
 ```
 
-检查 `candidate_backend`、`verifiers` 和来源作用域。核对 `plan` 的 `branches`、`membership`、`operators` 与组件摘要。缺真实材料可先用 `preflight --static-only`，它不代表真实运行。终点由入口决定。中断后按[状态与恢复](AUTOMATION.md)查 run ID，配置不变时才可续跑。
+前两步核对来源路由、`candidate_backend`、`verifiers`、`branches`、`membership` 和 `operators`。若声明了外部证书或清单，规划时也要能读取。`preflight --static-only` 仍检查输入文件，不能用占位路径通过。普通预检检查 `errors`，Test 和诊断的 `can_start_formal_run=false` 属于预期。
+
+预检通过后，在个人目录为本轮保留独立结果文件。下例的 `result.json` 由 shell 创建，重复执行请换新文件名。按[运行与恢复](AUTOMATION.md)判断能否复用原运行 ID。
+
+```sh
+curator-pretrain run --config run.json > result.json
+```
+
+<a id="review-results"></a>
 
 #### A5. 检查结果与追溯
 
-先看 `runs/<run_id>/` 的运行记录。Test 检查[域外、排除和样例报告](curator_pretrain/orchestration/domain_test/README.md)，Product 检查[成员映射、保护和未决记录](curator_pretrain/orchestration/product/README.md)。使用 `inspect` 检查 manifest，使用 `trace` 回查原位。按[文件标签协议](FILE_LABELS.md)核对实体分片、父子关系、逐条决定和证书。独立强审由 Python 接口 `ArtifactStore.audit(ref)` 执行。
+先记录退出码、标准错误和返回的 `pipeline_run_id`。产物位于配置的 `tracking_root` 下，按 `completed_artifacts` 中相应引用的 `relative_path` 定位。用 `inspect` 读取清单，沿 `inputs` 查父产物。
+
+| 你在检查什么 | 从哪里开始 | 必须核对 |
+| --- | --- | --- |
+| [单域 Test](curator_pretrain/orchestration/domain_test/README.md) | `diagnostic` 引用下的 `df-assets/summary.parquet` 和 `preview.parquet` | 按 `rid` 与正文版本检查拟删、代表和待复核，另查域外和排除表。样例不能代替全量核对 |
+| [Product 诊断](curator_pretrain/orchestration/product/README.md) | `diagnostic` 引用及父项，检查 `uncovered_scopes` 和 `counts` | 缺失保护范围或未决项须单列。跨域核验检查拟删成员的域及代表是否有效 |
+| 正式 Product | `status=completed`、`formal_l2_satisfied=true` 和 `completed_artifacts.l2` | 查发布清单、覆盖、逐文件标签与血缘，再独立核验审批和证据。训练准入另行判定 |
+
+退出码 0 也可能只完成诊断。`trace` 用于标准记录通道，`df-assets` 中的 `rid` 按[报告查询方法](AUTOMATION.md#report-lookup)查。按[文件标签协议](FILE_LABELS.md)核对实体分片、父子关系和证书。强审使用 Python 接口 `ArtifactStore.audit(ref)`。
 
 #### A6. 验证与提交
 
@@ -105,6 +122,13 @@ curator-pretrain run --config run.json
 ## 第二类贡献：新增或替换组件
 
 ### C1. 选择扩展位置
+
+| 改动 | 代码入口 | 复查范围 |
+| --- | --- | --- |
+| 域差异 | [域包与扩展钩子](DOMAIN_RECIPES.md) | 在同一 L0 上核对本域 Test，再用 Product 检查跨域拟删方向 |
+| 入口、分支、终点或权限 | [domain_test](curator_pretrain/orchestration/domain_test/) 或 [product](curator_pretrain/orchestration/product/) 的计划与验收 | 保持模式隔离，检查另一入口的计划和拒绝行为 |
+| 共用执行与资源 | [streaming](curator_pretrain/streaming/) 和 [infra](curator_pretrain/infra/) | 两种计划都需验证，核对实际算子、回退、输出和恢复 |
+| 证书、标签、产物 | [registry](curator_pretrain/registry/) 和 [core](curator_pretrain/core/) | 完整性、原位、父引用及损坏时拒绝，见[标签契约](FILE_LABELS.md) |
 
 域组件只实现 [Normalize、Rule-based Clean、Fuzzy Verification](DOMAIN_RECIPES.md)。新格式或来源结构进入[来源协议](SOURCE_RECIPES.md)。两套入口引用同一底层实现。调度或公共算法修改须注明两种模式怎样接入，不能直接在域包里改候选空间、发布权或评测材料。
 
@@ -315,10 +339,11 @@ Marin 的[去污测试](https://github.com/marin-community/marin/blob/e19b29901a
 
 | 交接项 | 填写内容 |
 | --- | --- |
-| 任务 | 新增来源 / 固定 L0 的新清洗方法 / 新组件，目标与预期变化 |
+| 任务 | 新增来源 / 固定 L0 的新清洗方法 / 新组件 / Infra，目标与预期变化 |
 | 接入 | 允许修改的源码与 slot；短命令或 Python 入口 |
-| 固定输入 | ArtifactRef 及 manifest SHA-256、参考 Pool、方法与版本 |
+| 固定输入 | L0 版本、原件及证书摘要。Product 另列参考 Pool 和 Eval 范围 |
+| 入口 | `pipeline_mode`、Test 的 `test_domain` 或 Product 的 `evaluation.mode`、请求后端与实际算子及回退 |
 | 参数与标签 | 全部有效参数及定义/单位/依据；level、data_types、language 及依据 |
 | 输出 | 主结果、排除、错误、逐条决定、lineage 与产物引用 |
-| 验证 | 判定条件、实际执行模式、已完成证据和报告位置 |
+| 验证 | `pipeline_run_id`、`status`、`formal_l2_satisfied`、产物引用、未决及覆盖缺口、复核人与回退版本 |
 | 等待项 | 尚未到位的 eval、执行器、模型、环境或准入门槛 |

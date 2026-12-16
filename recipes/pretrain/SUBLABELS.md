@@ -1,6 +1,6 @@
 # 来源子标签：原厂元数据与 CPU 规则
 
-> **[第七版双入口](PIPELINES.md)**　[单域 Test](curator_pretrain/orchestration/domain_test/README.md) · [全局 Product](curator_pretrain/orchestration/product/README.md) · [验收](STREAMING_MATRIX.md)
+> **[第七版双入口](PIPELINES.md)**　[单域 Test](curator_pretrain/orchestration/domain_test/README.md) · [全局 Product](curator_pretrain/orchestration/product/README.md) · [验收](V7_CHECKLIST.md)
 
 **继承已有标签**　上游已交付的 sublabels 与证据随出现项传播。不得因选择 Test 或改后端再次补标。多值子标签与唯一 primary_domain 分开。历史 web 兼容为 general，保留原来源键。下文补标方法仅用于授权的上游或旧输入流程。
 

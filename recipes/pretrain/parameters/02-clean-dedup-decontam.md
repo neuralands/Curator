@@ -1,6 +1,6 @@
 # 阶段②：领域清洗、NeMo Dedup 与 Marin 等价 Decontam
 
-> **[第七版双入口](../PIPELINES.md)**　[单域 Test](../curator_pretrain/orchestration/domain_test/README.md) · [全局 Product](../curator_pretrain/orchestration/product/README.md) · [验收](../STREAMING_MATRIX.md)
+> **[第七版双入口](../PIPELINES.md)**　[单域 Test](../curator_pretrain/orchestration/domain_test/README.md) · [全局 Product](../curator_pretrain/orchestration/product/README.md) · [验收](../V7_CHECKLIST.md)
 
 **三种计量单位**　[共享 CUDA 配置](../configs/stages/02-clean-dedup-decontam-cuda.json) 的 char_ngrams=24 是字符窗口，20 bands × 13 个分量给出 260 维，seed=42，bands_per_iteration=5。窗口和分带影响召回，每轮 band 数影响显存。核验取 casefold 后去重的连续三词集合，少于三词的非空正文整体计一项。交集除以拟删方集合大小，minimum_containment 默认为 0.75，调高会降低删除率。0.95 只作实验。保护字段见各域定义。verification_limits 限定每簇 4096 行、67108864 正文字节、100000 次比较，超限记复核。去污使用 13 个空白词，重叠阈值 0.5，常规至少 2 项，短文精确分支至少 3 词。
 

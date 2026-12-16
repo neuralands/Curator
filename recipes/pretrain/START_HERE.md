@@ -1,6 +1,6 @@
 # 从 L0 开始：先读这一页
 
-> **[第七版双入口](PIPELINES.md)**　[单域 Test](curator_pretrain/orchestration/domain_test/README.md) · [全局 Product](curator_pretrain/orchestration/product/README.md) · [验收](STREAMING_MATRIX.md)
+> **[第七版双入口](PIPELINES.md)**　[单域 Test](curator_pretrain/orchestration/domain_test/README.md) · [全局 Product](curator_pretrain/orchestration/product/README.md) · [验收](V7_CHECKLIST.md)
 
 **第一次使用**　复制 [Test 模板](configs/pipelines/domain_test.json)，填写来源、revision、原件根目录、文件和 L0 证书，选择唯一 test_domain。先执行 `curator-pretrain plan --config run.json`，再用相同配置执行 `preflight` 和 `run`。需要跨域比较时改用独立的 [Product 模板](configs/pipelines/product.json)。两套配置不要共用恢复目录。
 
@@ -28,7 +28,7 @@ L0 保留原件。按[Reader 契约](parameters/01-normalize.md)和[来源配方
 
 1. 核对[统一环境](ENVIRONMENT.md)、NeMo、Ray 和 CUDA，选择可用的 GPU。服务端运行目录和临时文件都放个人空间。
 2. 复制一个模板，填写[来源与证书](L0_L2.md)。选择单域 Test 时只设一个 `test_domain`，不填 Eval。Product 先选诊断，填写真实参考列表和 Eval 范围。两套模板都固定 `logical-l1-v2`。
-3. 在安装好本仓库入口的环境执行以下命令，检查计划、证书与预算。静态检查可另加 `--static-only`，它不启动 Ray。
+3. 在安装好本仓库入口的环境执行以下命令，检查计划、证书与预算。模板只用于查看计划。`preflight --static-only` 不启动 Ray，仍需要真实输入。先查 `errors`，Test 和诊断预检的 `can_start_formal_run=false` 属于预期。
 
 ```sh
 curator-pretrain domain-plan --config run.json
@@ -37,7 +37,7 @@ curator-pretrain preflight --config run.json
 ```
 
 4. 预检通过后执行 `curator-pretrain run --config run.json`。Test 自动停在域内报告，Product 运行至去污合流。不要传旧图的物理 L1 参数。
-5. 检查拒绝和域外记录、父清单、逐对证据、实际保护范围与未决数量。核对 `eligible_for_training` 和 `formal_l2_satisfied`。仅在输入、代码、执行计划、证书与配置均未改变时使用原运行 ID 恢复。新方案另用独立目录。
+5. 检查拒绝和域外记录、父清单、逐对证据、实际保护范围与未决数量。按[结果入口表](README.md#review-results)查诊断或正式产物。退出码 0 也可能是诊断完成。正式 L2 另查 `formal_l2_satisfied` 和 `completed_artifacts.l2`。仅在输入、代码、执行计划、证书与配置均未改变时使用原运行 ID 恢复。新方案另用独立目录。
 
 ## 调整处理规则
 
