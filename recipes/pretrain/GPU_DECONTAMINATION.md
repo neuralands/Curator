@@ -6,13 +6,7 @@
 
 **C1 初筛与最终 Mark**　逻辑 L1 v2 的 C1 只记录正文是否能产生匹配特征，直接从清洗结果读取。它不读取可能恰好就绪的 Bloom，因而同一份输入重跑不会因调度而改变初筛证据。C1 为真不等于污染。正式匹配由 Mark 在对应的 Eval、Bloom 和 DF 就绪后完成，联合范围必须重算。旧 C1 缓存不能用于 v2 恢复。
 
-下文标为「旧图」的内容仅供历史回放。新任务按第七版模板执行。
-
-> 独立诊断对完整候选执行 Mark，DF 样本来自排序基线。分开核对 GPU DF 与 Mark。读写在内的阶段耗时不可当作内核时间。 [接入与验收](L0_L2.md)
-
-本模块属于 L1→L2 的去污步骤。**NeMo 原生 Dedup 与 Marin 等价 Decontam 是两项不同政策。** Exact 使用原生 MD5；Fuzzy 使用原生 GPU MinHash/LSH/CC。去污固定参考 Marin `e19b29901a8da95c5898d38973448ecf61509fa2`，不因此改变特征或阈值。
-
-当前状态：GPU 模块和主线接线已实现，默认 `backend=cpu` 保留现有路线。代码 `a443940` 已通过真实 H100/NVRTC/cuDF/NeMo 合成集成验收，具体范围见下方记录；生产 L2、完整 CLI 和规模仍需独立证据。主机 C++ 对照继续作为辅助检查。
+Product 由[阶段② CUDA 配置](configs/stages/02-clean-dedup-decontam-cuda.json) 绑定 `decontamination.backend=cuda`。`candidate_backend` 选择关系算子。默认 DuckDB 时 GPU 去污仍执行。以下历史收据只覆盖标明的版本和数据。
 
 <a id="gpu-acceptance-20261213"></a>
 
@@ -36,9 +30,7 @@
 
 ## 入口和复用边界
 
-**旧图**　默认 `exact_first` 对去重筛选后的记录执行去污。[三分支诊断](POOL_EVAL.md#单独生成-exactfuzzy-和去污属性) 对清洗后的全部候选生成标记，单独定位冻结 DF 基线。两条路线的标记输入量可能不同，比较 GPU 实现时须固定同一策略、候选、DF 与 Eval。
-
-在[阶段②配置](configs/stages/02-clean-dedup-decontam.json)选择 `decontamination.backend`：`cpu` 使用现有 CPU oracle；`cuda` 使用新后端。参数定义集中在[阶段②参数](parameters/02-clean-dedup-decontam.md)，不要复制第二套默认值。首版 CUDA 支持 word 13-gram、stride=0、精确双换行分段；未支持的模式报错，不静默改参数或回落 CPU。
+[三路图](POOL_EVAL.md#单独生成-exactfuzzy-和去污属性) 对适用的全部清洗后出现项做 Mark，独立生成 DF 材料。CPU oracle 用于行为比较。具体阈值和 GPU 预算见[阶段②参数](parameters/02-clean-dedup-decontam.md)。
 
 实现位置是 [gpu_decontamination](curator_pretrain/stages/s02_curation/gpu_decontamination)。Reader、Writer、Pipeline、ProcessingStage、Resources、Executor 和任务仍来自 NeMo。DF 汇总调用原生 `GroupByAggregation`/GPU Shuffle；项目只补采样政策、特征、BLAKE2b、Bloom、判定和追踪接线。没有复制 Zephyr、另建执行器或引入 Marin/JAX/TPU 全环境。
 

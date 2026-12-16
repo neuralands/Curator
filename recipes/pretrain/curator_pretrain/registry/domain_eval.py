@@ -152,6 +152,12 @@ def execution_scope(config: dict) -> dict:
 def scope_report(config):
     """Show declarations before expensive verification of the underlying reference tables."""
     result = {**config["resolved_domain_plan"], **execution_scope(config)}
+    if config.get("pipeline_mode"):
+        from curator_pretrain.registry.domain_hooks import selected_verifiers
+
+        result["pipeline_mode"] = config["pipeline_mode"]
+        result["candidate_backend"] = config["candidate_backend"]
+        result["verifiers"] = selected_verifiers(config)
     if "evaluation" not in config:
         return result
     frozen = config["frozen_policy_files"]

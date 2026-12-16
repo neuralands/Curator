@@ -65,7 +65,7 @@ def bind_record_recipes(config: dict, source: dict) -> None:
 
 
 def comparison_plan(config: dict) -> dict:
-    """A pool comparison shares signature semantics; domain comparisons never mix LSH spaces."""
+    """Freeze source policies and the comparison space selected by the active plan."""
     unknown = set(config.get("domain_overrides", {})) - DOMAIN_KEYS
     if unknown:
         msg = f"Unknown Domain run overrides: {sorted(unknown)}"
@@ -150,12 +150,7 @@ def comparison_plan(config: dict) -> dict:
         policies[domain] = {k: v for k, v in base.items() if k != "normalize"}
         policies[domain]["dedup"].pop("keep_fuzzy_duplicates")
     scope = _comparison_scope(config, routing, recipes, policies)
-    if routing.get("decision_order") == "independent" and (
-        scope != ("global" if config.get("pipeline_mode")=="product" else "domain")
-        or ("streaming" not in config and config.get("evaluation", {}).get("mode") != "diagnostic")
-        or any(p["dedup"].get("implementation") != "nemo" for p in policies.values())
-    ):
-        raise ContractError("Independent attributes require native Domain Fuzzy and diagnostic eval")
+    _check_comparison(config, routing, scope, policies)
     return {
         "schema_version": "1.0",
         "source_routes": routes,
@@ -174,6 +169,16 @@ def comparison_plan(config: dict) -> dict:
             s["source_id"]: s["annotation_routes"] for s in config["sources"] if s.get("annotation_routes")
         },
     }
+
+
+def _check_comparison(config: dict, routing: dict, scope: str, policies: dict) -> None:
+    if routing.get("decision_order") == "independent" and (
+        scope != ("global" if config.get("pipeline_mode")=="product" else "domain")
+        or ("streaming" not in config and config.get("evaluation", {}).get("mode") != "diagnostic")
+        or any(p["dedup"].get("implementation") != "nemo" for p in policies.values())
+    ):
+        msg = "Independent attributes require NeMo dedup, the plan's Fuzzy scope and streaming or diagnostic evaluation"
+        raise ContractError(msg)
 
 
 def _comparison_scope(config: dict, routing: dict, recipes: dict, policies: dict) -> str:

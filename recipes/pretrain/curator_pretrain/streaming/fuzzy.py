@@ -21,20 +21,21 @@ def _components(log, folder, signatures, params):
     from nemo_curator.stages.deduplication.fuzzy.connected_components import ConnectedComponentsStage
     from nemo_curator.stages.deduplication.fuzzy.lsh.stage import LSHStage
 
-    def native(name, stage, tasks):
+    def run_stage(name: str, stage: object, tasks: list) -> list:
         return log.run.native_session.pipeline("stream_" + name, [stage], RayActorPoolExecutor(), tasks)
 
     stage = LSHStage(output_path=str(folder), num_bands=params.num_bands, flat_buckets=True,
                      rmm_pool_size=log.run.config["execution"]["native_shuffle_pool_bytes"] or "auto",
                      minhashes_per_band=params.minhashes_per_band, bands_per_iteration=params.bands_per_iteration)
     from .candidates import enabled, resident_buckets
-    trial=log.run.config.get("candidate_backend","native")!="native" and enabled(log,
-        sum(pq.ParquetFile(file).metadata.num_rows for task in signatures for file in task.data),common=True)
-    buckets = resident_buckets(log,stage,folder,signatures) if trial else native("lsh", stage, signatures)
+    resident = enabled(
+        log, lambda: sum(pq.read_metadata(file).num_rows for task in signatures for file in task.data), common=True
+    )
+    buckets = resident_buckets(log, stage, folder, signatures) if resident else run_stage("lsh", stage, signatures)
     if {Path(p).parent.resolve() for t in buckets for p in t.data} != {Path(p).resolve() for p in stage.output_paths}:
         raise ContractError("Missing native LSH iterations")
     edge_stage = BucketsToEdgesStage(output_path=str(folder), edge_chunk_rows=log.settings["edge_chunk_rows"])
-    edges = [edge_stage.process(b) for b in buckets] if trial else native("edges", edge_stage, buckets) if buckets else []
+    edges = [edge_stage.process(b) for b in buckets] if resident else run_stage("edges", edge_stage, buckets) if buckets else []
     log.event("fuzzy_expansion", edges=sum(t._metadata["task_weight"] for t in edges),
               largest_bucket=max((t._metadata["largest_bucket"] for t in edges), default=0),
               edge_chunk_rows=log.settings["edge_chunk_rows"])
@@ -43,7 +44,7 @@ def _components(log, folder, signatures, params):
     nonempty = [t for t in edges if any(pq.ParquetFile(p).metadata.num_rows for p in t.data)]
     if not nonempty:
         return [], []
-    components = native("components", ConnectedComponentsStage(output_path=str(folder)), nonempty)
+    components = run_stage("components", ConnectedComponentsStage(output_path=str(folder)), nonempty)
     return [p for task in nonempty for p in task.data], [p for task in components for p in task.data]
 
 

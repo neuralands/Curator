@@ -1,172 +1,40 @@
-# 预训练数据与组件贡献指南
+# 预训练语料贡献指南
 
-> **[第七版双入口](PIPELINES.md)**　[单域 Test](curator_pretrain/orchestration/domain_test/README.md) · [全局 Product](curator_pretrain/orchestration/product/README.md) · [验收](STREAMING_MATRIX.md)
+**[首次运行](START_HERE.md) · [Test 与 Product](PIPELINES.md) · [六域开发](DOMAIN_RECIPES.md) · [结构与职责](REPOSITORY_DESIGN.md) · [第七版验收](V7_CHECKLIST.md)**
 
-**贡献入口**　[接入新数据](#data-contributors) · [维护域规则](DOMAIN_RECIPES.md) · [新增公共组件](#component-contributors) · [基础设施](#infra-contributors)。新清洗方法从同一 L0 快照派生独立版本，先比较域内报告，再走相同范围的生产诊断。
-
-![Test 与 Product 主流程](assets/main-pipeline.svg)
-
-[单域配置](configs/pipelines/domain_test.json) · [全局配置](configs/pipelines/product.json) · [打印版](assets/main-pipeline.pdf) · [验收判据](V7_CHECKLIST.md)
-
-下文标为「旧图」的内容仅供历史回放。新任务按第七版模板执行。
-
-**General 通用域**　新配置统一写 `general`。参见[标签继承](LAYERS.md#general-标签如何继承)、[配方](curator_pretrain/domain_recipes/general/GENERAL_GUIDE.md)和 [Eval 封存](POOL_EVAL.md#general-域的-eval-封存)。
-
-**六 Domain 贡献入口：[配方、真实步骤、参数、环境和验收](DOMAIN_RECIPES.md)**。`general / math / code / agentic / reasoning / long_context` 共用 Default 的 L0、L1、L2 模板；用 `domain-plan --config ...` 查看已解析计划。Data Mix 的实现目录统一为 `stages/s03_data_mix/`。L3 统一，L4 本轮暂缓。
-
-**第一次使用：[从 L0 开始的操作顺序、默认规则、可选过滤与陷阱](START_HERE.md)。** 下文按数据、组件和基础设施贡献说明接口与交付要求；参数集中在 [PARAMETERS.md](PARAMETERS.md)，逐层标签集中在 [LAYERS.md](LAYERS.md)。
-
-**准备贡献：[先查你的配置和代码应该改在哪里](#contribution-locations)。** 模块分工、已落地目录和兼容入口见 [仓库设计说明](REPOSITORY_DESIGN.md)；目录迁移与实际功能、规模验收分别报告。
-
-**自动运行必读：[跨 run 验证复用、依赖阻塞、状态与 L0 下载接入](AUTOMATION.md)。** 模型默认值已固定并可覆盖，可用 `model-defaults --config ...` 只读查看；这不表示模型或正式 L3 已通过验收。
-
-按你的实际任务选择贡献路线：
-
-- **贡献数据与派生结果**：从 L0 开始接入、重新 normalize、生成清洗候选，或沿后续边界贡献去重去污、评分、聚类和 tokenized 结果；每一步有独立输入、输出和验收。
-- **维护 Domain 配方或贡献组件**：先选择/覆盖 Domain 的六个真实步骤；需要新能力时实现或替换 Adapter、Cleaner、Dedup、Decontamination、Scorer、Clustering、Tokenizer、Data Mix 或追踪组件。
-- **贡献基础设施**：改进读写、分片、资源调度、恢复与吞吐；本指南说明通用验收边界，具体设置与扩展缺口见 [SCALING.md](SCALING.md)。
-
-先完成与你的任务对应的路线。**逐步参数定义与默认值集中见 [PARAMETERS.md](PARAMETERS.md)，可执行语义配置集中见 [marin-profiles.json](configs/sources/marin-profiles.json)**；质量和 Mix 的共用参考在本文末尾。需要新增代码时，使用第二类贡献路线的接口与验证规范。
-
-**逐层操作必读：[L0–L4 标签、真实证据和验收边界](LAYERS.md)**。其中逐层区分数据集 metadata 与逐条 Parquet 标签，定义 L3 的 score/bucket/cluster/domain、两种 representation，以及 L4 的专项报告和停止条件。
-
-**任何层级、任何来源：每个文件都有独立标签。** L0–L4 每个原件或 Parquet 分片在 `labels/` 下对应一份标签，镜像相对目录并将末扩展名替换为 `.parquet`，绑定文件 SHA；L1 起保留逐条 ID。正文、tokenized、属性与排除证据均由提交器统一处理。总目录 `file_label_index.parquet` 和历史 L0 的 `source_labels.parquet` 继续保留。详见[逐文件标签、链接与贡献规则](FILE_LABELS.md)。
-
-**当前 L0–L2 入口**：正文、排除和 decision 保留来源标签，lineage 绑定父 manifest。改来源标签、正文或处理政策都发布新版本。相同请求、分片恢复及来源追加使用[自动化与恢复指南](AUTOMATION.md)，不绕过层级验收。
-
-**大规模处理：[分片、CPU/内存/I/O 参数与当前扩展边界](SCALING.md)**。区分小数据的 bounded 入口与 opt-in partitioned 候选；处理量、读批、原始文件和最终逻辑分区分别配置，实际规模须单独验收。
-
-**运行环境：[NeMo 原生优先的统一 CPU/GPU 环境](ENVIRONMENT.md)**。Product 模板选用 CUDA 去污，Test 不执行去污。旧图保留 CPU 对照。当前新锁解析通过，真实 GPU/完整 L2/镜像发布分别验收。
-
-**当前政策：[NeMo 原生去重＋Marin 等价去污](MARIN_ALIGNMENT.md)**。来源转换保留已确认配方，标签与追溯沿用项目契约；GPU 去污细节见 [开发与验收](GPU_DECONTAMINATION.md)。
-
-**旧图**　**本轮实际执行范围为 L0 → L2。** 先查[来源选择指南](SOURCE_RECIPES.md)与[292 项来源对照表](MARIN_SOURCE_INVENTORY.md)，再选择完整来源配方。Math 的题答、Code 的仓库、Agentic 的消息必须先构造正文，再检查非空、计算内容 ID 和执行源内 exact；标签不等于已经执行了来源配方。后面的 L3/L4、质量与 Data Mix 是独立接口和待验收路线。
-
-本项目以 NVIDIA NeMo Curator 的组件与执行器为基础，Marin 提供去重、去污和聚类标准，CLIMB 提供 Data Mix 结构。`curator_pretrain` 是项目的配方、追踪与必要适配层；正式计算通过 NeMo Stage 编排。
-
-箭头表示数据依赖。可并发的节点仍受可用资源、调度上限和 Ray 会话锁约束。
-
-五项联合改造以同一提交验收：来源 sublabel、[联合环境](ENVIRONMENT.md)、[实际目录与贡献接口](REPOSITORY_DESIGN.md)、[Marin infra 与规模边界](SCALING.md)、下方细化流程图。[联合验收记录](MARIN_ALIGNMENT.md#015-五项联合验收范围候选)分别列出各项证据和缺口。有界版 bounded 保留；大输入的 partitioned 工程候选和参数入口见 [阶段①](parameters/01-normalize.md)。构建、CPU、GPU、规模和正式数据准入分别记录，不用旧版报告代替新版执行。
-
-## 本轮联合验收状态
-
-第七版以[验收判据](V7_CHECKLIST.md)逐项核对。主入口的单卡诊断使用部分 Eval 和历史标签，不能授权正式发布。以下旧版本记录说明实现沿革。
-
-| 范围 | 当前证据 |
-| --- | --- |
-| NeMo 原生修复＋六 Domain 接线 | 共享原生 Workflow/Stage、配方继承/步骤调用、比较计划与层级约束已实现；本地16项检查通过，含真实 L0/L1/域视图发布、逐文件标签、错误路由和伪造L2拒绝。它们不代替 Linux/Ray/GPU。 |
-| CUDA 内核与真实 NeMo GPU 集成 | 2026-12-13，代码 `a443940` 在 Crater H100 上通过8项主测试和62项补充检查，包含原生 MD5/MinHash/LSH/CC、GPU Bloom/DF/去污及追踪输出。范围和运行身份见 [GPU 验收记录](GPU_DECONTAMINATION.md#gpu-acceptance-20261213)。 |
-| 环境、打包和文档 | 新锁217包解析/复核；wheel包含六域资源与CUDA文件，脱离checkout可读取配置；803个本地链接/锚点通过；pre-commit通过。新镜像安装/发布另验。 |
-| 整体完成条件 | 合成 GPU 组件与 NeMo 集成已通过；完整 L0→L2 CLI、真实来源/Pool/Eval、生产规模和新锁镜像仍分别验收。本次未发布生产L2，不能标为整体全部验收。 |
-
+![L0 到单域报告及全局发布](assets/main-pipeline.svg)
 
 ## 开始前：管线、运行条件与执行边界
 
-![四阶段主流程、两次 Exact、L0–L4 与独立方法验证](assets/main-pipeline.svg)
-
-**旧图**　[打开可缩放 SVG](assets/main-pipeline.svg)。两条路线共用原生 MD5、GPU MinHash/LSH/CC 和固定 DF 基线。三分支按来源输出正式 L1，域内 Fuzzy 不读取 Global Exact 的删除结果。去污覆盖清洗后的全部候选，并从正式 L1 定位 DF 基线。[三分支输入、交汇与准入范围](POOL_EVAL.md#单独生成-exactfuzzy-和去污属性)
-
-① 接入、归一化与域清洗 → ② 跨源去重与去污 → ③ 质量评分、percentile 分桶与 20 域构建 → ④ Qwen 分词与 CLIMB Data Mix。评分与聚类属性都完成才合成 L3，之后进入配比搜索。
-
-四阶段描述工作顺序，L0–L4 描述验收边界。正式 L2 需要可重放的候选和历史成员清单，以及已完成的公共与专项 Eval 去污。
-
-| 数据层级 | 达到该层级的条件 | 未达到的边界 |
+| 你要解决的问题 | 从哪份模板开始 | 如何判断结果 |
 | --- | --- | --- |
-| **L0 · Raw** | 封存完全原始的数据文件，保留字节、来源与 SHA-256 | 尚未 normalize |
-| **旧图** **L1 · Normalized** | 完成归一化、域清洗、源内 Exact 政策、筛选与排序，保留稳定 ID 和来源定位 | 跨源去重预览或诊断结果仍在 L1 |
-| **L2 · Dedup + Decontam** | 按冻结成员去重，再按该记录需要的公共及专项 Eval 去污 | **无质量评分、无聚类结果** |
-| **L3 · Scored + Clustered** | 同一 L2 的质量评分和聚类均完成，联合形成带分数与域分配的语料 | 只完成其中一项不发布新的分级语料 |
-| **L4 · Specialized high quality** | 原先 L3 所指的高质量 synthetic / long-context / reasoning / agentic 数据，有独立专项验收证据 | 不是高分桶自动升级；仍须满足上游处理条件 |
+| 我的域规则是否误删或漏检 | [Domain Test](configs/pipelines/domain_test.json) | 一个主域下，Domain Exact 覆盖源内和同域跨来源，Domain Fuzzy 独立建图。只给拟处置报告，不接受 Pool、Eval 或发布参数 |
+| 跨域代表、历史参考与评测保护是否正确 | [Product](configs/pipelines/product.json) | Global Exact、Global Fuzzy、Global Decontamination 从同一清洗结果并行。默认 `diagnostic`，报告缺口和冲突 |
+| 可以交付正式 L2 吗 | 同一 Product 图申请 `release` | 需要完整证书、冻结范围、实物 Eval、逐对核验、无未决问题及审批。L2 不含评分、聚类和训练 token |
 
-质量评分与聚类的中间结果保存为 **attributes 产物**，引用同一 L2，不授予 `level`，不把“已评分但未聚类”写成 L2。两项都齐备后才与正文合成 L3。模型、tokenizer、质量桶、域编号和训练准入状态分别记录。
-
-文件提交、方法效果验收和正式训练准入是三个边界。只有完成指定参考 Pool 去重及封存 Eval 去污，才发布 L2；L2 无评分、聚类和训练分词。历史 Linux/CPU 证据不自动覆盖本次原生去重及新 CUDA 去污；状态分已实现、已接线、已验证。任何层级都不能手动设置训练准入。
-
-**正式训练分词从联合 L3 开始。L3 同时保留未 tokenized 的 `representation=text` 正文版，以及从它派生的 `representation=tokenized` Qwen token 表版。** 两份均用 Parquet，后者指向前者的固定产物 ID，保留同一文档、评分和域，不因分词升级为 L4。为质量 percentile 临时计算 Qwen 长度，只产生未分级的计数属性，不提前发布训练 tokenized 语料。
-
-**L0 保留上游原始格式和字节；L1 起统一使用 Parquet。** L0 可以是 JSONL、WARC、Parquet、压缩包或其他原始文件，逐文件保留名称、字节数、来源版本和 SHA-256，不要求转换或包装为 Parquet。L1–L4 的正文、质量分数、桶号、域分配、token 表、排除记录、错误记录、逐条决定和 lineage 等数据表，均以 `.parquet` 分片保存。配置、manifest、校验清单和提交标记属于运行控制元数据，保留各自格式。
-
-Megatron-LM 训练读取边界可能需要 `.bin/.idx`；正式数据版本仍保存为 Parquet。若训练器要求二进制索引，在该边界按需生成可重建缓存，并记录其 Parquet 输入版本。已接入 [CPU 索引和逐文档溯源校验接口](DOMAIN_INDEX_PROVENANCE.md)；自动 Qwen 分词、缓存生成及训练执行仍待接入。
-
-| 操作 | 当前入口与组件 | 实现及验证边界 |
-| --- | --- | --- |
-| **旧图** 封存原始 L0 | `run --until ingest` | 只封存原始文件和来源，不进行 normalize；仍要求已准备好的同一 fork Linux 环境 |
-| **旧图** 接入已下载的 L0 原件 | run --config ... --until ingest | 核验原件、完整证书与标签，保存引用。 |
-| 验证复用、恢复与状态 | `--cache-mode verified/refresh/off`、`status`、`cache-explain`、`run-update` | L0–L2 的参数/导入闭包、完整分片回执恢复和来源更新已接线；不能因质量配置变化清空全部上游；无 stale owner 自动抢占 |
-| **旧图** 正式接入 Parquet、归一化 | `run --until normalize`；NeMo `Pipeline`、`FilePartitioningStage`、`BaseFileReader` 扩展及 `ParquetReaderStage` | 已通过真实 Linux/NeMo/Xenna 合成 CPU 接入；覆盖 Code 的源内 exact 例外及独立 QA 契约样例。原生 GPU Exact 组件已通过，默认 Normalize CLI 与真实来源仍须分别验收 |
-| **旧图** 域清洗、非空检查与逐来源发布 | `run --until normalize`，复用 NeMo `Modify`、`Score`、`Filter` 和 `ParquetWriter` | 兼容入口 `--until clean` 只合流已发布的 L1，清洗规则在源内 Exact 前执行 |
-| 声明式启发式过滤 | `extensions.rules=nemo_heuristic_rules@1`；复用 NeMo WordCount/Numbers/NonAlphaNumeric/RepeatedLines/RepeatedParagraphs | 可按语种和类型选择；完整规则分数及失败原因保留，不默认对所有数据启用；Linux/Ray 集成待验证 |
-| **旧图** 运行前检查 | `preflight --config ... --until clean`，跨平台仅检查文件可加 `--static-only` | 不启动任务；检查真实 Parquet、正文列、上限、政策/范围及可发现依赖，不代替运行验收 |
-| NeMo 原生去重 | Test 域内两路，Product 全局三路 | 独立生成 Exact 和 Fuzzy 候选。保留例外仍参与 Exact 和去污 |
-| Marin 等价去污 | `run --until decontam`；显式 CPU/CUDA 后端 | 固定实际 Eval、Bloom、完整归一化 DF 范围及验收；只标记不授予 L2 |
-| 旧 CPU 算法对照 | `run-reference` 使用匹配的旧阶段政策；保留用于 oracle | 不接收新的 NeMo 参数冒充旧 Marin；不等于正式主线或 GPU 已验收 |
-| **旧图** 固定 L0 或 L1 产出新派生版本 | `run --from-l0 <id> --until normalize` 或 `--from-l1 <id> --until clean/dedup/decontam` | L0 可生成独立清洗版本；正式 L1 可用于后续去重。两边分别完成 dedup/decontam 才成为 L2-A/L2-B |
-| 查看并选择贡献组件 | `components --config ...`；`ComponentSpec` / `register_component` / `extensions` | `source_prepare` 按来源配方接线；`cleaner`、`after_clean`、`rules` 已接线；整条 Dedup/Decontam 通过 Domain step 绑定；未接通的 L3/训练 slot 不执行 |
-| 模型评分、域构建、L3 两种表示、训练搜索与入池发布 | 模型/训练适配尚待接入 | 接口、部分内核和提交契约已有；不因配置存在而宣称已执行或验收 |
-| 查看验证要求 | `validation-plan --kind ...` | 只生成检查计划，不执行验证、不判定通过 |
-
-本项目包metadata允许Python3.12或3.13；**当前已验收的联合运行环境限定Python3.12**。正式`run`需要Linux，并检查NeMo与本recipe来自同一fork checkout。缺少NeMo时直接报错，不回退到`run-reference`。CPU参考回归和源码接口检查不代表Ray、Xenna或GPU已经运行通过。
-
-0.9.0 的运行证据为24项来源行为对照、8项真实 NeMo/格式集成、5项参数与 Ray 调度检查，均为合成 CPU 样例；另有5项静态配置/文档检查。实际测试代码与本地54个源码/配置文件的 SHA-256 一致。范围和剩余门槛见 [MARIN_ALIGNMENT.md](MARIN_ALIGNMENT.md#090-的实际验证范围)，不能据此给280个来源批量授予验收状态。
-
-**旧图**　默认 normalize 包含源内 GPU Exact，已有 L0 用 `--from-l0` 直接复用，无需重新复制封存。使用 [统一环境](ENVIRONMENT.md) 的同一 fork 及按需能力组：`cuda13` 对齐 NeMo 原生依赖，`cpu_reference` 保留 CPU 去污。CPU-only 可以运行组件和准备步骤，不能宣称已完成默认源内 Exact。
-
-新运行按[统一环境指南](ENVIRONMENT.md)选择已验收镜像，或显式准备新隔离环境。不要先同步根 `all` 环境再无约束安装 recipe；它会带入与 Marin 数据栈不相容的推理依赖。NeMo 与 recipe 仍从同一 editable checkout 执行，以便追踪实际实现。环境创建与同步遵守仓库 `AGENTS.md`；临时脚本、数据、缓存和输出均在仓库外。
-
-联合环境显式声明 WARC/HTML 所需原生提取依赖及所选提取器，recipe 的 `raw_readers` 提供 zstandard。ZIP/TAR、gzip/bz2/xz 使用标准库/fsspec。缺少所选格式依赖时仍停止，不回退为其他正文算法。通用 NeMo `text_cpu/text_cuda13` 安装入口保留，但不是本项目受控镜像的依赖基线。
-
-Crater外网下载失败时，在当前命令使用可信国内镜像；自定义wheel只使用[基线](environment/marin-baseline.json)登记的镜像。保持相同包版本、原始SHA和TLS校验，不为解决下载改变锁或替换算法。镜像尚未同步某版本时换镜像；数据/模型仍固定官方revision和内容校验。缓存、环境安装与日志均在仓库外，不改共享实例全局镜像配置。
-
-L0–L2 使用不含 Jupyter 的批处理环境。PyArrow 范围保持 `>=23,<24`；RAPIDS 采用当前 NeMo 的 26.8 系列，取消 Marin 专用通用环境约束。安装后检查真实依赖、源码/锁身份及算子；解析锁不等于镜像或主线验收。
-
-下面所有 `/absolute/path/...` 和 `<...>` 都需要替换为真实路径或运行返回的身份。模板的 `tracking_root` 指向个人空间占位路径；Crater 使用已核实的 `/mnt/shared/user/<用户名>/...`。未经用户明确授权，`/mnt/shared/team/Data` 及其全部别名/后代路径只读，不向其中试写、建目录、同步或修改权限。团队 eval 的约定位置是 `/mnt/shared/team/Data/Curator/eval_bench`；路径约定不构成写授权，具体任务获准的操作也不能扩大到 L0–L4 或其他目录。recipe 的不可变快照以 ArtifactRef 指向个人 `tracking/sources` 或 `tracking/artifacts`；目录名不会自动授予等级。数据、模型、checkpoint 和运行结果均位于源码仓库外。
+**Domain Test 和 Product 均默认使用 DuckDB**（`candidate_backend=duckdb`）。在个人配置顶层写 `"candidate_backend": "cudf"` 可做诊断对照。数据量增大时，cuDF 可能凭并行归约和批量关联获得优势，实际收益取决于显存、传输成本和算子覆盖。 当前 cuDF 对照有单 worker 和批量限制，超窗的关系计算回到 DuckDB。正式 Product 只接收 DuckDB。两种方案均需要 [NeMo GPU 环境](ENVIRONMENT.md)。请先核对[适用窗口和验收方法](SCALING.md)，旧任务按[迁移说明](COMPATIBILITY.md)回放。
 
 <a id="contribution-locations"></a>
 
 ## 先找贡献入口：配置和代码改在哪里
 
-recipe 已分为 `orchestration/`、`core/`、独立的 `infra/`、`registry/`、`shared/` 和按阶段组织的 `stages/`。**贡献代码放在下表的规范位置；旧导入由 `_compat/` 转发，不能在两处维护同一实现。** Infra 负责工程执行，core 负责契约和验收，orchestration 负责业务 DAG；完整职责、依赖与迁移要求见 [仓库设计说明](REPOSITORY_DESIGN.md)。
-
-| 你的贡献 | 当前配置 / 代码位置 | 接下来读哪里 |
+| 贡献内容 | 第一个文件 | 要交付的结果 |
 | --- | --- | --- |
-| 新数据、复用现有来源配方 | 通常只填写仓库外的运行配置；通用来源配方/绑定维护 [source-recipes.json](configs/sources/source-recipes.json) 与 [marin-profiles.json](configs/sources/marin-profiles.json)。原数据和运行结果不进源码仓库。 | [路线 A](#路线-a贡献一个新数据集)、[来源选择](SOURCE_RECIPES.md) |
-| 新正文构造、来源过滤或字段适配 | [source_preparation.py](curator_pretrain/stages/s01_normalize/source_preparation.py) 或新具名组件模块；通过 `source-recipes.json` 绑定来源。格式读取优先复用 [source_readers.py](curator_pretrain/stages/s01_normalize/source_readers.py) 中的 NeMo 接口。 | [来源适配贡献](SOURCE_RECIPES.md#如何贡献或修改来源适配)、[组件接口](#component-interfaces) |
-| 新清洗方法、规则或同一 L0 的新清洗结果 | 新组件模块在 recipe 包内，通过 [extensions.py](curator_pretrain/registry/extensions.py) 登记；规则适配见 [rules.py](curator_pretrain/stages/s01_normalize/rules.py)。仅调已有参数则提交独立运行配置和结果引用。 | [路线 B](#路线-b从同一个-l1-贡献新的清洗方法与候选数据)、[第二类贡献](#component-contributors) |
-| Dedup / Decontam 或 eval 参考适配 | [marin_nemo.py](curator_pretrain/stages/s02_curation/marin_nemo.py)、[dedup.py](curator_pretrain/stages/s02_curation/dedup.py)、[decontamination.py](curator_pretrain/stages/s02_curation/decontamination.py)；参考构造见 [evaluation_references.py](curator_pretrain/stages/s02_curation/evaluation_references.py)。参数维护阶段②配置及定义。 | [C1 接入位置](#c1-选择扩展位置)、[EVAL_BENCH](EVAL_BENCH.md) |
-| Scorer、聚类、Tokenizer 或 Data Mix | [quality.py](curator_pretrain/stages/s03_quality_domains/quality.py)、[_vendor/marin_cluster.py](curator_pretrain/_vendor/marin_cluster.py)、[mix.py](curator_pretrain/stages/s03_data_mix/mix.py)、[workflow_mapping.py](curator_pretrain/stages/s03_data_mix/workflow_mapping.py)、[workflow_index.py](curator_pretrain/stages/s03_data_mix/workflow_index.py)及阶段③④配置；还须补实际 NeMo 执行接线。 | [组件接口及预留边界](#component-interfaces)、[设计中的阶段③④](REPOSITORY_DESIGN.md#python-代码分工和现有文件) |
-| 标签、产物提交或溯源 | [contracts.py](curator_pretrain/core/contracts.py)、[labels.py](curator_pretrain/core/labels.py)、[file_labels.py](curator_pretrain/core/file_labels.py)、[artifacts.py](curator_pretrain/core/artifacts.py)、[boundaries.py](curator_pretrain/core/boundaries.py)。 | [记录契约](#c3-遵守记录与标签契约)、[LAYERS](LAYERS.md)、[FILE_LABELS](FILE_LABELS.md) |
-| Infra：分片、I/O、资源、恢复、独立 Proxy 队列或环境 | 独立 `curator_pretrain/infra/`；维护 `artifact_io.py`、`fragments.py`、`execution_journal.py`、`runtime.py`、`proxy_dispatch.py` 等，完整链接和拆分范围见 [Infra 代码归位表](REPOSITORY_DESIGN.md#infra-design)。镜像与锁文件保留在 [environment/](environment/)。 | [第三类贡献](#infra-contributors)、[SCALING](SCALING.md) |
-
-新能力先查 `nemo_curator/` 原生组件；已有能力用配置或薄适配接入，通用 NeMo 能力的缺口才扩展原生库。每项贡献都要明确配置选择、实际主线调用和验收证据，不能把登记成功当作已经执行。参数文件位置与每个参数的定义统一见 [PARAMETERS](PARAMETERS.md)。
+| [新数据](#data-contributors) | [来源配方](SOURCE_RECIPES.md) 和所选入口模板 | 原件与标签证书引用、有效配置、逐记录审计与范围报告 |
+| [同一 L0 的新清洗方法](#路线-b从同一个-l0-贡献清洗方法与候选数据) | [六域参数与接口](DOMAIN_RECIPES.md) | 新旧版本的正文、拒绝、拟删、保护和恢复差异 |
+| [组件](#component-contributors) | [组件接口](#component-interfaces)、[执行结构](REPOSITORY_DESIGN.md) | 输入输出、版本、调用位置、边界与实际接线证据 |
+| [追踪与标签](LAYERS.md) | [逐文件契约](FILE_LABELS.md) | 查到父版本、原位、标签证书和排除理由 |
+| [Infra](#infra-contributors) | [执行预算与验收](SCALING.md) | 同语义下的资源和耗时对照、恢复与一致性 |
 
 <a id="data-contributors"></a>
 
-大规模 L0 → L2 先读 [分片与吞吐指南](SCALING.md)，运行 `scale-plan` 查看真实 Parquet 布局和当前阻塞点。新增的批读取、单次 select 读入、属性类型缓存和流式 DF 已接线；整来源总量保护、多逻辑分区和 driver join 的限制仍保留，不能只增加 CPU 数或放大上限后直接提交大作业。
-
 ## 第一类贡献：从 L0 开始贡献数据与派生结果
-
-这一类贡献覆盖 **L0 起的任何数据操作**。新来源先复用已封存 L0，未封存时才封存；更换 normalize 或 Cleaner 都从同一个冻结 L0 分叉；dedup/decontam 在固定背景 Pool 和 eval 下独立产出；评分/聚类先产生 L2 的未分级属性，再联合为 L3；训练分词从 L3 正文派生另一份 L3 tokenized。若还要新增实现代码，转到第二类组件路线，而不是另写一条绕开主线的执行器。
-
-| 贡献操作 | 固定输入 → 输出 | 当前调用与下一道门槛 |
-| --- | --- | --- |
-| 接入 | 下载端原件和对应证书 | --until ingest 在个人空间登记引用。原件保持原格式。 |
-| **旧图** 修改字段映射或 normalize profile | 同一个 L0 → 独立 L1-A/L1-B | `--from-l0 <id> --until normalize`；对照正文、内容 ID、保留/排除与来源还原 |
-| 修改清洗方法 | 同一个 L0 → 独立清洗并排序的 L1-A/L1-B | 路线 B；分别继续同一 dedup/decontam/quality/domain 政策 |
-| 跨源去重 | 清洗后 L1＋固定参考 Pool | `--until dedup` 在默认流程返回去重后 L1，三分支仅返回 Exact 和 Fuzzy 属性 |
-| 去污染 | 去重后数据＋完整实际 eval → 未评分/聚类 L2 | `--until decontam`；须提供已封存、可验证的实际 eval；仅目录清单不足以执行 |
-| 评分、分桶、域构建 | 固定 L2 → 两种未分级属性 → L3 正文 | 执行器待接；改变 classifier/domain 先走对应组件验证 |
-| 训练分词 | 固定 L3 正文 → L3 tokenized Parquet | 资产与表示契约已定义，Qwen Stage 待接；保留原正文版 |
-| 构建配方 | 固定 L3 tokenized＋库存 → CLIMB 候选/训练报告 | 训练评测适配待接；预测配方还需实际复训验证 |
-
-每行的语义超参数、单位、默认值和改变的影响均在 [PARAMETERS.md](PARAMETERS.md)；来源差异由具名 profile 控制。已保留的产物不改写，任何操作变化都建立独立派生版本。
 
 ### 路线 A：贡献一个新数据集
 
-**代码落点**：使用已有配方通常不改 Python；新增来源配方改 [source-recipes.json](configs/sources/source-recipes.json)，缺少正文构造能力时再按[来源适配贡献](SOURCE_RECIPES.md#如何贡献或修改来源适配)补通用组件。不要为一个来源另写执行器。
-
 #### A1. 准备输入文件与来源说明
 
-新增来源提交上游原始文件，L0不要求Parquet；归一化后的L1起统一Parquet。对已有表格来源，建议提供可映射的字符串正文。其他非空值按 Marin 的文本转换规则处理，详见参数文件。例如，`input.parquet` 可以包含以下字段：
+从下载端已封存的原件开始，按原格式只读接入。已有证书的输入无需重新封存。L0 可以是 Parquet、JSONL、WARC 或压缩原件。先确认 [Reader 支持范围](parameters/01-normalize.md)。对于已有完整正文的来源，最简单的三列如下。
 
 | 列名 | 类型 | 含义与示例 |
 | --- | --- | --- |
@@ -176,270 +44,69 @@ recipe 已分为 `orchestration/`、`core/`、独立的 `infra/`、`registry/`�
 
 L0 不要求正文列，也不因归档而删除字段或解压原件。normalize 时再用后面的字段映射指定正文与原 ID；原始文件作为 L0 输入快照保留，归一化产生独立的 Parquet L1，正文改写同样另存派生结果。
 
-`run --until ingest` 接受上游原始格式，包括 JSONL、WARC、HTML、Parquet 和压缩包；L0 原样封存，不把它们放进 Parquet binary 列。**normalize已接线Parquet、JSONL/NDJSON、JSON对象/数组、HTML/text、WARC/ARC，含gzip/bz2/xz/zstd及ZIP/TAR。** 普通JSONL保留物理行号/字节偏移，Parquet复用NeMo Arrow批读并保留row group/组内行号；HTML和WARC复用原生NeMo提取组件。
-
-压缩/容器输入的定位明确记录decoded_leaf偏移、成员序号、内容校验和Reader政策哈希，发布前按原件重放核验；不能把解码偏移当原压缩字节偏移。未知格式和PDF/OCR仍停在L0，不按JSONL试读。跳过成员、非文本响应与提取失败有独立Parquet证据；损坏流或超预算不发布部分L1。选择与参数见[阶段①](parameters/01-normalize.md)。
-
-历史 Parquet binary 传输/归档产物保留为历史辅助产物；它们不替代本规则中的上游原件。需要从辅助归档恢复原件时，核对还原文件的原始 SHA-256，发布新的 L0 引用。此版本不自动迁移或覆盖既有集群数据。
-
 提交来源时，还需提供获取地址、真实版本依据、许可或使用限制、预期语种、数据类型、文件数量和体量。这些来源说明随贡献报告保存；不要把当前配置未定义的字段直接塞进 `sources`，配置会拒绝未知字段。
 
 项目CLI接收已准备好的原件；CC网络下载继续复用NeMo下载recipe。这里不隐式下载、替换或迁移已有集群原件。
 
-#### A2. 填写配置，并在这里决定标签
+#### A2. 填写配置并在这里决定标签
 
-先填 `processing_domain` 和固定 `domain_recipe`，内容多标签仍写 `data_types`。模板、未知域、多路线歧义拒绝执行。已有来源转换继续独立选择；完整配置及逐项参数来源用 `domain-plan --config ...` 查看。固定原参考 Pool 中的来源在 `domain_routing.reference_sources` 明确归属；共同比较范围不能因分流缩小。[字段、继承与比较拓扑定义](DOMAIN_RECIPES.md)。
+复制所选模板到个人目录，命名为 `run.json`。保留 `extends=shared-v2`，按下表替换示例值。运行模板、域策略和来源身份分开维护。
 
-**旧图**　将 `recipes/pretrain/configs/main.json` 复制到仓库外的工作配置目录。填写 `tracking_root`，将 `sources` 中的条目替换为你的来源；下面只展示该条目的关键字段，不是完整配置文件：
-
-```json
-{
-  "source_id": "my_org/my_dataset", "revision": null,
-  "files": ["/absolute/path/input.parquet"],
-  "text_field": "body", "id_field": "id",
-  "language": "zh", "data_types": ["general"], "upstream_level": null,
-  "processing_domain": "general", "domain_recipe": {"name": "general", "version": "1"},
-  "processing_profile": "marin_default"
-}
-```
-
-| 配置参数 | 定义与填写规则 |
+| 要填写或检查的字段 | 判定方法 |
 | --- | --- |
-| `schema_version` | 运行配置结构版本，当前字符串1.0；profile结构为1.1，层级语义为2.0。不是数据来源版本。 |
-| `stage_parameters` | 四阶段文件选择；null使用仓库建议值，按normalize/clean/quality/mix键替换指定文件。[每阶段参数、覆盖顺序和版本规则](PARAMETERS.md#每个阶段从哪个文件开始)。 |
-| `sources[].reader / role` | reader选择提取器、解码/成员预算和glob范围；role默认training，evaluation_reference禁止进入训练normalize。[逐项定义](parameters/01-normalize.md)。 |
-| `source_recipes / sources[].source_recipe / input_root` | 完整来源配方目录、该来源选择及上游相对路径根。null 按具名来源绑定，未知现成正文用 field_text；题答、消息或仓库按[来源指南](SOURCE_RECIPES.md)选择，不能只改 data_types。 |
-| `sublabel_profiles / sources[].sublabel_profile` | 仅历史参考链路使用的标签政策，主线继承下载端标签；默认随 Normalize 提取，详细参数、Nemotron 绑定、unknown 和多标签规则见 [SUBLABELS.md](SUBLABELS.md)。不调用模型。 |
-| `execution.backend` | 正式调度所用 NeMo 执行器，取 `xenna` 或 `ray_data`，默认 `xenna`；两者分别调用 `XennaExecutor`、`RayDataExecutor`。 |
-| `execution.executor_config` | 传给所选原生执行器的选项对象，默认 `{}`，表示沿用该版本 NeMo 的默认设置；具体键由对应执行器 API 定义，不在此另造参数。实际对象进入运行记录与恢复校验。 |
-| `extensions` | 版本化组件选择对象；不填写时使用内置 `marin_whitespace@1`，不附加额外 map。具体入口和参数见[组件接线](#component-interfaces)。 |
-| `extensions.rules` | 可选规则组件选择，默认 `null`；内置 `nemo_heuristic_rules@1` 的过滤器、阈值、适用范围和保存证据见 [START_HERE.md](START_HERE.md) 与参数表。默认空白清洗不等于已启用这些规则。 |
-| `tracking_root` | 原始快照、派生产物、运行记录与恢复信息的存储根目录。必须在源码仓库外；不能为不同实验临时覆盖已有产物目录。 |
-| `sources` | 本次接入的候选来源列表；正式去重另以 `dedup.reference_pool_artifact_id` 固定原数据集 Pool。只列一个新来源不会自动找到历史 Pool。 |
-| `source_id` | 来源的稳定语义身份，用于来源归属及政策匹配；建议使用 `组织/数据集`。同一来源换版本时沿用来源身份，在 `revision` 区分版本。不要为获得去重豁免而改名。 |
-| `revision` | 来源实际发布版本、快照标识或其他可核实的版本字符串。未知时填 `null`；文件内容另由 SHA-256 固定。 |
-| `files` | 该来源的上游原始文件列表；L0 保持原格式和字节。当前不自动展开目录或下载数据；同一物理文件不能重复注册。`ingest` 不读取正文，`normalize` 才按已接线的 Reader 检查格式与字段。 |
-| `text_field` | 原始记录中正文列的名称。本例为 `body`；省略时使用 `text`。 |
-| `id_field` | 原始记录中来源身份列的名称，通常为 `id`。它保留为来源记录 ID，不替代项目生成的 `trace_record_id`。缺失时来源 ID 可为空。 |
-| `language` | 本配置赋给该来源记录的语种字符串，如 `zh`、`en`；未知时 `null`。当前不是自动语言识别开关，也不会自动读取原始 payload 的同名字段。 |
-| `data_types` | 内容类型标签列表，可多选。当前配置把它赋给该来源的全部正常记录；需要按记录区分时，应补相应 Adapter，或将可明确区分的来源子集分别配置。 |
-| `upstream_level` | 外部来源声称的数据层级，仅作为来源说明保留。它不会决定本地处理后的 `level`。 |
-| `limits.max_records` | 总量准入预算（条）。有界版 bounded 为5000、允许1–100000；partitioned 建议文件设 null 取消项目总量配额，仍执行单文件、frame、scratch 与全量发布检查。正数约束来源正常/错误总数及合流主结果，超限停止而非抽样。见[阶段①](parameters/01-normalize.md)。 |
-| `limits.max_input_bytes` | 物理输入总字节准入预算。bounded 默认67108864字节（64MiB）；partitioned 建议文件设 null，可显式设正数。新来源按原件计算，from-l1 按所选正文片计算；不是解码或 RSS 上限。 |
-| `eval_manifest` | 正式评测材料清单的路径；尚未提供时保持 `null`。不得用示例 benchmark 代替。 |
-| `processing_profiles / processing_profile` | 前者选择版本化参数文件，后者在来源条目中选择具名策略；默认值、覆盖和 16 个 Marin 来源绑定见 [PARAMETERS.md](PARAMETERS.md)。 |
-| `eval_catalog` | 去污覆盖目录，默认随 recipe 发布的 379 项联合清单；不是实际 eval 数据。 |
-| `dedup.pool_mode` | 首次选 `initial`。增量选 `incremental` 并指定单个历史 ID 或有序成员列表。[比较范围](POOL_EVAL.md) |
+| `tracking_root` | 个人可写的跟踪根目录，与源码和原件目录分开。不同试验独立保存 |
+| `sources[].source_id`、`revision` | 稳定来源键和真实上游版本，不可通过重命名套用其他来源例外 |
+| `files`、`input_root` | 实际文件及用于定位相对名的根目录，保持快照内顺序、字节和 SHA-256 |
+| `l0_labels` | 引用下载端的 [标签交付物](L0_L2.md)。逐条证书按原位检查，获准的文件继承按文件或映射检查，证书对不上时回下载端修复 |
+| `primary_domain` | 由证书继承，每条有效正文恰好一个主域。同文件可以混域。使用 `general`、`math`、`code`、`reasoning`、`agentic`、`long_context`。历史 `web` 在读取时映射为 `general` |
+| `processing_domain`、`domain_recipe` | 选择注册的处理域和配方版本。不能替代原始记录主域。Test 另选唯一 `test_domain`，合法域外记录计入 `out_of_scope` |
+| `data_types`、`language`、`sublabels` | 内容标签可多选，如 `["math","reasoning"]`，语言按真实来源填写。保留[来源子标签与证据](SUBLABELS.md)。这些字段不决定主域、质量分或语义聚类 |
+| `source_recipe`、`text_field`、`id_field` | 完整正文可指定 `body` 与 `id`。题答、会话、工具轨迹和仓库要选对应的来源构造协议 |
+| `reader`、`processing_profile` | 只覆盖对应格式解码或来源政策的实际差异，附参数定义和原因。完整说明见[参数指南](PARAMETERS.md) |
 
-相对路径按配置文件所在目录解析；为跨机器交接减少歧义，优先使用实际绝对路径。
+**层级由系统按完成情况记录。** L0 保留原件和标签引用。L1 是逻辑出现项清单，正文与标签的正式读写均为 0 字节。L2 是通过全局去重、去污和审核的 Parquet 数据。L3 还需评分与聚类，分别保留正文和 Qwen 分词版；L4 还需专项验收。详见 [L0–L4 标签与链接规则](LAYERS.md)。
 
-**标签选择规则如下，数据贡献者在填写配置时就应完成判断。**
+#### A3. 选择来源与域规则
 
-每一层的必填标签、定义、系统生成字段和缺失时的停止行为见 [LAYERS.md](LAYERS.md)。下面是配置时的概览；L3 的原始评分、桶和域不是来源贡献者预先填写的质量声明，而是对应执行器生成、与政策报告核对的结果。
+- 已有正文直接使用。Math 分列需先构造题答，按来源检查有效性字段；只有声明该规则的来源才检查。Code 按来源确定一条记录代表文件还是仓库。Agentic 保留消息顺序、工具调用和返回关联。遇到未知结构时停止，按[来源适配规范](SOURCE_RECIPES.md)补接线，不能将结构体直接转换成字符串。
+- 从对应[域包](DOMAIN_RECIPES.md)继承 Normalize 和规则清洗，记录拒绝与错误。清洗完成后生成最终内容版本，保留全部有效出现项。候选生成不预先删除源内重复。
+- Product 还要确认初始或增量比较范围、来源优先级和[实际 Eval 封存](POOL_EVAL.md)。目录清单只描述期望覆盖。缺失材料时只交诊断结果。
 
-| 字段或标签 | 定义 | 如何选择 |
-| --- | --- | --- |
-| `level=L0` | 完全原始的数据快照，尚未 normalize | `--until ingest` 的输出；原始字节保持不变。 |
-| `level=L1` | normalize 后的统一记录；允许保存不同清洗候选 | 当前 `normalize`、`clean` 和参考去重结果均停在 L1。 |
-| `level=L2` | 按固定原数据集与 eval 完成 dedup、decontam 的数据集，未评分、未聚类 | 两项完成及参考版本证据齐全才可发布；目前完整 eval 尚未封存，不能生成合格 L2。 |
-| `level=L3` | 同一 L2 完成 quality scoring 与 clustering 后联合形成的数据集 | 必须同时具有质量分数、域分配及冻结策略引用；当前执行器待接。 |
-| `level=L4` | 有专项质量依据的高质量 synthetic、long-context、reasoning 或 agentic 数据 | 对应旧方案的 L3；必须有专项类型、报告和上游处理证据，没有自动升级 CLI。 |
-| `level_schema_version` | 项目层级语义版本，当前固定字符串 `"2.0"` | 正文记录和 artifact metadata 都保存；与 `schema_version="1.0"` 的配置/manifest 格式版本不同。 |
-| `data_types` | 内容性质，可用值为 `general`、`code`、`math`、`synthetic`、`long_context`、`reasoning`、`agentic`、`other` | 按实际内容选择，可多选；它不是质量排名，也不是 20 域聚类编号。 |
-| `sublabels` | 逐记录的原厂子标签及 CPU 规则标签，如 `code_language:python` | 从下载端证书关联的记录标签继承；保留原值与证据，未知为 unknown，多语言可多选。与自然语言、质量分数和二十个语义域分开，L2 不因这些标签升级为 L3。[规则与配置](SUBLABELS.md)。 |
-| 质量桶 | 固定评分策略下的 percentile 分桶结果 | 作为 L3 准备属性产生，不能手工以 L0–L4 代替。 |
-| `decontamination_status` | 去污染执行状态 | 当前相关产物为 `eval_pending`；没有正式去污证据时不能标记完成。 |
-| `eligible_for_training` | 是否具备训练准入条件的显式标记 | 当前正式归一化、清洗及参考去重预览均为 `false`。字段缺失同样不构成准入证据。 |
+#### A4. 执行与恢复
 
-三个例子：原始网页输入使用 `data_types=["general"]`，先封存 L0、normalize 到 L1，单纯清洗后仍是 L1；代码语料同样需完成指定范围的 dedup、decontam 后才能是 L2；外部高质量合成推理语料可登记 `data_types=["synthetic","reasoning"]` 和真实的 `upstream_level`，本地仍从 L0 开始，不自动变成 L4。
-
-`long_context` 描述长上下文数据类型。本项目尚未统一规定一个长度阈值；贡献报告必须说明本数据采用的 Qwen 有效 token 长度定义、范围及构造方式，不能自行把某个字符数写成全项目标准。
-
-L4 不自动获得模糊去重豁免。L3 的普通网页即使位于高 percentile 桶，也不会自动变成 L4。数据等级不替代方法效果验证或训练入池验收。
-
-**旧图**　旧快照不原地重写。旧版未标 `level_schema_version` 的 L1/L2/L3 不能按这版含义直接解释，也不能直接传给新的 `--from-l1`；应保留旧引用，按明确的新运行从原始快照重新处理。
-
-#### A3. 检查计划，复用或封存 L0，再归一化到 L1
-
-```bash
-python -m curator_pretrain plan --config /absolute/path/main.json
-python -m curator_pretrain preflight --config /absolute/path/main.json --until normalize
-python -m curator_pretrain run --config /absolute/path/main.json --until ingest
+```sh
+curator-pretrain domain-plan --config run.json
+curator-pretrain plan --config run.json
+curator-pretrain preflight --config run.json
+curator-pretrain run --config run.json
 ```
 
-`--config` 指定配置文件。`plan` 展示配置与执行边界，不执行数据处理，也不证明所有路径和模型可用。`--until ingest` 只封存原始 L0，输出 `status=stopped_after_ingest` 和原始 artifact 引用。保存命令返回的 `pipeline_run_id`，再继续同一运行：
+检查 `candidate_backend`、`verifiers` 和来源作用域。核对 `plan` 的 `branches`、`membership`、`operators` 与组件摘要。缺真实材料可先用 `preflight --static-only`，它不代表真实运行。终点由入口决定。中断后按[状态与恢复](AUTOMATION.md)查 run ID，配置不变时才可续跑。
 
-```bash
-python -m curator_pretrain run --config /absolute/path/main.json \
-  --until normalize --resume-run-id <pipeline_run_id>
-```
+#### A5. 检查结果与追溯
 
-**旧图**　`--until normalize` 表示处理到归一化 L1 后停止；也可在新运行直接使用它，管线仍先独立保存 L0。
+先看 `runs/<run_id>/` 的运行记录。Test 检查[域外、排除和样例报告](curator_pretrain/orchestration/domain_test/README.md)，Product 检查[成员映射、保护和未决记录](curator_pretrain/orchestration/product/README.md)。使用 `inspect` 检查 manifest，使用 `trace` 回查原位。按[文件标签协议](FILE_LABELS.md)核对实体分片、父子关系、逐条决定和证书。独立强审由 Python 接口 `ArtifactStore.audit(ref)` 执行。
 
-退出码为 0 只表示命令完成到其声明的边界；是否等待、是否具备训练条件仍读取输出状态。参数或配置错误通常返回 2，应先修正原因再重跑。程序调用 `MainPipeline.run` 必须检查 `target_satisfied`：失败或阻塞时 `artifacts` 仍可能列出可恢复的上游产物，不能仅凭非空列表或行数判断目标成功；CLI 对失败/阻塞目标分别返回 2/3。
+#### A6. 验证与提交
 
-命令输出中的 `pipeline_run_id` 是本次逻辑运行身份；`artifacts` 列表引用各来源的归一化 L1；`status` 应为 `stopped_after_normalize`。保存这些实际身份，后续不要靠目录修改时间猜输入版本。
-
-**旧图**　检查输入文件数量、记录数、正文映射、原始 ID、语言和类型。缺失、`None` 或转换后为空白的正文进入 `rejected`；bytes 按 UTF-8 替换非法字节，其他非空值转为字符串。不可编码 Unicode 或解析问题进入 `errors`，均保存完整 Parquet。normalize 已压缩超过 128 字符的空白段、重算追溯用 XXH3 内容 ID，并按所选 profile 完成原生 MD5 源内 exact；重复记录另存，不静默丢弃。
-
-修改 normalize 时，从同一个封存原件产生独立结果，不需再次下载或读取原始外部路径：
-
-```bash
-python -m curator_pretrain run --config /absolute/path/candidate.json \
-  --from-l0 <l0_artifact_id> --until normalize
-```
-
-`--from-l0` 可重复传入不同来源的 L0；每个来源必须在配置中声明字段映射和 profile，同一运行只接受该来源的一个 raw snapshot。该入口使用 store 内的原始字节，不以新的文件路径替换旧快照。对照不同 normalize 策略时固定 L0、所有下游规则和参考范围。
-
-partitioned worker 中途失败时，已观察前缀另存在 attempt 的 `incomplete/` Parquet 和 `incomplete.json`；这些不是完整产物，没有完成回执，不可当作 L1 或缓存复用。完整源仍由 L0 重放；查看该目录、失败事件和源配置定位问题。磁盘/类型错误若阻止 Parquet 保留，会明确记录或保留内部 spool，不伪造成功。
-
-正文或原始 ID 含不可编码 Unicode 时逐记录隔离；附加字段使用 Parquet 内的可逆转义保留。文件级 Parquet 损坏可能使对应 attempt 失败，应检查失败事件与原始快照，不能把缺分片的结果继续提交。
-
-来源清单变化时，可先保存并比较两次只读计划：
-
-```bash
-python -m curator_pretrain plan-update --config /absolute/path/v1.json > /absolute/path/v1.plan.json
-python -m curator_pretrain plan-update --config /absolute/path/v2.json \
-  --previous-plan /absolute/path/v1.plan.json > /absolute/path/v2.plan.json
-```
-
-`plan-update` 重新计算当前文件的 SHA-256，报告 `new`、`unchanged`、`append`、`changed` 或 `removed`，并保持 `execution_status=not_started`。它不创建 artifact store，也不执行处理或批准产物复用。当前记录身份绑定整个来源快照，因此追加分片仍需要重新归一化该来源；`unchanged` 只表示可继续检查已有产物，`removed` 不删除历史文件或产物。两次计划应保存到不同文件。计划 schema 为 **2.0**，同时冻结 Reader、完整来源配方及有效 profile；这些政策改变也会报告 `changed`。旧版 1.0 计划缺少政策信息，需重新生成基线，不自动迁移为“未变更”。
-
-来源级合流与拆分可复用 `workflow_artifacts.merge_documents` 和 `workflow_partition.partition_sources`。前者合流当前 L1，仍需重新执行跨源去重去污；后者将当前未分词语料按 `trace_source_id` 分片，逐列、逐条保留父记录及原层级，不授予新验收。它们复用既有 Parquet 产物提交器，使用磁盘 ID 索引和有界 writer；工程参数见[阶段②文件](configs/stages/02-clean-dedup-decontam.json)及[定义](parameters/02-clean-dedup-decontam.md)。它们不替代主线总量上限或分布式发布验收。
-
-`import-pool` 用于封存外部交接证据。新文件始终封存为 L0，返回 `l0_imported_processing_required`，然后走本项目完整处理链；只有已经通过当前真实 L2 及以上边界的正文引用，才可组成附报告的 **curation Pool 引用**。这种引用不授予正式训练资格。交接和分片清单使用无 `level` 的 `artifact_kind=handoff`，报告及映射表用 Parquet，不在 L1 以上写 `raw/*.json`。详见[交接指南](../../fern/versions/main/pages/curate-text/tutorials/pretrain-pool-import.mdx)。
-
-#### A4. 固定比较范围，运行去重与去污
-
-首次建池直接比较本次候选，增量建池追加冻结的历史版本。填写 `evaluation.domain_manifests` 并核对每域实际材料。
-
-```bash
-curator-pretrain run --config run.json --from-l1 <L1-id> --until dedup
-curator-pretrain eval-check --config run.json --domain math
-curator-pretrain run --config run.json --from-l1 <L1-id> --until decontam
-```
-
-**旧图**　`--until clean` 合流已清洗的 L1。更改正文配方需从同一 L0 重新生成 L1。部分材料选 `diagnostic` 并查看覆盖缺口及命中，正式发布使用 `release`。在 `domain_results` 查看各域产物，在 `nodes` 查看等待原因。[逐项定义、封存与恢复](POOL_EVAL.md)
-
-如需有界算法审计，单独运行参考入口；它不是上述正式运行的继续：
-
-```bash
-python -m curator_pretrain run-reference --config /absolute/path/main.json --until exact
-python -m curator_pretrain run-reference --config /absolute/path/main.json --until verify
-```
-
-参考入口的 `exact` 包含清洗、合流和精确标记；`verify` 继续执行字符 MinHash、LSH 候选、有界候选聚合、word containment 核验和去重预览。后者会检查原生后端与固定 Marin 的 golden vectors；后端不兼容时停止。参考入口默认新建独立运行，不能拿正式 `run` 的 ID 交叉恢复。
-
-原生安装遵循固定 Marin checkout 的 `lib/dupekit/README.md` 和构建说明，不假设同名公共 PyPI 包就是所需后端。
-
-**新数据接入先使用已有基线参数。** 去重特征、阈值或清洗语义的修改应作为路线 B 的方法实验，避免把“新增来源”和“更换处理方法”同时放进一个无法归因的对照。
-
-跨源检查只覆盖显式候选与固定原参考 Pool；完整范围写入输入依赖。小规模样例可以检查接线，不能冒充全量检查。当前原生去重接线尚待 Linux/GPU 验证；有界协调器也不能通过提高限制冒充生产级全量执行。
-
-#### A5. 检查产物与回溯记录
-
-```bash
-python -m curator_pretrain inspect --root /absolute/path/pretrain-data \
-  --artifact-id <artifact_id>
-
-python -m curator_pretrain trace --root /absolute/path/pretrain-data \
-  --artifact-id <artifact_id> --record-id <trace_record_id>
-
-python -m curator_pretrain compare --root /absolute/path/pretrain-data \
-  --left <baseline_artifact_id> --right <candidate_artifact_id>
-```
-
-`--root` 是前面配置的 `tracking_root`；`--artifact-id` 指定固定产物；`--record-id` 使用业务记录 ID，而不是 Curator 批次 `task_id`。`compare` 的 `--left`、`--right` 分别指定基线和候选产物，报告主数据中记录的增加、移除与内容变化，不计算模型效果。
-
-检查以下内容：
-
-- `data` 是本次完整主结果；`rejected` 保留完整排除记录；`errors` 保存解析或处理错误。
-- `decisions` 能解释逐条保留或排除原因；`lineage` 能追到输入产物与原始来源。
-- `attributes` 保留去重等检测属性；正文变更后内容 hash 与正文一致。
-- `manifest.json`、`files.jsonl`、`_SUCCESS` 和校验和一致；旧版本未被覆盖。
-
-检查正式产物的 `execution_mode` 为 `nemo_xenna` 或 `nemo_ray_data`；`cpu_reference` 只代表参考执行。原生清洗与有界 dedup/decontam 已接线，其运行验证和生产范围见开头的状态表；不要把参考 `dedup_preview` 当成正式处理结果，它带 `eval_pending` 和 `eligible_for_training=false`，只用于检测审计。
-
-#### A6. 验证并提交新数据贡献
-
-```bash
-python -m curator_pretrain validation-plan --kind new_data
-```
-
-`--kind new_data` 选择新增数据的验证协议；输出中的检查项是要求，`not_run` 表示尚未执行，`promotion_allowed=false` 表示没有获得发布准入。
-
-新增数据的完整路线为：①②③完整处理 → 来源、语言、长度、质量及重复度审查 → 固定 Base 与有效 token 预算的加入数据 A/B → 换 seed 复验 → 入池报告 → 新 Pool 快照。
-
-加入实验中，A 是固定原配方；B 可从 80% 原配方加 20% 候选开始。这里的 20% 定义为候选数据在有效训练 token 预算中的份额，只是实验起点，不是当前代码默认值或已验证最优比例；原配方内部相对权重保持固定。
-
-完整 eval 尚未封存时，继续完成不依赖它的接入、溯源和算法检查；正式去污、效果验证及入池验收保持等待。提交时分别列出已经完成的证据和仍待完成的门槛。
-
-贡献交付物包括：来源说明、实际运行配置、代码版本、输入及输出 ArtifactRef、标签依据、处理与排除统计、跨源范围、验证报告位置，以及等待中的步骤。原始数据和运行结果用固定产物引用交付，避免把数据文件放进源码仓库。
+提交固定输入及标签摘要、策略、处理代码版本、留存与排除计数、代表和直接对证据、异常回放、恢复结果及缺口。Test 输出只作为方法证据。Product 对照应用于全部适用成员；仅在 [Product 发布要求](curator_pretrain/orchestration/product/README.md) 满足时提交 L2。后续训练准入另行决定。
 
 <a id="路线-b从同一个-l1-贡献新的清洗方法与候选数据"></a>
 
 ### 路线 B：从同一个 L0 贡献清洗方法与候选数据
 
-1. 固定同一来源的 L0 ArtifactRef、原字段映射及标签证书。记录 A、B 改变的配方、参数与预期影响。
-2. **旧图** 在对应域的 `extensions.cleaner`、`after_clean` 或 `rules` 选择组件。正文构造之后执行改写和规则，更新内容哈希，再做源内 Exact 与排序。保留来源例外、规则分数和排除原因。
-3. **旧图** 分别运行 `curator-pretrain run --config A.json --from-l0 <id> --until normalize` 和使用 `B.json` 的相同命令，取得 L1-A 与 L1-B。核对逐条正文差异、排除原因、两组实验的分母和完整原件追踪。
-4. 两臂分别与同一背景成员比较，使用相同的域 Eval、DF 政策和资源预算。保留各自的分片标签、代表变动及去污结果。后续按成对 Proxy/CPT 协议验收并发布方法。
-
-#### B4. 各自完成 L2，再用相同策略构建 L3
-
-两边冻结相同的原数据集参考 Pool、Marin 规则和 Eval Manifest，各自完成去重去污，分别得到无评分、无聚类的 L2-A/L2-B。然后固定同一质量模型、评分定义、percentile 阈值及 20 域映射；两边分别计算质量和域分配属性，齐备后分别合成 L3。不能分别拟合一套 percentile 后直接比较“高质量桶占比”。
-
-先比较完整性和机制行为：记录覆盖、正文变化、来源和语种分布、Qwen 长度分布、格式损失、重复率、去污命中及分数变化。保留率高、删除率高或平均分高都不足以单独证明新方法更好。
-
-新增源数据走完整①②③；正文清洗实验以同一封存 L0 分支，两臂独立产生 L1，随后两边都走完②③。它不是另一个串行“Validated Corpus”阶段。
-
-#### B5. 验证并发布新方法和对应数据版本
-
-```bash
-python -m curator_pretrain validation-plan --kind cleaning
-```
-
-配对 Proxy/CPT 固定同一个 Base checkpoint、背景配方、候选注入份额、Qwen tokenizer、有效 token 预算和评测协议。`seed` 表示随机初始化或采样状态；A/B 在一个配对内使用相同实验控制，随后更换 seed 重复对照。
-
-收益目标、指标方向及可接受退化范围在实验前登记。训练预算使用实际参与 loss 的有效 token，不用字符数、运行时间或名义 batch 数代替。
-
-其中，指标方向说明数值增加还是减少代表改善；收益门槛定义候选相对基线至少改善多少；退化容差定义其他指标允许损失的最大幅度，单位必须与对应指标一致。若用置信区间判定，需同时定义置信水平、配对统计方法和重复实验的汇总方式。正式评测协议尚未确定，当前不提供一组适用于所有任务的数值门槛，也没有自动通过判定器。
-
-完整 eval 尚未封存时，去污和效果验收保持等待；当前可提交机制审计和 L1 清洗候选，但没有合格 L2 或已通过的入池结论。通过完整处理与验收后，发布新方法、各层级的完整数据及验收报告，供后续 Pool 快照选择；既有主线继续使用已发布版本。
-
-本路线交付物：共同 L1 引用、基线及候选方法定义、两套有效参数、实际已生成的 L1/L2/L3 两臂引用、共同后处理策略、逐条与分层差异、验证报告，以及发布决定。
+1. 冻结同一 L0、来源版本、标签、作用域、后端和资源。复制基线配方，候选只修改一个域规则或核验参数。分别保存输出，不在旧快照追加。
+2. 两组先跑同域 Test。逐 ID 比较正文差异、保留、拒绝、直接核验与缺证据例。确定差异来自构造、清洗、候选召回还是核验。
+3. 两组再以相同参考和保护政策跑 Product 诊断，核查跨域代表、污染、保护范围、DF 样本和未决项。影响训练语料的变化按后续要求进行等预算配对 Proxy 或短 CPT。
+4. 通过后发布新配方、参数定义和验收依据，再按正式入口生成新版本。未过的候选保留诊断，不得与基线混用。
 
 <a id="component-contributors"></a>
 
 ## 第二类贡献：新增或替换组件
 
-### B1. 维护 Domain 配方
-
-在 `curator_pretrain/domain_recipes/<domain>/` 修改 `<domain>_recipe.json`、差异参数、环境和验收声明。Default 已分 L0/L1/L2；继承未改步骤，新增/替换入口放本域具名文件，经现有主 DAG 调用。按 [Domain 贡献约定](DOMAIN_RECIPES.md) 验证参数确实影响输出、覆盖/路由无歧义、跨域 Exact/公共及专项 Eval/冻结 DF 不丢失，以及逐文件标签与排除/lineage 闭合。不能仅提交目录与注册。
-
-### B2. 开发或替换共享组件
-
-
-组件贡献的目标是提供可复用的处理能力。若你的任务交付物是“同一 L0 的新清洗结果”，先按路线 B 定义实验，再在本节完成必要的代码实现与接线。
-
-**代码落点**：先看[贡献入口表](#contribution-locations)，再按下面 C1 选择现有模块；目录职责和依赖见 [REPOSITORY_DESIGN](REPOSITORY_DESIGN.md)。组件实现、注册、配置、实际执行调用、产物追踪和验证都要接通，单独新增文件不算完成集成。
-
 ### C1. 选择扩展位置
 
-领域规则放入 `stages/s01_normalize/domain_rules/`，注册完整 RuleSpec 和验证函数，再由现有 rules 接线；Substring 使用 extensions.substring 的版本化 Stage 工厂，只允许逐条标记，框架执行筛选并保留证据。GPU 去污贡献在 `stages/s02_curation/gpu_decontamination/`，按特征/Bloom/DF/因果判定逐层验证。
-
-| 组件类别 | 接入位置与职责 | 主要代码入口 |
-| --- | --- | --- |
-| Adapter / Reader / Source Prepare | ① 原始格式 L0 → 来源过滤/正文构造 → Parquet L1 | `source_readers.py` 复用 NeMo WARC/HTML/Parquet；`source_preparation.py` 用多输入 `Modify` 调用版本化来源函数，见[来源配方](SOURCE_RECIPES.md)。未知格式/未支持来源停在 L0。 |
-| Cleaner / map 扩展 | ① 一对一改写或增加字段；最终保留/拒绝由主流程记录 | `extensions.py` 的 `cleaner` / `after_clean`，已接入 `pipeline.py` |
-| Rule Filter | ① 全部正文改写之后生成统计与保留判定，主线统一保存排除记录 | `extensions.rules`、`rules.py`，复用 NeMo DocumentFilter/Score/Modify/Filter，不按数据集文件名分支 |
-| Dedup | ② 候选、代表与直接证据 | `streaming/rank.py`、`streaming/fuzzy.py`、`streaming/verification.py`。共享候选生成，域内调整核验政策 |
-| Decontamination | ② 消费完整实际 Eval Manifest，输出命中证据和污染标记 | `decontamination.py`＋`eval_catalog.py`，经原生 Modify/Score/Filter 接入；实际材料待到位 |
-| Quality Scorer / Bucketer | ③ 评分、固定参考阈值和分桶，分别留存 | `quality.py`；模型适配待接 |
-| Domain / Tokenizer / Mix | ③ 构建并冻结 20 域；④ Qwen 库存与 CLIMB 搜索 | `mix.py`；域训练和训练评测适配待接 |
-| Artifact / Writer | 所有阶段的完整结果、提交与溯源 | `artifacts.py`、`tracking.py`、`fragments.py`、`curator_stages.py` |
-
-通用 Curator 能力优先在 `nemo_curator/stages/...` 查找并复用；项目配方、政策和适配留在 `recipes/pretrain/curator_pretrain`。不要把来源专用例外写成全局默认行为。
+域组件只实现 [Normalize、Rule-based Clean、Fuzzy Verification](DOMAIN_RECIPES.md)。新格式或来源结构进入[来源协议](SOURCE_RECIPES.md)。两套入口引用同一底层实现。调度或公共算法修改须注明两种模式怎样接入，不能直接在域包里改候选空间、发布权或评测材料。
 
 ### C2. 先定义接口和全部有效参数
 
@@ -459,7 +126,7 @@ python -m curator_pretrain validation-plan --kind cleaning
 
 | 记录字段 | 定义及组件行为 |
 | --- | --- |
-| `trace_record_id` | 项目业务记录身份。一对一变换保留；Split/Merge 按明确规则生成新身份并记录父子关系。 |
+| `trace_record_id` | 永久出现项身份，与上游业务 ID 分离。一对一变换保留；Split/Merge 按明确规则生成新身份并记录父子关系。 |
 | `trace_source_snapshot_id` | 最初来源快照身份；下游组件保留，不换成当前输出 artifact。 |
 | `trace_source_id` | 来源语义身份；组件不因改写正文而改变来源归属。 |
 | `trace_content_hash` | 当前正文 UTF-8 字节的 XXH3-128 内容 hash；正文改变时重新计算。它不替代业务 ID 或文件 SHA-256。 |
@@ -468,12 +135,6 @@ python -m curator_pretrain validation-plan --kind cleaning
 | `trace_source_locator` | 原始文件、行或 Parquet row-group 定位；保留以供回溯。 |
 | `source_payload_json` | 原始记录 payload 的保留视图；当前为 Parquet 内的字符串列，名称不表示另存 JSONL 文件。正文改写不覆盖它；上游原始字节由 L0 原件保留，不能用此列替代。 |
 | `language`、`data_types` | 来源／记录语种和类型标签；按声明的适用范围保留或通过独立、可追溯组件更新。 |
-
-前六项是当前正文保护列，必须保留非空字符串值；`text` 必须是非 null 字符串，空字符串交由非空规则标记并排除。保留其他输入列同样是默认要求；只输出 `id,text,score` 会丢失来源与后续条件，应在接口审查中被发现。
-
-新 Scorer 应输出原始分数、分数方向、模型版本和错误状态，不直接删除记录。Filter 应另外保存完整 `rejected` 与逐条 `decisions`。Split/Merge/packing 应保存全部父记录及字符／token 区间。
-
-合成 L3 的正文表包含每路原始分数、`quality_bucket`、`cluster_id` 与 `domain_id`；原始分数列名由政策的 `score_field` 明确指定，单模型通常为 `quality_score`。多模型分别按冻结政策分桶再融合，不强造混合原始分数。`domain_id` 是固定 20 域映射中的字符串身份，`cluster_id` 是合并前细簇整数，不能混用。正文与属性结果逐条核对，完整字段和定义见 [LAYERS.md](LAYERS.md)。L2 不能带 `quality_score`、`quality_bucket`、`domain_id`、`cluster_id` 或 `embedding` 这些项目评分/聚类结果列；源数据自带的同名内容仍在原始 payload 中保留。
 
 <a id="component-interfaces"></a>
 
@@ -501,105 +162,11 @@ register_component(ComponentSpec(
 
 其中 `build_stages(parameters)` 返回已有 NeMo Stage 的组合；`definitions` 和 `defaults` 分别是上表的定义与默认映射。未知参数或缺少必需参数会报错。注册模块放在被源码快照覆盖的 recipe 包中，例如 `curator_pretrain.my_cleaner`；模块顶层只登记组件，模型加载放在 Stage 的 `setup()` 中。
 
-数据贡献者在 `extensions` 中选择已发布能力，不需要改主执行器：
-
-```json
-"extensions": {
-  "modules": ["curator_pretrain.my_cleaner"],
-  "cleaner": {"name": "my_cleaner", "version": "1", "parameters": {}},
-  "after_clean": []
-}
-```
-
-这个模块名是待实现组件的例子，先完成并提交注册模块再使用。`extensions.modules` 是显式导入的模块名列表，默认空；模块源码必须在 recipe 目录内。单个选择对象的 `name` / `version` 定位注册项，`parameters` 是参数覆盖字典，默认空；工厂收到默认值与覆盖值合成后的完整参数。组件源码 hash、定义、有效参数和固定 L1 引用进入运行记录与恢复校验。
-
-| 组件接入位置 | 选择形式与当前行为 |
-| --- | --- |
-| `source_prepare` | 通过逐来源配方的 `transform` 选择，不能配置为全局 `extensions.source_prepare`；执行来源过滤和正文构造，详见 [SOURCE_RECIPES](SOURCE_RECIPES.md)。 |
-| `cleaner` | 单个选择对象或 `null`；默认 `marin_whitespace@1`，替换基础清洗 Stage 组合。 |
-| `after_clean` | 按执行顺序排列的选择对象列表，默认 `[]`；在基础清洗之后、非空判断与最终保留/拒绝之前逐个执行并独立留存。 |
-| `rules` | 单个选择对象或 `null`，默认关闭；在全部正文改写后输出 `trace_rule_decision` 及完整统计，不直接丢行。内置 `nemo_heuristic_rules@1` 定义见参数表；自定义组件须保留相同决定结构。 |
-| `dedup`、`decontamination`、`quality` | 单个选择对象或 `null`；允许注册、解析和记录，但对应 Workflow 未接入，当前不调用工厂。quality 不能提前放在清洗 slot 冒充正式评分。 |
-| `domains`、`tokenizer`、`data_mix` | 单个选择对象或 `null`；同样是后续阶段的预留接口，必须等待上游和执行器，不会因配置出现而自动执行。 |
-
-`components --config ...` 展示已注册能力、参数定义、默认值、必需参数及当前有效选择，不实例化工厂。`plan` 区分已接线与预留 slot；`run` 的 `pending_extensions` 列出尚未执行的选择。组件模块本身依赖的 NeMo 环境也必须提前准备。`run-reference` 不执行贡献扩展，避免把自定义配置静默忽略或当作原生验证。
-
-内置 Marin dedup/decontam 已有固定 Workflow 接线，但对应的任意替换 slot 仍未开放执行；到达该阶段且配置了尚不能执行的替换组件时，主线会报错，不悄悄运行内置策略。当前来源差异和超参数通过版本化 profile 进入内置 Workflow；要贡献新的全局 Workflow，仍须接通显式 Stage/Workflow 接口及完整验证。
-
-复用正式 L1 可调用 `MainPipeline(config, input_artifacts=[l1_id]).run(until="dedup")`。修改清洗方法从冻结 L0 开始。
-
-下面是新增 Stage 时仍须遵守的 NeMo 接口；优先复用已有 Stage，不需要再造调度或推理循环。
-
-对于一对一文本组件，使用 `ProcessingStage[DocumentBatch, DocumentBatch]`；需要变更输出任务类型时显式声明。关键接口与步骤如下：
-
-| 接口或步骤 | 需要完成的操作 |
-| --- | --- |
-| `name` | 声明 Stage 的逻辑名称，实现版本另由方法身份和源码记录固定。 |
-| `inputs()` | 声明输入任务属性和必需列，包含正文及需要保留的追踪列。 |
-| `outputs()` | 声明输出任务属性与新增或更新的列。 |
-| `setup()` | 对有状态组件，在 worker 初始化时加载模型及固定资产；无状态组件可不实现。 |
-| `process(batch)` | 处理框架提供的 DocumentBatch，保留输入字段并返回声明的输出任务；`batch` 定义一个框架任务中的数据表。 |
-| 资源与参数 | `Resources.cpus` 是 CPU 核份额，默认 1.0；`gpus` 是 GPU 卡份额，默认 0；`gpu_memory_gb` 是单卡显存请求，代码按 `bytes / 1024³` 计量，默认 0，不能与正的 `gpus` 同时指定。资源选项属于 NeMo Stage API，不是任意 `main.json` 字段。 |
-| Parquet 出口 | 在逻辑操作出口连接追踪 Writer，完整保存结果与对应 sidecar 表。 |
-
-Linux 环境中，使用简短调用 `pipeline.add_stage(component)` 将实例加入已有 Pipeline：`pipeline` 是已创建的 Curator 管线对象，`component` 是你的 ProcessingStage 实例。框架负责分配 `task_id`，组件不要自行替换。
-
-对已有清洗 slot，注册工厂并加入显式模块和选择即可接入；新执行位置还需同时修改 `config.py` 的白名单/校验、`pipeline.py` 的实际调用、计划状态、追踪出口和本说明。预留 slot 不等于已完成集成，仅增加 JSON 键不会产生已验证的新路径。map 工厂必须一对一保留所有记录；直接返回 `None`、丢行或改 ID 会导致提交失败。
+注册后用 `curator-pretrain components --config run.json` 查看选项和定义。把选择写入运行配置的 `extensions` 对象，`modules` 列出配方内可导入的注册模块。`cleaner` 是单个选择，`after_clean` 按顺序改写，`rules` 输出规则判定。来源构造走单独的 `source_recipe`。只有在实际执行路径中调用的组件才算接线，单纯注册不替代内置工作流。
 
 ### C5. 接入完整产物追踪
 
-每个逻辑操作通过以下身份区分：`pipeline_run_id` 表示一次主动逻辑运行；`application_id` 表示其中一次逻辑操作；`attempt_id` 表示一次实际执行或失败恢复尝试；`artifact_id` 表示成功发布的不可变结果。它们不能互相替代。
-
-`ArtifactRef` 包含 `artifact_id`、`relative_path` 和 `manifest_sha256`，分别定义结果身份、相对于 tracking root 的位置，以及固定 manifest 的 SHA-256。消费历史结果时传入该固定引用。
-
-主线的逻辑操作顺序是 `new_application → start_attempt → NeMo Pipeline → adopt_fragments → commit`。组件工厂只返回 NeMo Stage，现有主流程负责事务、Writer 与提交，不需要另写语料循环。`new_application` 的 `parameters` 是全部实际生效参数，`inputs` 是全部父 ArtifactRef；提交 metadata 保存模型、政策、tokenizer、eval 等版本与执行状态。`Snapshot.write_rows` 是有界追踪/参考工具，不是贡献组件的正式计算入口。
-
-| 输出通道 | 应保存的内容 | 数据文件格式 |
-| --- | --- | --- |
-| `data` | 本次完整主结果；空结果也显式物化 | Parquet |
-| `attributes` | 分数、标签、重复或污染检测属性 | Parquet |
-| `rejected` | 完整排除记录，不只保存数量 | Parquet |
-| `errors` | 错误记录、原始字节或可回溯引用及原因 | Parquet |
-| `decisions` | 逐条保留／排除／错误决定及 reason code | Parquet |
-| `lineage` | 输入产物／记录到输出产物／记录的关系 | Parquet |
-| `reports` | 质量政策切点、20 域映射、预注册验收条件、逐 seed 指标与检查结果 | Parquet |
-
-以上每个分片都由 `commit` 自动生成独立标签，例如 `data/part-000000.parquet` 对应 `labels/data/part-000000.parquet`，正文与标签以文件 SHA 和逐条 ID 绑定；新组件的非 payload 标签列一并保留。`file_label_index.parquet` 仅作按文件总目录，不能替代独立标签。组件无需另写标签 Writer；具体字段、空表和验证规则见[逐文件标签契约](FILE_LABELS.md)。
-
-正文快照默认 `artifact_kind="corpus"`。L3 准备阶段使用 `artifact_kind="attributes"`，`attribute_kind="quality"` 或 `"domains"`；主结果在 `attributes` 通道，按 `trace_record_id` 关联 `l2_parent_artifact_id` 对应的冻结 L2。不授予 `level`，不创建伪 L2。`input_level="L2"` 和 `target_level="L3"` 声明准备边界；`processing_state="partial"` 可保存部分属性，`"completed"` 必须覆盖完整 L2。评分属性已完成但聚类尚未完成时，L2 正文仍不升级。属性需实际消费自己的政策/映射产物，详见 [LAYERS.md](LAYERS.md)；当前模型/聚类执行器仍待接入。
-
-提交正文产物时，以下字段定义必要的层级证据；提交校验不替代实际算法运行及其报告：
-
-| metadata 字段 | 定义与层级要求 |
-| --- | --- |
-| `normalization_status` | normalize 的执行状态；L1 及以上须为 `completed`。 |
-| `deduplication_status` | 在声明参考范围中执行去重的状态；L2 及以上须为 `completed`。 |
-| `decontamination_status` | 按正式 eval 执行去污的状态；L2 及以上须为 `completed`，不能为 `eval_pending`。 |
-| `dedup_reference_pool_artifact_id` | 旧版历史引用。新发布的 `dedup_comparison_pool_artifact_id` 指向含真实候选和历史角色的比较清单。 |
-| `evaluation_manifest_sha256` | 实际消费的封存 Eval Manifest 的 64 位小写十六进制 SHA-256；L2 及以上必填。 |
-| `quality_scoring_status`、`clustering_status` | 质量评分与聚类的执行状态；L2 两项必须都是 `not_run`，L3/L4 两项必须都是 `completed`。 |
-| `quality_policy_artifact_id` | 冻结质量模型、输入视图及 percentile 策略的产物 ID；L3/L4 必填。 |
-| `domain_mapping_artifact_id` | 冻结细簇到 20 域映射的产物 ID；L3/L4 必填。 |
-| `representation` | L3 的 `text` 或 `tokenized` 两种表示；省略时按正文解释。分词保持层级，不能把 L2 直接标成 tokenized。 |
-| `text_parent_artifact_id` | Tokenized 表唯一的未分词正文父产物 ID，必须作为实际输入依赖；同一 L3 文档、内容 hash、质量和域保持一致。 |
-| `tokenizer_id / tokenizer_revision / tokenizer_assets_sha256` | Qwen 训练 tokenizer 身份、固定资产版本和校验清单指纹；tokenized 必填，详细定义见参数文件。 |
-| `add_special_tokens / append_eod / eod_token_id` | 分词时实际采用的特殊 token 与文档结束策略；tokenized manifest 固定这些值，开启 EOD 时逐条核对末 token。 |
-| `specialized_validation_status` | 专项高质量验收状态；L4 须为 `passed`。 |
-| `specialized_validation_artifact_id` | 该专项验收报告的版本化产物 ID；L4 必填，同时 metadata 与每条正文均须有合格的专项 `data_types`。 |
-
-上述引用必须解析为已提交且实际消费的产物；不能只检查字符串已填写。L2 还需 `dedup_evidence_artifact_id/dedup_result_artifact_id/decontamination_evidence_artifact_id`；L3 还需同一 `l2_parent_artifact_id`、完整 `quality_attributes_artifact_id/domain_attributes_artifact_id`；L4 还需实际受验 `l3_parent_artifact_id`。这些字段的逐层检查及政策/验收报告接口详见 [LAYERS.md](LAYERS.md)。
-
-处理指纹同时绑定输入数据内容和输入 manifest SHA-256；即使数据表字节相同，模型、域映射、验收或其他 metadata 改变也不能被当成同一输入契约复用。当前层级语义为 `2.0`、提交检查为 `1.2`；旧产物保留原样，不通过修改旧 manifest 补成新验收。
-
-这些状态不是数据贡献者自行提高标签的快捷方式。未来对应 Workflow 应在真实计算、校验和证据固定后填写；目前尚未接通的执行器继续等待，不通过手工 metadata 宣称完成。
-
-分布式出口使用 `TrackedParquetShardWriter` 委托原生 `ParquetWriter` 写分片及 receipt，由协调器 `adopt_fragments` 后统一提交。`attempt_root` 是当前 attempt 目录，且目录名等于 `attempt_id`；`application_id` 与 `attempt_id` 固定所属逻辑操作和尝试；`input_artifact_id` 指定声明的父产物，合流时可为空并从分区元数据读取；`channel` 指定上述通道，默认 `data`；`representation` 默认 `text`，未来 tokenized 出口声明 `tokenized` 以校验 `input_ids`。Writer 的 `name` 是 NeMo Stage 名称，不替代产物身份。
-
-`expected_task_ids` 定义执行前计划的完整逻辑分区集合；`receipt_paths` 是实际完成分片的收据路径。两者分别作为 `adopt_fragments` 的计划与实际输入，不能用返回结果反推计划。收据的 `task_id` 表示预先计划的逻辑分区，`framework_task_id` 单独记录 NeMo 分配的运行时任务身份；两者不能混用。
-
-当前出口按父产物中的业务 ID 生成一对一 lineage；归一化使用 `source_normalization=true`，另行校验原始来源定位。清洗 map 必须覆盖相同的完整 ID 集，丢行、重复 ID 或新 ID 都不能提交；需要拒绝时按保留/排除两路显式接线。多父与 Split/Merge 需扩展关系契约，不能套用一对一透传。
-
-修改数据或参数时创建新 application 和产物；主动重跑创建新运行。失败保留尝试与部分输出，成功结果不覆盖。共享存储上的实际并发和故障语义须在部署环境验证。
+改写正文保留原始定位并更新内容版本。过滤给出拒绝原因和原始证据。拆分或合并明确新旧 ID 与父子边。标签由[统一提交接口](FILE_LABELS.md)处理。为计划、复用和复核记录源码身份、有效参数、输入摘要、核验字段及适用作用域。
 
 ### C6. 验证组件，再决定是否发布
 
@@ -635,67 +202,15 @@ Data Mix 专项要求：固定 Pool、20 域映射、Qwen tokenizer、库存与�
 
 ## 第三类贡献：基础设施与性能
 
-本次新增 GPU 去污入口见 [GPU_DECONTAMINATION](GPU_DECONTAMINATION.md)。Infra 优先复用原生资源/执行/Shuffle，不能把 CPU 核心运算包在 GPU 壳里。优化需比较完整保留/排除集合、DF 样本及逐文件标签，并报告端到端、首次/复用和内存证据；具体步骤集中在 [SCALING](SCALING.md)。
-
-面向改进分片、并发读写、资源调度、恢复和执行效率的贡献者。详细设置、已知规模边界与验收方法统一放在[SCALING.md](SCALING.md)；阶段参数的入口见[PARAMETERS.md](PARAMETERS.md#每个阶段从哪个文件开始)。
-
-**独立模块位置：`curator_pretrain/infra/`。** 负责分片、批量 I/O、资源、并发占用、恢复、独立 trial 队列和环境检查。按[Infra 代码归位表](REPOSITORY_DESIGN.md#infra-design)维护实现，工程接口继续接入原有主线。
-
-**代码落点**：Reader/Writer 的工程适配见 `infra/pipeline_io.py` / `infra/native_io.py`，来源解析见 `stages/s01_normalize/source_readers.py`，I/O 参数见 `artifact_io.py`，分片恢复见 `fragments.py` / `fragment_recovery.py`，并发占用见 `execution_journal.py`，执行器兼容见 `runtime.py`，独立 trial 队列见 `proxy_dispatch.py`，环境检查见 `environment.py`。镜像和锁文件保留在 [environment/](environment/)，状态见 [ENVIRONMENT](ENVIRONMENT.md)。运行调参不必修改算法；公共默认或执行行为变更才进入源码，并同步参数定义及 SCALING。
-
-**分工边界**：正文构造/清洗/匹配政策留在业务阶段，DAG 和依赖等待留在 orchestration，产物身份、复用资格与等级验收留在 core。实际执行控制在 `infra/operation_runner.py`，追踪事务在 `orchestration/tracked_run.py`，来源封存操作在 `stages/s01_normalize/ingestion.py`；infra 复用 NeMo Reader/Writer、Resources 和执行器，不再实现一套调度框架。
-
-`validation-plan --kind infrastructure` 给出共用检查计划，按实际改动声明适用范围；它不执行测试，也不签发通过证据。涉及 L2 或模型效果的对照仍需实际冻结的 Pool/eval。
-
-1. 冻结原数据、参考Pool、eval、处理政策及代码，先给出瓶颈测量与可复现基线。
-2. 优先复用NeMo的Reader、Pipeline、Resources和Ray执行器，只补缺少的接线；工程调整不得改变正文、去重/去污结果和层级门槛。
-3. 验证完整性、故障恢复与实际资源效率，再扩大规模；提交与基线的结果差异、性能范围和未通过边界。涉及Proxy时也验证独立任务的调度与失败隔离。
-4. 参数和执行行为变更发布新版本，附证据与回退方式；性能提升不代替算法或训练效果验收。
-
-改变分片/提交时还需验证[每个文件的独立标签链接](FILE_LABELS.md)：完整覆盖、错配拒绝、原件只读、恢复/刷新和 trace，不只检查总目录存在。
-
-本路线不改变数据贡献者的操作步骤。若改动影响正文或选择结果，同时走第二类组件贡献的配对方法验收。
+先从[仓库设计](REPOSITORY_DESIGN.md#infra-design)确定修改位置。按[资源与验收](SCALING.md)提交相同输入和资源下的耗时、瓶颈、恢复及一致性证据。性能对照要注明每个算子实际落在 DuckDB、cuDF 还是共享 NeMo 组件，报告回退次数。只在同一比较范围内归因。
 
 ## 共用参考：组件参数与选择依据
 
-以下值来自当前代码及项目配置。**参考默认值不是对全部语种或领域已经验证的最优超参数。** 数据贡献先沿用已发布策略；改变语义参数按路线 B 或组件协议验证。
-
-### 层级设定的维护位置
-
-NeMo 原生 `DocumentBatch`、文本 Reader/Writer 和去重算法没有项目专用的 L0–L4 默认设置。这套语义由以下 recipe 模块负责；不应为改标签而重写 NeMo 算法。
-
-| 文件 | 与层级相关的职责 |
-| --- | --- |
-| [contracts.py](curator_pretrain/core/contracts.py) | 五级枚举、语义版本、L2/L3/L4 必要状态与证据字段、L4 类型约束。 |
-| [tracking.py](curator_pretrain/orchestration/tracked_run.py)、[source_adapter.py](curator_pretrain/stages/s01_normalize/source_adapter.py) | 原始快照标 L0；normalize 写 L1 和语义版本；单纯清洗仍保持 L1。 |
-| [pipeline.py](curator_pretrain/orchestration/pipeline.py)、[reference_pipeline.py](curator_pretrain/orchestration/reference_pipeline.py) | 正式/参考入口的停止点与实际产物等级，避免参考去重或清洗提前升级。 |
-| [artifacts.py](curator_pretrain/core/artifacts.py) | 提交时校验正文等级与记录一致、状态门槛、L2 无评分聚类列、L3 同时有分数与域、独立属性产物。 |
-| [file_labels.py](curator_pretrain/core/file_labels.py) | 所有层级/来源的逐文件 Parquet 标签与总目录；投影已有标签，校验文件 SHA、记录身份与值，不计算模型属性或授予层级。 |
-| [boundaries.py](curator_pretrain/core/boundaries.py)、[reports.py](curator_pretrain/core/reports.py) | 实际消费的去重/去污依赖、同一完整 L2 cohort、真实政策/20 域映射、协议/逐 seed 结果与 L4 对应关系；不是只核对报告 ID。 |
-| **旧图** [inputs.py](curator_pretrain/orchestration/inputs.py) | `--from-l1` 校验当前语义的 L1；原始 L0 只能走 `--from-l0` normalize。参考 Pool 可为未评分 L1/L2。 |
-| [validation.py](curator_pretrain/core/validation.py)、[cli.py](curator_pretrain/orchestration/cli.py) | 计划中报告层级边界；CLI 区分 ingest/normalize/clean/dedup/decontam，并报告 eval 目录与真实材料状态。 |
-
-### Normalize、清洗、NeMo 去重与 Marin 去污
-
-**旧图**　来源配方负责正文构造，NeMo Reader/Modify/Writer 执行；源内 Exact 留在 L1。Domain 清洗可以登记在 `stages/s01_normalize/domain_rules/`，复用 RuleSpec/register_rule 和原生 DocumentFilter。通过 extensions.modules 加载，再在 extensions.rules 中选择版本、参数和适用语种/类型；不适用的记录不运行该规则。每个参数必须定义单位、范围、默认依据和影响。
-
-跨源 Exact 默认 MD5；Fuzzy 默认24字符、20 bands、每 band13分量、seed42，使用原生 GPU 算子生成连通分量，再按拟删除记录所属域直接核验。项目维护内部 ID 到稳定记录 ID 的映射、冻结来源优先级与 Fuzzy 例外，完整保存实际决定。Substring 是可选贡献接口；无组件时不执行，无实现时不能声称启用。片段改写需作为清洗方法重新通过后续流程。
-
-去污 CPU/CUDA 后端使用同一 Marin 特征政策。CUDA 新模块复用 NeMo Stage、原生分组和读写，保留全部短文、fallback、公共特征和因果例外；默认仍为 CPU，CUDA 实际验证单独登记。参数只从[阶段②](parameters/02-clean-dedup-decontam.md)读取，详见 [GPU Decontamination](GPU_DECONTAMINATION.md)。
-
-### Benchmark 去污材料与判定
-
-你提供的联合清单已原样接入；实际文件在 `/mnt/shared/team/Data/Curator/eval_bench` 物化，与 L0–L4 同级。目录、实际数据、去污提取和模型评测 verifier 是不同对象，版本与选择规则见 [EVAL_BENCH.md](EVAL_BENCH.md)。单个数据集已下载不代表整个联合清单已封存。
-
-[联合目录](configs/decontamination-union-catalog.json) 是待物化的覆盖合同，不是 eval 数据。完整清单合并 34 项具名要求、7 类留出集及 Marin 参考，共 379 个目录目标（268 个必需、111 个纯 best-effort）。模板/封存字段的全部定义、路径约束、实际行数与 scope 校验见 [PARAMETERS.md](PARAMETERS.md)。`eval-catalog`、`eval-template` 可先执行；`eval-check` 和 `run --until decontam` 必须等实际材料，不能以目录代替。
-
-去污以 13 个 whitespace words、双换行段、0.5 overlap、普通分支至少 2 个不同特征为基线。短整条记录、单特征及整条 fallback 由完整 pinned 内核处理。污染标记来自致因命中集合，不能仅用 max overlap。公共特征使用文档频率 DF，在一篇文档内计一次，并同时从 overlap 分子、分母中排除。生产参考 Bloom 容量是 50000000 个特征、单特征 FPR 为 1e-9，不能误用辅助函数的 1000000 默认值。
-
-输出保留全部命中正文、逐条决定、公共特征证据和 hash→target/eval ID 的 Parquet 索引；不是只保留每 shard 8 条样例。Eval Manifest 2.2 用 `reference_id` 区分 Marin 的验收模式：LMH 检查必需任务加载、真实非空 leaf 数与行数；AA 等强制套件逐条检查特征和自匹配。不能把 LMH 的“必需加载”误解成全部记录必须 self-match，也不能用 LMH 身份放松其他套件。无特征的 LMH 原记录仍保留。字段及版本迁移见 [Eval 说明](EVAL_BENCH.md)。Bloom 缓存也用 Parquet binary 列保存。Literal 共享片段、误报/漏报与真实注入审计仍属验收内容，Bloom 结果不代替这些检查。
+[阶段参数](PARAMETERS.md) · [Reader](parameters/01-normalize.md) · [去重和去污](parameters/02-clean-dedup-decontam.md) · [Marin 差异](MARIN_ALIGNMENT.md) · [Eval 覆盖](EVAL_BENCH.md)
 
 ### NeMo Dedup：误删和漏检的反面案例
 
-- 连通分量具有传递性：A与B、B与C被连边时，A/C也可能只留一个；新默认没有额外 containment 保底。
+- A 与 B、B 与 C 命中并不证明 A 与 C 重复。连通分量只提供候选范围。最终按拟删文档所属域，直接比较它与有效代表，字段冲突时否决本对。
 - 短文本、模板、重复结构会影响候选/连边，字符窗口不是语义相似度；词序、Unicode 或格式变化也可能漏检。需要冻结样本审计，不因类别而自动豁免。
 - 代表优先级、Fuzzy 豁免是明确的来源政策；Fuzzy 豁免继续参加检测且不免除 Exact/Decontam。
 - 调整窗口、band、位宽、匹配视图或来源政策须产生新版本；不能混用旧 Marin 签名或缓存。
@@ -774,7 +289,7 @@ Marin 的[去污测试](https://github.com/marin-community/marin/blob/e19b29901a
 
 `DomainInventory` 的 `domain_ids` 定义固定顺序的 20 个不同域身份；`qwen_tokens` 定义与其逐项对应、均为正整数的实际可用 token 库存；`pool_artifact_id` 在正式采样边界固定 **L3 tokenized Pool**，其 manifest 再指回独立的 L3 正文版；`domain_mapping_artifact_id` 固定域映射；`tokenizer_id` 和 `tokenizer_revision` 固定计数所用 Qwen 资产。当前数学内核不代替对这些实际产物的执行期验证。
 
-`initial_mixtures` 生成初始候选，其函数参数如下。下面的 `count`、`temperature`、`strengths` 是当前库函数参数，尚不是 `main.json` 支持的额外字段。
+`initial_mixtures` 生成初始候选，其函数参数如下。下面的 `count`、`temperature`、`strengths` 是当前库函数参数，不能直接写入第七版运行配置。
 
 | 参数 | 定义、默认值与影响 |
 | --- | --- |
@@ -807,5 +322,3 @@ Marin 的[去污测试](https://github.com/marin-community/marin/blob/e19b29901a
 | 输出 | 主结果、排除、错误、逐条决定、lineage 与产物引用 |
 | 验证 | 判定条件、实际执行模式、已完成证据和报告位置 |
 | 等待项 | 尚未到位的 eval、执行器、模型、环境或准入门槛 |
-
-接手后先核对输入身份、参数与执行边界。完整 eval 尚未封存时保留等待状态；发布始终产生新的方法、数据或 Pool 版本，并保留旧结果。

@@ -1,10 +1,21 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Bounded, opt-in single-device paths h02 and c02. Shared semantic checks run after both."""
+"""Shared resident LSH and bounded cuDF alternatives to DuckDB relational operators."""
+
+from __future__ import annotations
 
 import uuid
 from pathlib import Path
+from typing import TYPE_CHECKING
+
 import pyarrow as pa
 import pyarrow.parquet as pq
+
+from curator_pretrain.core.candidate_backend import GPU_BACKEND, RESIDENT_ROWS, resolve_backend
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from curator_pretrain.streaming.ledger import Ledger
 
 
 def pack(t):
@@ -68,8 +79,9 @@ def op_lsh(o):
     )
     files = o["files"]
     n = sum(pq.ParquetFile(f).metadata.num_rows for f in files)
-    if n > 10000 or n == 0:
-        raise ValueError("Not a single-card benchmark batch")
+    if not 0 < n <= RESIDENT_ROWS:
+        msg = "LSH signature population outside the resident worker window"
+        raise ValueError(msg)
     df = cudf.read_parquet(files, columns=[o["id"], o["minhash"]])
     if len(df) != n or int(df[o["id"]].nunique()) != n:
         raise ValueError("Invalid signature coverage")
@@ -324,13 +336,23 @@ def gpu_votes(log, db, inherited):
     log.event("cu_votes", rows=len(v))
 
 
-def enabled(log, rows, *, common=False, limit=10000):
-    selected = log.run.config.get("candidate_backend", "native")
-    if selected == "native" or (selected != "cudf" and not common):
+def enabled(
+    log: Ledger, rows: int | Callable[[], int], *, common: bool = False, limit: int = RESIDENT_ROWS
+) -> bool:
+    """Both v2 routes can keep LSH resident. Only cuDF offloads relational work."""
+    config = log.run.config
+    if not config.get("pipeline_mode"):
         return False
+    selected = resolve_backend(config)
+    if not common and selected != GPU_BACKEND:
+        return False
+    # Some counts require scanning a relation. Don't evaluate them on the default path.
+    if callable(rows):
+        rows = rows()
     if log.settings["gpu_workers"] != 1 or not 0 < rows <= limit:
         log.event(
-            "candidate_fallback", backend=selected, rows=rows, limit=limit, gpu_workers=log.settings["gpu_workers"]
+            "candidate_fallback", backend=selected, rows=rows, limit=limit, gpu_workers=log.settings["gpu_workers"],
+            fallback="nemo_lsh" if common else "duckdb",
         )
         return False
     return True

@@ -1,8 +1,6 @@
 <div align="center">
 
-> **预训练贡献入口：[六 Domain 配方与运行](recipes/pretrain/DOMAIN_RECIPES.md) · [数据／方法／组件／Infra 指南](recipes/pretrain/README.md) · [CPU/GPU 环境](recipes/pretrain/ENVIRONMENT.md)。**
-
-  <a href="https://github.com/NVIDIA-NeMo/Curator/blob/main/LICENSE">![https://pypi.org/project/nemo-curator](https://img.shields.io/github/license/NVIDIA-NeMo/Curator)</a>
+<a href="https://github.com/NVIDIA-NeMo/Curator/blob/main/LICENSE">![https://pypi.org/project/nemo-curator](https://img.shields.io/github/license/NVIDIA-NeMo/Curator)</a>
   <a href="https://codecov.io/github/NVIDIA-NeMo/Curator">![codecov](https://codecov.io/github/NVIDIA-NeMo/Curator/graph/badge.svg)</a>
   <a href="https://pypi.org/project/nemo-curator/">![https://pypi.org/project/nemo-curator/](https://img.shields.io/pypi/pyversions/nemo-curator.svg)</a>
   <a href="https://github.com/NVIDIA-NeMo/Curator/graphs/contributors">![NVIDIA-NeMo/Curator](https://img.shields.io/github/contributors/NVIDIA-NeMo/Curator)</a>
@@ -13,54 +11,20 @@
 
 # NVIDIA NeMo Curator
 
-**[预训练 L0 → L2 快速接入](recipes/pretrain/L0_L2.md)** · [执行图](recipes/pretrain/assets/main-pipeline.svg) · [逐文件追踪](recipes/pretrain/FILE_LABELS.md)
+## 预训练数据贡献入口 · L0 → L2
 
-下载端交付原件和标签证书，流式入口支持获批的文件级继承或逐记录证书。Curator 从每条正文的唯一主域选择清洗配方。正式发布和三分支诊断的结果分别管理。
+**[首次运行](recipes/pretrain/START_HERE.md) · [选 Test 或 Product](recipes/pretrain/PIPELINES.md) · [贡献指南](recipes/pretrain/README.md) · [仓库结构](recipes/pretrain/REPOSITORY_DESIGN.md)**
 
-## 🚀 预训练数据贡献入口 · Pretraining Pipeline
-
-基于 **NeMo Curator + Marin + CLIMB** 的四阶段主流程：**接入与域清洗 → 跨源去重与去污 → 质量评分与域构建 → Data Mix**。
-
-## L0 → L2 第七版 · 按任务选择入口
-
-| 目标 | 入口 | 输出 |
+| 任务 | 从哪里开始 | 输出边界 |
 | --- | --- | --- |
-| 检查一个域的清洗和去重 | [Domain Test](recipes/pretrain/curator_pretrain/orchestration/domain_test/README.md) | 两路域内诊断，不加载 Eval |
-| 验证跨域去重和去污，或申请发布 | [Product](recipes/pretrain/curator_pretrain/orchestration/product/README.md) | 全局 Exact、全局 Fuzzy 和去污并行，完整验收后才发布 L2 |
+| 验证一种域规则或来源 | [Domain Test](recipes/pretrain/configs/pipelines/domain_test.json) | 单域 Exact 和 Fuzzy 报告，保留拒绝与核验证据 |
+| 核对跨域重复、历史参考和评测污染 | [Product](recipes/pretrain/configs/pipelines/product.json) | 全局 Exact、全局 Fuzzy、全局去污三路并行，默认诊断，审批通过才可发布 L2 |
 
-**[主流程与操作步骤](recipes/pretrain/PIPELINES.md)** · [高清图](recipes/pretrain/assets/main-pipeline.png) · [贡献者指南](recipes/pretrain/README.md) · [第七版验收判据](recipes/pretrain/V7_CHECKLIST.md)
+L0 原件与标签只读。L1 是清洗后全部有效出现项的逻辑清单，直接继承标签。正式 L2 使用 Parquet，保留逐文件证据，不做评分、聚类或训练分词。
 
-逻辑 L1 保留每条有效出现项。Fuzzy 按拟删除文档所属域直接核验。保留 DuckDB 和 cuDF 两套实验路径。第六版配置仅用于历史回放。
+**Domain Test 和 Product 均默认使用 DuckDB**（`candidate_backend=duckdb`）。在个人配置顶层写 `"candidate_backend": "cudf"` 可做诊断对照。数据量增大时，cuDF 可能凭并行归约和批量关联获得优势，实际收益取决于显存、传输成本和算子覆盖。 选择前查看[单卡和多卡限制](recipes/pretrain/SCALING.md)。两种路径都依赖 NeMo GPU 处理。
 
-### 👉 第一次贡献 L0：[先看操作、规则与陷阱这一页 →](recipes/pretrain/START_HERE.md)
-
-默认清洗是 Marin 空白处理和非空选择；长度、重复率、字符/数字比例等 NeMo 规则需要显式配置。先运行 `preflight` 核对真实文件、字段、容量、有效政策和环境要求，再运行主线。当前入口有格式与规模边界，完整要求见上面的快速指南。
-
-| 我想做什么 | 从这里开始 |
-| --- | --- |
-| **从 L0 开始贡献数据与派生结果**：接入、normalize、清洗、去重去污和后续操作 | [进入「数据与派生结果」贡献路线 →](recipes/pretrain/README.md#data-contributors) |
-| **新增或替换组件**，接入主流程并完成验证 | [进入「组件」贡献路线 →](recipes/pretrain/README.md#component-contributors) |
-| **改进基础设施**：分片、吞吐、调度、恢复和完整性 | [进入「基础设施」贡献路线 →](recipes/pretrain/SCALING.md) |
-
-**[查看主流程图、运行范围与完整贡献指南 →](recipes/pretrain/README.md)**
-
-**[每一步的参数定义与默认值 →](recipes/pretrain/PARAMETERS.md)** · [版本化 Marin profile →](recipes/pretrain/configs/sources/marin-profiles.json) · [Eval 联合目录（待物化）→](recipes/pretrain/configs/decontamination-union-catalog.json)
-
-**[自动复用、依赖状态与下载 L0 零复制接入 →](recipes/pretrain/AUTOMATION.md)** · [默认模型与 Qwen tokenizer →](recipes/pretrain/parameters/03-quality-domains.md)
-
-**[L0–L4：每层标签怎么填、何时验收、缺什么就停在哪里 →](recipes/pretrain/LAYERS.md)**
-
-每个原件或正式分片都独立链接一份 Parquet 标签，文件以 SHA 绑定、记录以稳定 ID 关联、版本以 lineage 追溯；[各层怎样链接及保留哪些标签 →](recipes/pretrain/LAYERS.md#每个文件怎样链接自己的标签)。
-
-**[统一环境与镜像：NeMo原生依赖、CPU对照与CUDA去污 →](recipes/pretrain/ENVIRONMENT.md)**。新锁已解析，真实GPU/完整L2和镜像发布分别验收；默认不安装Jupyter。
-
-数据层级：**L0 原始 → L1 归一化 → L2 按原数据集与 eval 去重去污（无评分、无聚类）→ L3 评分＋聚类 → L4 专项高质量数据**。层级与四个流程阶段分别记录。
-
-**存储边界：L0 保留上游原始格式和字节（JSONL、WARC、Parquet、压缩包等），附来源、版本和 SHA-256；L1 起的正文及派生数据表统一使用 Parquet。** 封存原件与归一化是两个独立步骤，格式支持范围见[首次贡献指南](recipes/pretrain/START_HERE.md)。
-
-**L3 保留正文与 Qwen tokenized 两份 Parquet 产物**；训练分词在评分和聚类完成后进行，tokenized 版固定引用原正文版本。
-
-> **当前边界：** 正式入口使用 NeMo Stage 编排；CPU、GPU、规模与层级准入的逐项证据见 [联合验收记录](recipes/pretrain/MARIN_ALIGNMENT.md#015-五项联合验收范围候选)。未取得实际 GPU、完整 Pool/Eval 或模型证据的步骤继续等待。
+[六域规则](recipes/pretrain/DOMAIN_RECIPES.md) · [环境与镜像](recipes/pretrain/ENVIRONMENT.md) · [L0–L4 标签](recipes/pretrain/LAYERS.md) · [第七版验收表](recipes/pretrain/V7_CHECKLIST.md)
 
 **NeMo Curator helps ML engineers and data teams build repeatable, GPU-accelerated pipelines that load, filter, deduplicate, and transform large text, image, video, and audio datasets for AI training.** Run the same pipeline on a laptop or across a multi-node Ray cluster.
 

@@ -5,16 +5,21 @@ from __future__ import annotations
 import json
 from collections import defaultdict, deque
 from concurrent.futures import ThreadPoolExecutor
+from typing import TYPE_CHECKING
 
 import pyarrow as pa
 import pyarrow.parquet as pq
 
 from curator_pretrain.core.contracts import ArtifactRef, ContractError, digest, level_requirements
+from curator_pretrain.core.release_policy import require_approved_release
 from curator_pretrain.registry.file_inheritance import WAITING
 from curator_pretrain.stages.s02_curation.dedup import content_id
 from curator_pretrain.streaming.contract import VERSION, V2, ZERO
 from curator_pretrain.streaming.material import directory, groups, material, reject, same, view
 from curator_pretrain.streaming.source import encode
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 
 class Writer:
@@ -226,6 +231,9 @@ def publish(log, readers, ranges, logical, exact, fuzzy, marks, decisions, froze
         return dict(diagnostic_only=True, status="pending", diagnostic=diagnostic.to_dict(), counts=summary,
                     physical_l1=io_proof, metrics=dict(log.counters))
 
+    if log.settings["contract"] == V2:
+        require_approved_release(run.config)
+
     seals = {k: v["manifest_sha256"] for k, v in frozen.items()}
     parameters = dict(contract=log.settings["contract"], evidence=decisions.to_dict(), eval_seals=seals,
                       logical=[ref.to_dict() for ref in logical], physical_l1=io_proof)
@@ -255,11 +263,10 @@ def validate(snapshot, metadata):
 
     app, store = snapshot.application, snapshot.store
     config = store.run_info(app.pipeline_run_id)["config"]
-    contract=config.get("streaming",{}).get("contract")
-    if contract==V2:
-        from curator_pretrain.orchestration.product.acceptance import require_release
-        require_release(config)
-        if metadata.get("df_view")!=config["df_view"]:
+    contract = config.get("streaming", {}).get("contract")
+    if contract == V2:
+        require_approved_release(config)
+        if metadata.get("df_view") != config["df_view"]:
             raise ContractError("Mismatched DF policy")
     if (app.operation != "stream:publish" or app.parameters["contract"] != contract
             or metadata.get("logical_contract")!=contract or contract not in {V2,VERSION} or metadata["level"] != "L2"
@@ -402,19 +409,19 @@ def validate(snapshot, metadata):
                          and docs[doc["inputs"][0]["artifact_id"]]["metadata"]["level"] == "L0"}
     if set(raw) != candidate_sources:
         raise ContractError("One or more direct L0 parents have no candidate receipt")
+    def annotated(records: pa.RecordBatch) -> Iterator[tuple[str, dict, dict, object]]:
+        from itertools import groupby
+
+        for source, group in groupby(records.to_pylist(), lambda row: row["trace_source_id"]):
+            provider = cached_store(sources[source]["resolved_l0_labels"])
+            items = ((json.loads(row["trace_source_locator"]), row, None) for row in group)
+            for location, row, _ in provider.join_records(sources[source], raw[source], items):
+                yield source, location, row, provider
+
     for path in (snapshot.work / "data").glob("*.parquet"):
         with pq.ParquetFile(path) as parquet:
             for batch in store.iter_batches(parquet):
-                from itertools import groupby
-
-                def annotated():
-                    for source, group in groupby(batch.to_pylist(), lambda row: row["trace_source_id"]):
-                        store = cached_store(sources[source]["resolved_l0_labels"])
-                        items = ((json.loads(row["trace_source_locator"]), row, None) for row in group)
-                        for location, row, _ in store.join_records(sources[source], raw[source], items):
-                            yield source, location, row, store
-
-                for source, locator, row, provider in annotated():
+                for source, locator, row, provider in annotated(batch):
                     expected = annotation(sources[source], raw[source], locator, store=provider,
                                           original=json.loads(row["source_payload_json"]))
                     if (row["trace_record_id"] != digest({"snapshot": raw[source]["source_snapshot_id"], "locator": locator})

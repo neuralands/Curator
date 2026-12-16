@@ -4,24 +4,9 @@
 
 **三种计量单位**　[共享 CUDA 配置](../configs/stages/02-clean-dedup-decontam-cuda.json) 的 char_ngrams=24 是字符窗口，20 bands × 13 个分量给出 260 维，seed=42，bands_per_iteration=5。窗口和分带影响召回，每轮 band 数影响显存。核验取 casefold 后去重的连续三词集合，少于三词的非空正文整体计一项。交集除以拟删方集合大小，minimum_containment 默认为 0.75，调高会降低删除率。0.95 只作实验。保护字段见各域定义。verification_limits 限定每簇 4096 行、67108864 正文字节、100000 次比较，超限记复核。去污使用 13 个空白词，重叠阈值 0.5，常规至少 2 项，短文精确分支至少 3 词。
 
-下文标为「旧图」的内容仅供历史回放。新任务按第七版模板执行。
-
-**旧图**　> [第六版参数与作用域](../STREAMING_HANDOFF.md)　新版选用 [CUDA 配置](../configs/stages/02-clean-dedup-decontam-cuda.json)。普通 Mark 和 DF 不依赖业务 L1。
-
-
-> 主模板使用分片参数，主域由下载端证书唯一确定。请先检查模式和发布边界。 [接入与验收](../L0_L2.md)
-
-源内正文规则随 L0 → L1 执行。跨来源比较、增量引用、专项保护、诊断及封存参数见[Pool/Eval](../POOL_EVAL.md)。
-
-唯一建议值来源是 [02-clean-dedup-decontam.json](../configs/stages/02-clean-dedup-decontam.json)，当前版本3。复制到仓库外修改并由 stage_parameters.clean 选择，完整有效配置进入运行身份。来源差异通过具名 profile 和规则作用范围表达，不按文件名写条件。
-
 ## 清洗与可选步骤
 
-`rules=null` 表示没有额外启发式过滤；不是所有域都适用英文网页规则。选择 `nemo_heuristic_rules@1` 后，每条规则声明 id、name、parameters、apply_to.languages/data_types。适用域外不计算原生规则。内置词数、数字比例、重复率的定义见 [参数总表](../PARAMETERS.md#可选-rule-based-过滤原生-nemo-规则)。
-
-新领域规则放在 [domain_rules](../curator_pretrain/stages/s01_normalize/domain_rules)，通过 register_rule、具名验证函数和参数定义接回原生 DocumentFilter/Modify。方法变化须独立验收。
-
-`extensions.substring=null` 默认不启用。选定的版本化组件必须逐条标记 keep/reason，保留正文及身份；框架执行实际筛选并保留排除证据。它不能恢复 Exact/Fuzzy 已排除的行。该接口不自带 Substring 算法；没有实现就不能宣称启用。需要片段删除/重建正文时，走新清洗方法路线，重新计算指纹并完成后续去重去污。
+[阶段①](01-normalize.md) 执行域规则。额外的通用 NeMo 启发式默认关闭。调整[域接口](../DOMAIN_RECIPES.md)时保持来源字段、原始证据与完整拒绝理由。历史选项不自动加入第七版执行图。
 
 ## NeMo 原生 Dedup
 
@@ -37,17 +22,17 @@
 | minhash.bands_per_iteration | 每轮 shuffle 的 band 数，1到num_bands，5 | 影响显存/轮数，不改变完整 band 覆盖要求 |
 | keep_fuzzy_duplicates | 布尔，默认false，来源例外可true | 保留检测证据，仅改变 Fuzzy 实际排除；不豁免 Exact/Decontam |
 
-源内 Exact 留在 L1，跨源 Exact 比较候选+固定参考 Pool；两者默认使用 NeMo GPU MD5。项目正文/追溯内容指纹仍可保留 XXH3，不能把它误作 Exact 必须使用的键。
+Test 的 Domain Exact 覆盖源内和同域跨来源。Product 的 Global Exact 覆盖冻结全局范围。两者都使用 MD5 分组，保留来源与内容版本证据。域内或全局 Fuzzy 独立读取全部清洗后出现项。
 
 第七版 Fuzzy 在 Test 单域或 Product 全局内建立连通分量，再按拟删除方的域做直接核验。默认比较去重三词片段，覆盖率下限 0.75。同簇可保留多个代表。A 与 B、B 与 C 相似，不能推出 C 可以由 A 代表。短文本与字段缺失处理见[执行参数](../PARAMETERS.md)。
 
-`execution.native_shuffle_pool_bytes` 指每个原生 shuffle worker 的 RMM 初始池，单位为字节。默认 `0` 沿用上游自动预算，正值以 256 字节对齐。降低初始池可给同卡其他 worker 留出启动空间，同时会降低自动 spill 水位。自动计算的初始池超过 512 MiB 且 CUDA 明确报告初始显存分配失败时，异步 RMM 会记录原申请量，以 512 MiB 重试一次，并按最终池大小设置自动 spill 水位。显式指定的预算失败会直接报告。对照时保持同一预算并记录 I/O、每卡峰值与端到端时间。
+`execution.native_shuffle_pool_bytes` 指每个原生 shuffle worker 的 RMM 初始池，单位为字节。分片模板为 `536870912`（512 MiB），`0` 沿用上游自动预算，正值以 256 字节对齐。降低初始池可给同卡其他 worker 留出启动空间，同时会降低自动 spill 水位。自动计算的初始池超过 512 MiB 且 CUDA 明确报告初始显存分配失败时，异步 RMM 会记录原申请量，以 512 MiB 重试一次，并按最终池大小设置自动 spill 水位。显式指定的预算失败会直接报告。对照时保持同一预算并记录 I/O、每卡峰值与端到端时间。
 
 ## Marin 等价 Decontam
 
 | 参数 | 定义与默认 |
 | --- | --- |
-| backend | cpu 或 cuda；默认cpu。CUDA 是独立新后端，验收前不冒称生产已验证 |
+| backend | Product 绑定 `cuda`。CPU oracle 用于独立对照。Test 不运行去污 |
 | mode / feature_hash | word_ngram / blake2b_64_big_endian；BLAKE2b digest_size=8 后大端解释 |
 | ngram_length / stride | 13个空白词；stride=0，实际滑动步长1 |
 | paragraph_delimiter | 实际双换行字符，不是两个字面的反斜杠 n |
@@ -84,7 +69,7 @@ eval_reference.batch_rows 是参考表读批行数，1024。artifact_io 的 Parq
 
 ## Artifact I/O 工程参数
 
-阶段②文件版本 **3** 保留 `artifact_io`，供分片、交接和映射接口共用；以下是项目工程默认值，不是 Marin 算法参数。运行配置可覆盖该组的部分字段，完整有效值冻结在 run 中；`import-pool` 也接受清单内 `artifact_io` 覆盖。自行保留的旧版阶段②文件需补齐该组后作为新版本使用，不能把旧 run 改成新参数后继续恢复。
+阶段② `4-cuda` 文件中 `artifact_io` 提供物理表读写预算，部分键仅用于其他阶段或历史兼容接口。流式归约由[执行配置](../SCALING.md)控制。
 
 | 参数与默认值 | 定义、单位与调整影响 |
 | --- | --- |
@@ -100,8 +85,4 @@ eval_reference.batch_rows 是参考表读批行数，1024。artifact_io 的 Parq
 
 ## 分支与保护范围
 
-**旧图**　`domain_routing.decision_order` 可选 `exact_first`（默认）和 `independent`（三分支诊断）。它决定 Fuzzy、Mark 看见哪些记录，属于处理政策。单卡与双卡的性能对照应固定该值、`fuzzy_scope`、`exact_protection`、历史比较池和 Eval 版本。各属性的输入范围与等待条件见[比较池与分域 Eval](../POOL_EVAL.md)。
-
-### MinHash 的读取实验
-
-`execution.minhash_input_mode` 默认 `native`，沿用 cuDF 读取。`staged` 通过 NeMo 的 Parquet Reader 投影原有逻辑范围，`prefetch` 在同一 GPU worker 内增加一个后台读线程，最多预读一个范围。后两种模式都为每个 GPU worker 申请两核 CPU。`minhash_tasks_per_call` 是一个原生 Actor Pool 调用最多接收的逻辑任务数，默认 1。`minhash_batch_bytes` 是一次联合计算签名的输入字节目标，默认 0 表示逐任务计算；只有同域同政策的任务参与，单个任务仍须满足 `batch_decoded_bytes`。每个逻辑输入独立写出签名，发布时继续校验全域 ID 与向量宽度。提交报告中的 `native_minhash_loading` 记录实际等待、解码字节和合批数，`native_driver_lock` 记录原生调用的锁等待与持有时间。调参需要同时报告 LSH、去污、标签与最终提交墙钟。[两种卡数的验收方式](../SCALING.md)
+`decision_order=independent`。Product 执行全局去污，按受保护成员继承 [Eval 范围](../POOL_EVAL.md)，Test 不接受 Eval 材料。DuckDB 和 cuDF 都使用相同的 NeMo 签名和核验政策。

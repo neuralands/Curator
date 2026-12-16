@@ -1,10 +1,4 @@
-# 主流程参数：NeMo 原生 Dedup 与 Marin 等价 Decontam
-
-> **[第七版双入口](PIPELINES.md)**　[单域 Test](curator_pretrain/orchestration/domain_test/README.md) · [全局 Product](curator_pretrain/orchestration/product/README.md) · [验收](STREAMING_MATRIX.md)
-
-**公共、域与资源分开配置**　[执行配置](configs/execution/streaming.json) 管资源。[Normalize](parameters/01-normalize.md) 和 [Dedup / DF](parameters/02-clean-dedup-decontam.md) 管语义。模板覆盖 v1 的 contract。唯一主域由标签提供，不从文件名推断。candidate_backend、df_view 与 verification_limits 是互相独立的变量。
-
-下文标为「旧图」的内容仅供历史回放。新任务按第七版模板执行。
+# 参数选择与修改依据
 
 ## 第七版执行参数
 
@@ -14,7 +8,7 @@
 | --- | --- |
 | `pipeline_mode`、`streaming.contract` | 模板显式选 `test` 或 `product`，契约统一为 `logical-l1-v2`。切换模式需新建独立运行。 |
 | `test_domain` | Test 必填单域名，示例 math。在正文参与任何去重前限定范围。Product 禁用。 |
-| `candidate_backend` | 默认 native。duckdb 和 cudf 是有界诊断候选，不能用于正式发布。cuDF 路径仍使用 DuckDB 处理部分关系运算。核对实际算子及回退，不能把配置名当作全程执行证明。 |
+| `candidate_backend` | 两个入口都继承 [shared-v2](configs/pipelines/shared-v2.json) 的 `duckdb`。另一个可选值 `cudf` 仅限 Test 或 Product 诊断。数据量增大时，批量归约与关联可能加速。只有在 [GPU 窗口](SCALING.md) 内才派发相应候选算子。正式审批绑定 `duckdb` |
 | `verification.minimum_containment` | 各域参数文件中配置。默认 0.75，范围 (0,1]，分母为拟删方去重后的三词片段数，不足三词使用整段一个特征。无有效特征转复核。提高阈值将减少删除提案。 |
 | `verification.protect_fields` 与 `compare_if_present` | 两个不重叠的上游字段名列表。前者默认空，缺值转复核。后者按域配置，双方均无此字段时跳过，仅一方有值时复核。值不一致则拒绝该配对，允许继续比较其他直接代表。 |
 | `verification_limits` | 默认每簇最多 4,096 行、67,108,864 字节 UTF-8 正文及 100,000 次比较。均为正整数。超出预算的未判成员进入复核，不能直接删。 |
@@ -22,35 +16,19 @@
 | `diagnostic_pauses` | 默认空对象，仅诊断。键为 prepare、md5、seal、exact、fuzzy，Product 另支持 df、mark、join。prepare、md5、df 可加来源后缀，mark 和 join 可加范围后缀。每个暂停大于 0 且至多 300 秒，最多 32 项。例 `{"mark:math": 15}`。只在观测到 begin 与 end 后计为已触发。 |
 | `release_approval` | Product 正式运行必填的审核文件路径，政策摘要与四项证据的要求见[生产入口](curator_pretrain/orchestration/product/README.md)。诊断标签不得用于正式发布。 |
 
-六域差异写在 `domain_recipes/<domain>/<domain>_parameters.json`；完整值和逐项来源由 `domain-plan` 展示。Default 的 L1/L2 参数是权威文件，旧 `configs/stages` 入口为兼容链接。继承、允许覆盖、比较范围与资源定义见 [DOMAIN_RECIPES](DOMAIN_RECIPES.md)。
-
-**旧图**　本文件定义贡献者每一步需要填写或审查的参数。[main.json](configs/main.json) 是运行入口；四阶段建议值分别从下表JSON实际加载；[marin-profiles.json](configs/sources/marin-profiles.json)只保留具名来源策略、版本和覆盖，不重复保存默认值。参考固定为 Marin `e19b29901a8da95c5898d38973448ecf61509fa2`，不是随上游 main 自动变化的默认值。所有有效配置、profile 内容与 SHA-256 进入运行记录和恢复校验。
-
-Pool 的模式、记录路由和分域 Eval 字段及调整影响见[比较与保护参数](POOL_EVAL.md)。
-
 ## 每个阶段从哪个文件开始
 
-| 阶段 | 实际加载的建议参数 | 定义与使用规则 |
-| --- | --- | --- |
-| ① Normalize | [01-normalize.json](configs/stages/01-normalize.json) | [逐项定义](parameters/01-normalize.md) |
-| ① 来源子标签 | [sublabel-profiles.json](configs/labels/sublabel-profiles.json) | [字段映射、别名、CPU 规则、来源选择与证据定义](SUBLABELS.md)；项目标签扩展，与 Marin 处理阈值独立。 |
-| ② Clean/Dedup/Decontam | [02-clean-dedup-decontam.json](configs/stages/02-clean-dedup-decontam.json) | [逐项定义](parameters/02-clean-dedup-decontam.md) |
-| ③ Quality/20域 | [03-quality-domains.json](configs/stages/03-quality-domains.json) | [逐项定义](parameters/03-quality-domains.md) |
-| ④ Tokenize/CLIMB Mix | [04-tokenize-mix.json](configs/stages/04-tokenize-mix.json) | [逐项定义](parameters/04-tokenize-mix.md) |
-
-每份文件的schema_version是结构版本，stage是1–4阶段编号，version是政策文件版本字符串，parameters包含该阶段的完整参数树。运行配置的stage_parameters为null时选择仓库默认四文件；只替换其中一阶段时，如 `"stage_parameters":{"normalize":"/absolute/path/01-normalize.json"}`。相对路径按工作配置所在目录解析。复制到仓库外再修改，四份有效JSON、版本、SHA-256及展开值均封存进run，恢复必须一致。
-
-优先级：阶段建议文件 → profile覆盖（normalize/dedup/decontam来源策略）或运行配置显式覆盖（execution/limits/quality/domains/tokenization/mix/scheduling）→ source.reader覆盖。后两者用于兼容旧配置；新贡献建议把参数改在所选阶段文件/profile中，main只负责接线。rules由阶段①提供默认，可由extensions.rules显式选择。components展示来源有效profile，run配置保留全部展开值；不能只检查文件名。
-
-修改规则：语种、类型、字段映射、提取策略和来源例外可逐来源登记；共同 Pool 的原生 MinHash 候选配置 和去污语义不得混合。算法/质量/域结构改动需新版本与配对验证，纯工程参数还需证明保留/排除集合及原因不变。阶段③④提供可覆盖的固定模型默认值；资产SHA、实际Pool、Eval、映射和实验预算仍需绑定真实结果。正式运行边界见START_HERE。协调器与缓存参数定义见[AUTOMATION](AUTOMATION.md#所有权与参数)。
+| 用途 | v2 实际加载位置及影响 |
+| --- | --- |
+| 来源与输入 | [01-normalize-partitioned.json](configs/stages/01-normalize-partitioned.json) 控制读入、文本、预算和验证。见[阶段①字段表](parameters/01-normalize.md) |
+| 精确、模糊去重和评测保护 | [02-clean-dedup-decontam-cuda.json](configs/stages/02-clean-dedup-decontam-cuda.json) 控制公共签名和去污特征。见[阶段②字段表](parameters/02-clean-dedup-decontam.md) |
+| 六域覆盖 | 在 [domain_recipes](curator_pretrain/domain_recipes/) 的对应参数文件写 `overrides` 和 `definitions`。核对 `domain-plan` 的继承与作用域、两份计划的 `verifiers` 以及 `plan.operators` |
+| 资源 | [流式预算](configs/execution/streaming.json) 由入口覆盖契约。新运行使用 `logical-l1-v2`。按 [SCALING](SCALING.md) 调整 |
+| L3 及后续 | [评分聚类](configs/stages/03-quality-domains.json) 与 [分词配比](configs/stages/04-tokenize-mix.json) 在本轮 L0–L2 之外 |
 
 ## 对齐复查结论与明确差异
 
-**旧图**　NeMo 主导执行、Exact/MinHash/LSH/CC 和默认参数；Marin 固定来源转换参考和去污语义，项目保留标签与追溯。当前不是全链路 Marin 字节等价。源内 Exact 仍在 L1；内容追溯指纹与原生 MD5 去重键分开。
-
-第七版共享 NeMo 字符 24-gram、20 组各 13 个签名，seed 42。连通分量只构造比较范围，决策通过上表的定向核验。去污保留13-word、Bloom、DF和全部因果例外，CPU/CUDA分别验收。原生内核、来源配方及完整 Pool/Eval 下的主线证据不能互相替代。状态与历史记录见[对照表](MARIN_ALIGNMENT.md)，反例见[贡献指南](README.md#nemo-dedup误删和漏检的反面案例)。
-
-归一化视图的冻结布局仍影响DF前缀抽样，重分片不能悄悄改变逻辑样本；改变时更新身份并重建资产。L3评分/percentile、20域和CLIMB选择不属于本次L0–L2改造。
+Marin 参考提交为 `e19b29901a8da95c5898d38973448ecf61509fa2`。来源协议、去污特征和异常案例参考该版本。当前候选使用 NeMo 参数，最终核验按成员域。具体见[差异表](MARIN_ALIGNMENT.md)。
 
 ## 配置选择与来源差异
 
@@ -73,17 +51,9 @@ Pool 的模式、记录路由和分域 Eval 字段及调整影响见[比较与�
 | `sources[].revision / files` | 来源可核实版本和上游原始文件列表。文件按原格式、原字节和 SHA-256 封存为 L0；不存在的版本不编造，填 `null` 并说明。 |
 | `sources[].language / data_types / upstream_level` | 语种、实际内容类型列表和外部自报层级。它们不授予本地 L0–L4；完整定义及例子见 README 的标签表。 |
 
-**旧图**　内置 `marin_default@2` 保留普通元数据并做源内 exact；`marin_bare@2` 只去掉正文视图中的异构附加字段，保留项目追踪列与原始 payload；`marin_no_local_exact@2` 明确关闭 normalize 中的源内 exact，后续全局 exact 仍执行；`marin_keep_fuzzy@2` 保留被标记的 fuzzy 记录，但仍执行检测、exact 和 eval 去污。
-
-Marin 参考中的 16 个 fuzzy 保留来源绑定在 JSON 的 `source_bindings` 中。新增来源通常填写来源配置即可；新增例外要提交新 profile、原因与验证，不在 `dedup.py` 增加来源常量或 `if filename` 分支。异构 schema、页面拼接、专门文本提取属于不同问题：`bare` 不能代替缺失的来源 Adapter。
-
-同一 Fuzzy 任务共享 MinHash 配置，各保护组使用冻结的去污特征参数；当前加载器拒绝在一次跨源比较中混用这些规则。源内 normalize 的 `bare`、`drop_fields`、`dedup_mode` 和 fuzzy 保留政策可以逐来源配置。
-
-旧的 `dedup.minhash`、`dedup.verification`、`dedup.max_whitespace_run_chars` 兼容配置若保留，必须与默认 profile 完全一致，否则报错。新工作配置优先删除这些重复值，保留固定的参考实现版本并填写 `dedup.pool_mode`。增量模式另填历史 ArtifactRef。
-
 ## 可选 rule-based 过滤：原生 NeMo 规则
 
-默认 `extensions.rules=null`，只执行原有的空白处理/非空选择。选择 `nemo_heuristic_rules@1` 后，在 Cleaner 与全部 `after_clean` 改写之后，复用 NeMo 的原生 `score_document/keep_document`，通过 `Score/Modify` 留下逐条统计和判定，最后由主线 `Filter` 统一保存保留/排除结果。它是显式的新清洗政策，不属于 Marin 默认参数，需完成清洗方法验证。
+默认 `extensions.rules=null`，不自动启用额外的通用启发式规则，来源和域处理仍执行。选择 `nemo_heuristic_rules@1` 后，在 Cleaner 与全部 `after_clean` 改写之后，复用 NeMo 的原生 `score_document/keep_document`，通过 `Score/Modify` 留下逐条统计和判定，最后由主线 `Filter` 统一保存保留/排除结果。它是显式的新清洗政策，不属于 Marin 默认参数，需完成清洗方法验证。
 
 | 配置字段 | 定义、默认与使用规则 |
 | --- | --- |
@@ -109,13 +79,7 @@ Marin 参考中的 16 个 fuzzy 保留来源绑定在 JSON 的 `source_bindings`
 
 ## 运行前检查参数
 
-**旧图**　`preflight --config <path> --until <boundary>` 检查实际输入与有效政策；`boundary` 为 `ingest/normalize/clean/dedup/decontam`，默认 `clean`。`--from-l0` 和 `--from-l1` 是可重复的固定输入产物 ID 参数，两者互斥；使用它们时检查真实封存路径，不要求旧的外部源文件路径仍存在。`--static-only` 为布尔开关，默认关闭；开启后跳过 Linux/CUDA 模块要求，只确认数据/配置静态检查，不授予本机运行资格。
-
-输出 `errors` 非空则退出码 2；`static_checks_passed` 与 `can_start_formal_run` 分开记录。检查器验证输入格式与字段、source/merged 记录上限、合并字节上限、规则与参考政策、运行模块的可发现性，以及根仓库/recipe 声明的关键依赖版本。选中的规则及有效参数分别在 `selected_rule_policy/effective_rule_filters` 中；自定义规则按其自己的参数校验器检查，不冒充内置规则。合并原始行数只是上界，若 normalize/clean 后可能缩减到上限内则提示，实际提交仍校验真实合流数量。它不执行 Ray/GPU，不证明 NFS 原子提交或模型效果。实际运行也保存该报告并在错误时停止。
-
-`--until ingest` 只检查原文件位置、物理字节数和封存条件，不解压、解析记录或读取 Parquet footer；`rows=null` 表示未读取记录数，不是零条。真正封存时逐字节复制并核对 SHA-256。`normalize` 起，Parquet 检查 footer 与正文列，未压缩 JSONL/NDJSON 则逐行解析并检查字段，坏行也计入记录预算；超过 `max_records` 后停止扫描并令 `rows_exact=false`，该计数只用于证明超限，不能拿前缀当成完整数据提交。
-
-L0允许任意上游原始格式。现有normalize支持Parquet、JSONL/NDJSON、JSON对象/数组、HTML、text、WARC/ARC，以及gzip/bz2/xz/zstd和ZIP/TAR容器；正文提取和Parquet读写复用原生NeMo。依赖与字节/成员边界见阶段①参数页。PDF/OCR等未接线格式仍停在L0。不能改后缀或用 Parquet binary 包装冒充已支持的正文输入。格式选择属于执行适配，不改变 Marin 的正文、去重或去污参数。
+执行 `curator-pretrain plan --config run.json`、`curator-pretrain domain-plan --config run.json` 及 `curator-pretrain preflight --config run.json`。Test 自动停在域内报告，Product 要核验相应的评测材料。静态检查、真实运行、正式发布分别记证据。
 
 ## L0 → L1：Normalize
 
@@ -126,29 +90,19 @@ L0允许任意上游原始格式。现有normalize支持Parquet、JSONL/NDJSON�
 | `text_conversion` | 固定 `utf8_replace_else_str`：bytes 按 UTF-8、非法字节替换字符解码；其他非空值用 Python `str` 转为正文。 | 与 Marin 相同；不能把所有非字符串值当作错误过滤。缺失、`None` 或转换后纯空白进入完整 `rejected`；非空来源全部因此被过滤时，按 Marin 停止，保留失败 attempt，不提交空 L1。真正空输入可保存空产物。 |
 | `max_whitespace_run_chars` | 连续 Unicode 空白段最多保留的字符数，正整数，默认 **128**；保留该段前 128 个原空白字符，不统一替换成空格。 | 在 normalize 时执行，随后重新计算内容 ID；不等到 Cleaner 才第一次执行。它不是 Qwen token 长度，也不保证对任意 tokenizer 无损。 |
 | `target_partition_bytes` | Marin 规划 normalized 分片的目标原文件字节数，正整数，默认 **268435456**（256 MiB）。分片数为 `max(1, floor(原文件总字节数/此值))`。 | bounded 只支持 P=1；partitioned 路线按固定 msgpack/XXH3 路由及 ID 排序写 P 个文件（含空片），单来源一个排序 worker。真实 GPU/规模和代表平局仍单独验收，详见 SCALING。 |
-| `dedup_mode` | `exact` 或 `none`，默认 `exact`；`exact` 在一个来源的全部已声明分片间按归一化内容 ID 去重。 | 不是仅对当前 batch 去重；重复项另存 Parquet。`none` 只关闭此步骤，不能关闭跨来源全局 exact；normalize 结果仍按 ID 排序。 |
+| `dedup_mode` | `exact`（默认）或 `none`，仅影响沿用来源筛选的 DF 样本及历史图 | 可能改变 DF 前缀。v2 清洗后的重复出现项仍全部参与各分支 |
 | `bare` | 布尔值，默认 `false`；`true` 不把原始异构附加列提升到统一正文表。 | 有利于处理不同分片的异构 schema；原始文件与 `source_payload_json` 仍完整保留。 |
 | `drop_fields` | 要从提升的辅助字段中去掉的列名列表，默认 `[]`。 | 只影响视图，不删除 L0；规范化 `id/text` 和项目追踪列不能因此丢失。 |
 
-正文内容 ID 是 **XXH3-128(UTF-8 正文)** 的 32 位十六进制字符串，写入 `id` 和 `trace_content_hash`。项目 `trace_record_id` 仍由原始快照与记录定位生成；不同来源的相同正文有相同内容 ID，却有不同业务记录 ID。原始 ID 单独保留，不以内容哈希覆盖来源定位。
+内容版本指纹、永久出现项 ID、上游业务 ID 和计算编号各有用途。正文变化重算内容指纹。Exact 按 GPU MD5 分组，另验版本冲突。禁止将内容相同的不同位置提前视为同一出现项。
 
-**旧图**　NeMo `BaseFileReader/ParquetReaderStage` 负责读入，薄 Adapter 处理映射与定位，`Modify` 压缩空白，`Score` 重算内容 ID，扩展后的原生 `ExactDeduplicationWorkflow` 完成源内全局分组；保留/排除仍用 `Filter` 和追踪 Writer。源内 Exact 采用原生 GPU MD5；它与用于内容追溯的 XXH3 分工不同。
+## L1 → 候选与直接核验
 
-## L1 → 去重后 L1：跨来源 Dedup
+Test 在一个域中建图，Product 在全局比较。按 24 字符窗口、20 个 band、每 band 13 个分量、seed 42 生成候选。直接核验覆盖率的分母是拟删成员的去重词三元组数。字段约束、空特征、预算超限和保留政策详见[域接口](DOMAIN_RECIPES.md)。
 
-**旧图**　下述逐步筛选适用于默认 `domain_routing.decision_order=exact_first`。[三分支参数与依赖](POOL_EVAL.md#单独生成-exactfuzzy-和去污属性)列出 `independent` 必须配套的范围和诊断模式。分区执行的 `source_local_selection=fused` 只合并筛选和排序写出，仍需排序。详见[阶段①参数](parameters/01-normalize.md)。
+## Product 全局去污
 
-运行配置 dedup.reference_pool_artifact_id 是已提交的原参考 Pool。候选和参考合流产生新版本，不覆盖原Pool；不能用候选自己冒充完整参考范围。来源代表顺序冻结，算法实际决定映射回稳定ID。
-
-当前 implementation=nemo；Test 仅运行域内 Exact，Product 仅运行全局 Exact，均使用 GPU MD5，内容追溯hash仍独立。Fuzzy使用原生char_ngrams=24、num_bands=20、minhashes_per_band=13、seed=42、32位签名、normalize_text=false、bands_per_iteration=5；完整定义、取值域、影响与反例集中在[阶段②参数](parameters/02-clean-dedup-decontam.md#nemo-原生-dedup)。签名总长260，不再有默认Marin截断/containment/探针参数。
-
-keep_fuzzy_duplicates仅影响实际Fuzzy排除；Exact及去污仍执行。extensions.substring是可选的已注册组件，必须保留完整输入、正文及ID并给出逐条keep/reason；不能恢复前面排除的行。默认null不执行，不把接口当作已提供的算法。
-
-## 去重后 L1 → L2：Decontam
-
-新增 backend=cpu/cuda，默认cpu。CUDA计算范围、Bloom协议、DF输入及逐层验收见 [GPU去污](GPU_DECONTAMINATION.md)。全部 GPU 工程参数的定义、单位、默认值和触界处理在 [阶段②](parameters/02-clean-dedup-decontam.md#cuda-工程设置)；它们不改变下表语义。
-
-语义配置位于 `defaults.decontamination`。
+`decontamination.backend=cuda` 是独立于 `candidate_backend` 的设置。D0 保留独立规范化基线，D1、D2 需要单独对照。以下阈值均用于特征和判定。
 
 | 参数 | 定义与默认值 | 调整影响 |
 | --- | --- | --- |
@@ -172,9 +126,9 @@ keep_fuzzy_duplicates仅影响实际Fuzzy排除；Exact及去污仍执行。exte
 
 只统计命中 eval Bloom 的特征；纯数字/标点且没有 Unicode 字母的 n-gram 不进入特征空间。短整条记录、单特征文档、过滤后仅剩一个可用 n-gram，以及所有段都短时的整条回退都保留 pinned 内核行为。正式污染标记以内核返回的**致因命中集合非空**为准，不单独比较 max overlap。
 
-DF 输入是本轮去全局重复前的固定比较快照；文件清单、样本 ID 与实际范围进入记录。参考 Pool 的数据版本和物理分片不同于 Marin 的源数据时，抽样总体可能不同，不能用相同默认数值声称输出逐字节一致。项目保留全部命中记录、逐条决定及 hash→target/eval ID 的 Parquet 索引，不只留参考 recipe 的每 shard 8 条样例。Bloom 缓存也保存成 Parquet binary 列，索引可从封存 eval 重建。
-
 ## Eval 联合清单与材料封存
+
+Product 通过 `evaluation.asset_root` 和 `evaluation.domain_manifests` 绑定每域的 Manifest 2.3。见[封存、校验和保护并集](POOL_EVAL.md)。下表保留历史全局 Manifest 2.2 的字段释义，用于复核来源及范围。旧 manifest 不替代当前签署。
 
 | 参数/字段 | 定义与规则 |
 | --- | --- |
@@ -221,11 +175,7 @@ L3 分两种独立 representation：**`text` 是未训练分词的 Parquet 正�
 
 ## 执行资源、恢复与效果参数
 
-`execution.backend` 选择 `xenna/ray_data` 用于普通 Stage，`executor_config` 原样传入所选 NeMo 执行器。原生 exact/LSH/CC 使用 NeMo 要求的 `RayActorPoolExecutor`；不能强行塞给普通 map executor。当前 dedup 资源采用该执行器默认配置，资源调优接口需随 Linux 适配补齐，不能伪称已支持未接线选项。
-
-当前 Xenna 未接线 `max_workers_per_stage`，项目配置拒绝这个键；贡献者应使用 Stage 的 `num_workers()/num_workers_per_node()` 与 `Resources` 资源声明。具体定义和多核限制见 [SCALING.md](SCALING.md#多核调度与存储)。
-
-**旧图**　`limits.max_records` 默认为 5000、允许 1–100000 条；`limits.max_input_bytes` 默认为 67108864 bytes。它们是本 recipe 当前协调器上限，不是抽样或语义删减开关；参考 Pool 也计入合流记录上限。`ingest` 不解析记录，因此不应用记录数上限，但仍检查原文件合计物理字节预算；封存大原件可以显式调整该字节预算，不代表后续 normalize/dedup 的规模限制已解除。`--resume-run-id` 只在代码、已记录的关键依赖、所有有效配置、profile、输入引用完全相同时恢复；记录包含 Ray/Xenna、PyArrow、RAPIDS/cuDF/图组件、CuPy/RMM 与 dupekit 版本或原生指纹。它不自动认证驱动和硬件的数值等价，改变这些条件仍需运行验证。改变操作需新运行。`--from-l0` 选择封存原件重新 normalize，`--from-l1` 选择已完成域清洗的正式 L1，接续跨源去重与去污；两者不能同时指定。
+`execution.backend` 选择 NeMo 执行器，模板使用 `xenna`。`candidate_backend` 只影响受支持的关系算子。CPU 与 GPU 的实际分工、内存和分区规则见 [SCALING](SCALING.md)。
 
 质量与 Data Mix 的模型参数、percentile、20 域、token inventory、Base checkpoint、有效预算、seed、曝光限制继续见 README 共用参考。CPT 和 from-scratch 分组验证，不能混合拟合 Predictor。所有改变正文、筛选、评分或采样行为的 profile/组件仍须完成算法对照、管线集成、配对 Proxy/CPT 与独立复验，程序可运行不等于已发布的策略。
 
@@ -233,10 +183,8 @@ L3 分两种独立 representation：**`text` 是未训练分词的 Parquet 正�
 
 ### 输入完整性检查
 
-有界版默认 `automation.input_verification=operation`。同一操作多次读取直接父产物时复用已核验的清单，退出操作、提交下游结果、缓存准入和独立审计时均按各自边界核对完整字节。其他操作首次读取该父产物时重新核验。
+当前 `automation.input_verification=run`，可在运行内复用满足文件身份检查的摘要。`operation` 只在一次操作内复用，`call` 每次重新核验。发布和独立审计须核对完整证据。
 
-`call` 每次调用重新读取。显式选择 `run` 时，协调器可在同次运行跨操作复用封存文件的哈希，逐次核对清单、路径、文件集合、设备号、inode、大小、mtime 和 ctime。在整秒 ctime 的共享存储上，等长改写可能保留全部这些属性，因此此类文件始终重新计算 SHA。缓存上限为 32,768 项，驱逐、进程重启和独立检查会重新读取。原件、逐文件标签与正文适用相同的完整性要求。
+`call` 每次调用重新读取。选择 `run` 时，协调器可在同次运行跨操作复用封存文件的哈希，逐次核对清单、路径、文件集合、设备号、inode、大小、mtime 和 ctime。在整秒 ctime 的共享存储上，等长改写可能保留全部这些属性，因此此类文件始终重新计算 SHA。缓存上限为 32,768 项，驱逐、进程重启和独立检查会重新读取。原件、逐文件标签与正文适用相同的完整性要求。
 
 `verification_io.sha256_payload_bytes` 是实际送入 SHA-256 的正文、逐文件标签和外部原件字节数；`reused_payload_bytes` 是通过文件身份复用的字节数，`forced_audits` 是强制完整核验次数。它们衡量校验 I/O。全流程耗时另统计 L0 读取至最终分片、标签和清单提交的墙钟。
-
-`automation.gpu_eval_material` 控制一次运行中保护组对 GPU 参考材料的复用。有界版 separate 逐组构建。分片版 same_run 使用已提交的索引和 DF 文件。每组先独立检查自己的 Eval 封存。参考文件、提取与自匹配策略、覆盖报告、GPU 去污参数、分批和有序 DF 来源快照必须相同才能复用。复用时重新核验并复制对应文件，将提供这些文件的产物及其 manifest SHA-256 登记为直接输入。正文的逐条血缘仍指向本域输入。每个保护组独立保留证据和准入判断。此选项影响构建时间和共享盘读写量。

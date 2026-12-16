@@ -1,6 +1,6 @@
 # 第七版 · 从下载端 L0 到单域报告或全局 L2
 
-[配置 Test](configs/pipelines/domain_test.json) · [配置 Product](configs/pipelines/product.json) · [参数](PARAMETERS.md) · [逐文件证据](FILE_LABELS.md) · [检查清单](STREAMING_MATRIX.md) · [高清图](assets/main-pipeline.png) · [打印版](assets/main-pipeline.pdf)
+[配置 Test](configs/pipelines/domain_test.json) · [配置 Product](configs/pipelines/product.json) · [参数](PARAMETERS.md) · [逐文件证据](FILE_LABELS.md) · [检查清单](V7_CHECKLIST.md) · [高清图](assets/main-pipeline.png) · [打印版](assets/main-pipeline.pdf)
 
 ![选域、共用前处理、两路测试和三路生产](assets/main-pipeline.svg)
 
@@ -18,7 +18,13 @@
 | 新增另一域或历史参考怎样影响代表，哪些样本命中 Eval | [Product 诊断](curator_pretrain/orchestration/product/README.md) | 全局比较和覆盖证据。保护范围不完整时报告 pending |
 | 发布正式去重、去污染的语料 | 同一 Product 图，显式申请 release | 全部审核通过后才有 L2。此处没有质量分、语义域或训练 token |
 
-两个模板通过 `extends=shared-v2` 使用仓库自带的[共享配置](configs/pipelines/shared-v2.json)。只需复制所选入口。对象按第一层键覆盖，列表和标量整体替换。例 `"streaming": {"prefetch_depth": 1}` 保留契约版本。完全展开的旧配置仍按原值读取。更换后端在个人配置顶层写 `"candidate_backend": "duckdb"` 或 `"candidate_backend": "cudf"`。
+两个模板通过 `extends=shared-v2` 使用仓库自带的[共享配置](configs/pipelines/shared-v2.json)。只需复制所选入口。对象按第一层键覆盖，列表和标量整体替换。例 `"streaming": {"prefetch_depth": 1}` 保留契约版本。
+
+### 选择候选后端
+
+**Domain Test 和 Product 均默认使用 DuckDB**（`candidate_backend=duckdb`）。在个人配置顶层写 `"candidate_backend": "cudf"` 可做诊断对照。数据量增大时，cuDF 可能凭并行归约和批量关联获得优势，实际收益取决于显存、传输成本和算子覆盖。 当前只有 DuckDB 可进入 Product 正式审批。两者都复用 NeMo 和 CUDA，执行器仍由 `execution.backend` 选择。实际分流与回退请查[资源与性能](SCALING.md)。
+
+旧配置如显式选择 `native` 会报错。请在新配置副本里删除该字段以使用默认值，或改为 `duckdb`。重新导出计划，核对后端、输入范围、`verifiers` 与 `operators`，重新申请必要的审批。不要复用旧运行目录。
 
 ### 贡献新数据
 
@@ -59,4 +65,4 @@ curator-pretrain run --config run.json
 | [main-streaming.json](configs/main-streaming.json) | logical-l1-v1 | 第六版历史回放，保留源内筛选和逐域 Fuzzy |
 | [main.json](configs/main.json) | 物理 L1 兼容图 | 旧任务或物理基准，不能给 v2 续跑 |
 
-复制新模板后只迁移来源、已批准政策与资源配置，切换输出目录。不要在旧结果上改版本号。两个候选后端都保留。未完成同口径压力和恢复验收前保持 `candidate_backend=native`。旧图对照仅解释变更范围。Test 的耗时不能当作 Product 的提速。
+保留历史快照及其代码版本。升级时只迁移实际来源、已经批准且仍适用的政策和资源配置。详见[兼容性与回放](COMPATIBILITY.md)。

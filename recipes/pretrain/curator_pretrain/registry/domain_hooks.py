@@ -98,6 +98,15 @@ def resolve_hooks(config):
     return resolved
 
 
+def selected_verifiers(config: dict) -> dict:
+    """Expose the same resolved, scoped policies in both plan reports."""
+    policies = config["domain_hooks"]
+    if config["pipeline_mode"] == "test":
+        domain = config["test_domain"]
+        return {domain: policies[domain]}
+    return dict(policies)
+
+
 def process(rows, transform, specs):
     """Domain code sees only immutable text and a private copy of the upstream structure."""
     import json
