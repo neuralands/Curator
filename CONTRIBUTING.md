@@ -1,5 +1,10 @@
 # Contributing to NeMo Curator
 
+> [!IMPORTANT]
+> **Contributing to the L0–L2 pipeline in this fork?** Open your PR against [neuralands/Curator](https://github.com/neuralands/Curator). Start with the [contributor map](recipes/pretrain/README.md#contribution-locations), [first run](recipes/pretrain/START_HERE.md) and [v7 acceptance criteria](recipes/pretrain/V7_CHECKLIST.md). The [two pipelines](recipes/pretrain/PIPELINES.md) share operators. Domain Test produces review evidence. Only Product can publish L2. Keep local datasets, temporary tests and run outputs outside the checkout.
+>
+> 贡献预训练数据、清洗规则、组件或基础设施，请从[贡献路线](recipes/pretrain/README.md#contribution-locations)进入。下文保留上游 NeMo Curator 的通用流程和上游仓库链接。
+
 We're glad you're contributing to NeMo Curator. This guide explains what kinds of contributions we accept, where to ask questions, how to find a good first issue, and how to set up your environment and open a PR.
 
 All contributions are accepted under the project's [Apache License 2.0](LICENSE). All participants are expected to follow our [Code of Conduct](CODE_OF_CONDUCT.md).

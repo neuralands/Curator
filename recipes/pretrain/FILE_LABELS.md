@@ -1,6 +1,6 @@
 # 每个文件都有独立标签：L0–L4 通用契约
 
-> **[第七版双入口](PIPELINES.md)**　[单域 Test](curator_pretrain/orchestration/domain_test/README.md) · [全局 Product](curator_pretrain/orchestration/product/README.md) · [验收](STREAMING_MATRIX.md)
+> **[第七版双入口](PIPELINES.md)**　[单域 Test](curator_pretrain/orchestration/domain_test/README.md) · [全局 Product](curator_pretrain/orchestration/product/README.md) · [验收](V7_CHECKLIST.md)
 
 **实际文件和逻辑出现项分别追踪**　原件指向下载端同快照标签。L1 无正式正文文件或标签副本，沿逻辑清单的来源、块、原位、label_pin 和永久 ID 回查。Test 报告及 Product 的属性、排除、证据和正式 L2 文件均随 manifest 审计。诊断标签不能用于正式发布。
 
@@ -63,7 +63,7 @@
 
 ### 核对逐文件标签与实测读量
 
-`pipeline-result.json` 的 `verification_io.file_label_validations` 统计成功的完整标签投影检查次数，`file_label_reuses` 统计同一进程再次认证文件后复用投影结果的次数。一次检查可以覆盖许多分片。`forced_audits` 和 `sha256_payload_bytes` 分别统计强制核验次数和实际参与哈希的字节，可用于区分读盘成本和投影成本。
+`run` 将结果 JSON 打印到标准输出，文件名由[调用方保存时指定](README.md#review-results)。其中 `verification_io.file_label_validations` 统计成功的完整标签投影检查次数，`file_label_reuses` 统计同一进程再次认证文件后复用投影结果的次数。一次检查可以覆盖许多分片。`forced_audits` 和 `sha256_payload_bytes` 分别统计强制核验次数和实际参与哈希的字节，可用于区分读盘成本和投影成本。
 
 重新打开产物和在发布边界执行 Python 接口 `ArtifactStore.audit(ref)` 时，存储器检查 manifest、提交标记、清单、正文和标签的原始相对路径。指向相同字节的符号链接也会使检查失败。封存 L0 引用的上游原件按各自的原件证书核对。一个标签文件的物理行组最多容纳 1,024 行，合并小读批时待合并缓冲的预算为 4 MiB。单条宽记录可直接写出，原标签与正文的行对应关系保持一致。
 

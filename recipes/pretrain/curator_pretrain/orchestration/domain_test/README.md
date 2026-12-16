@@ -6,4 +6,6 @@
 
 `curator-pretrain run --config test.json` 启动共享 Reader、域前处理、Domain Exact 和 Domain Fuzzy。只在当前域归约，源内和域内跨来源重复均有成员映射。其他合法域单独计数。空域不得以另一域的数据补足。
 
-查看结果引用下的 `df-assets/summary.parquet`、`preview.parquet`、`out_of_scope.parquet`、`excluded.parquet` 和 `samples.parquet`。样例按永久 ID 取前 16 条，每条最多 256 个字符。核验父项保存 `pair-evidence.parquet`。检查标签、正文版本、主排除和冲突。报告不可作为 Product 上游。
+按[报告查询步骤](../../../AUTOMATION.md#report-lookup)打开 `tracking_root` 下 `completed_artifacts.diagnostic.relative_path` 指向的目录。查看其中的 `df-assets/summary.parquet`、`preview.parquet`、`out_of_scope.parquet`、`excluded.parquet` 和 `samples.parquet`。样例按永久 ID 取前 16 条，每条最多 256 个字符。核验父项保存 `pair-evidence.parquet`。检查标签、正文版本、主排除和冲突。报告不可作为 Product 上游。
+
+`preview.parquet` 中 `proposal` 的 `keep` 和 `propose_drop` 是本域保留与拟删建议。`exact_duplicate` 和 `substring_exclusion` 分别记录完全重复和子串排除。`pending` 需要复核证据或代表冲突。即使 `target_satisfied=true`，Test 的 `formal_l2_satisfied` 仍为 `false`。

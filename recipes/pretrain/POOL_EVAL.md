@@ -1,6 +1,6 @@
 # Product 的比较范围与评测保护
 
-> **[第七版双入口](PIPELINES.md)**　[单域 Test](curator_pretrain/orchestration/domain_test/README.md) · [全局 Product](curator_pretrain/orchestration/product/README.md) · [验收](STREAMING_MATRIX.md)
+> **[第七版双入口](PIPELINES.md)**　[单域 Test](curator_pretrain/orchestration/domain_test/README.md) · [全局 Product](curator_pretrain/orchestration/product/README.md) · [验收](V7_CHECKLIST.md)
 
 **授权范围**　Test 只读选定 L0，不建 Pool，不加载 Eval。Product 冻结候选与已有参考，跨域一次 Exact 和一次 Fuzzy。全局去污按公共及各适用专项独立验收，不能用一域阴性代替联合保护。旧参考只能在能还原原 DF 贡献时复用，参考不重复发布。
 

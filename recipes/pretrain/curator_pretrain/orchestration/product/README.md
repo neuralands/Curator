@@ -6,4 +6,10 @@
 
 `curator-pretrain run --config product.json` 启动全局 Exact、全局 Fuzzy 和去污。诊断也执行同一生产图。按结果的父引用查 `exact.parquet`、`components.parquet`、`pair-evidence.parquet`、`mark.parquet`、`final-pair-evidence.parquet`、`decisions.parquet`、`pending.parquet`。最后一份完全重复正文不能只按代表的域放弃其他域的保护。
 
+按[结果与追溯](../../../README.md#review-results)区分三种输出。
+
+- 常规诊断从 `completed_artifacts.diagnostic` 找 `df-assets/summary.parquet`，沿父引用查各分支。未决记录可能使结果处于 `pending`。
+- 运行中保护范围缺失时，若已生成缺口报告，查 `uncovered_scopes`、`df-assets/uncovered-scopes.parquet` 和 `pending.parquet`。缺少判定不能记成零命中。输入校验提前失败时可能没有报告。
+- 正式完成须核对 `status=completed`、`formal_l2_satisfied=true` 和 `completed_artifacts.l2`。用 `inspect` 检查引用，并按[运行指南](../../../AUTOMATION.md)复审产物。单个分片提交成功或诊断返回 0 都不足以发布。
+
 先运行 `curator-pretrain plan --config product.json`。正式模式 `evaluation.mode=release` 仅接受 `duckdb`。变更后端后须按新策略重新审批。将 `release_approval` 指向相对配置文件的 JSON，内含相同 `policy_sha256` 及 `membership`、`cross_domain_protection`、`df_view`、`verification` 四个审定项。每项需 `approved=true`、真实 `approved_by` 和复现实证的 `evidence_sha256`。这是审定记录的结构和指纹检查，人工还需核验签署人及对应实证。部分材料、诊断标签、缺失审定或待复核结论不能授权发布。

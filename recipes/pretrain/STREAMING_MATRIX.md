@@ -1,6 +1,6 @@
 # L0 → L2 第七版逐项交接与验收索引
 
-> **[第七版双入口](PIPELINES.md)**　[单域 Test](curator_pretrain/orchestration/domain_test/README.md) · [全局 Product](curator_pretrain/orchestration/product/README.md) · [验收](STREAMING_MATRIX.md)
+> **[第七版双入口](PIPELINES.md)**　[单域 Test](curator_pretrain/orchestration/domain_test/README.md) · [全局 Product](curator_pretrain/orchestration/product/README.md) · [验收](V7_CHECKLIST.md)
 
 **逐项验收以[第七版清单](V7_CHECKLIST.md)为准**。N01–N16 补充架构检查，R 组保留 87 项，另含通用、ID、核验与性能对照。X01–X08 未选择。清单列的是判据，不代表已通过。下面保留第六版编号、旧代码定位和历史假设。
 

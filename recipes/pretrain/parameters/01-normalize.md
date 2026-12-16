@@ -1,6 +1,6 @@
 # 阶段①：L0 → L1
 
-> **[第七版双入口](../PIPELINES.md)**　[单域 Test](../curator_pretrain/orchestration/domain_test/README.md) · [全局 Product](../curator_pretrain/orchestration/product/README.md) · [验收](../STREAMING_MATRIX.md)
+> **[第七版双入口](../PIPELINES.md)**　[单域 Test](../curator_pretrain/orchestration/domain_test/README.md) · [全局 Product](../curator_pretrain/orchestration/product/README.md) · [验收](../V7_CHECKLIST.md)
 
 **L1 终点**　保留来源过滤、最终内容哈希、标签定位、规则决定和稳定逻辑位置。配置中的 dedup_mode 只影响历史或指定 DF 样本选择。全局候选与单域候选均保留源内重复。逻辑分片会影响 DF 前缀和顺序，改动后应比较成员和分母。
 

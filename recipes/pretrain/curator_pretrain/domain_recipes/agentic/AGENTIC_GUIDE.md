@@ -11,7 +11,7 @@
 ## 接入和验收
 
 1. 修改 [agentic_parameters.json](agentic_parameters.json) 的 `overrides.verification`，在 `definitions` 解释每项变化。确需代码时在此目录增加 `rules.py` 和非空字符串 `VERSION`，按需实现 [normalize、clean、verify](../../../DOMAIN_RECIPES.md)。来源结构由[来源协议](../../../SOURCE_RECIPES.md)决定。
-2. 从[单域模板](../../../configs/pipelines/domain_test.json)填写已签发 L0 与 `test_domain=agentic`。核对 `domain-plan` 的继承、`plan` 的分支与两者 `verifiers.agentic`。Test 只生成域内拟处置，源内重复也参与域内 Exact 与独立 Fuzzy。
+2. 从[单域模板](../../../configs/pipelines/domain_test.json)按[来源与测试域绑定](../../../DOMAIN_RECIPES.md#domain-binding)填写已签发 L0、读取配方与 `test_domain=agentic`。核对 `domain-plan` 的继承、`plan` 的分支与两者 `verifiers.agentic`。Test 只生成域内拟处置，源内重复也参与域内 Exact 与独立 Fuzzy。
 3. 冻结输入，比较正文、拒绝、域外计数、逐对判定、标签和恢复。按[本域验收要求](validation/agentic_acceptance.json)提交证据。Product 另核对全局重复、拟删域方向和 Eval 保护。域贡献不要求维护全局环境锁或替换入口编排。
 
 **Domain Test 和 Product 均默认使用 DuckDB**（`candidate_backend=duckdb`）。在个人配置顶层写 `"candidate_backend": "cudf"` 可做诊断对照。数据量增大时，cuDF 可能凭并行归约和批量关联获得优势，实际收益取决于显存、传输成本和算子覆盖。 参见[资源与回退](../../../SCALING.md)。

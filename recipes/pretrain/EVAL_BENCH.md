@@ -1,6 +1,6 @@
 # Eval 目录、实际材料与 verifier
 
-> **[第七版双入口](PIPELINES.md)**　[单域 Test](curator_pretrain/orchestration/domain_test/README.md) · [全局 Product](curator_pretrain/orchestration/product/README.md) · [验收](STREAMING_MATRIX.md)
+> **[第七版双入口](PIPELINES.md)**　[单域 Test](curator_pretrain/orchestration/domain_test/README.md) · [全局 Product](curator_pretrain/orchestration/product/README.md) · [验收](V7_CHECKLIST.md)
 
 **接入范围**　Test 无需评测资源。Product 必须区分目录、已物化保护正文、partial 和 sealed。原件保留原格式，参考表用 Parquet，独立于训练池。按域绑定后逐项检查版本、split、逻辑记录和校验和。partial 仅支持获准诊断。
 

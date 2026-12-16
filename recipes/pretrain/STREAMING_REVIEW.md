@@ -1,6 +1,6 @@
 # 第七版 L0 → L2 代码自查
 
-> **[第七版双入口](PIPELINES.md)**　[单域 Test](curator_pretrain/orchestration/domain_test/README.md) · [全局 Product](curator_pretrain/orchestration/product/README.md) · [验收](STREAMING_MATRIX.md)
+> **[第七版双入口](PIPELINES.md)**　[单域 Test](curator_pretrain/orchestration/domain_test/README.md) · [全局 Product](curator_pretrain/orchestration/product/README.md) · [验收](V7_CHECKLIST.md)
 
 **复查入口**　[第七版检查项](V7_CHECKLIST.md) 对照 [运行说明](PIPELINES.md)。Test 不得提交 L2，Product 必须检查全局组件和按拟删域选择的直接证据。检查变更前后逐 ID 集合，作用域变化单列。下文第六版自查记录只解释旧版。
 

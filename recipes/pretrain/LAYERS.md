@@ -1,6 +1,6 @@
 # L0–L4 标签、产物与验收边界
 
-> **[第七版双入口](PIPELINES.md)**　[单域 Test](curator_pretrain/orchestration/domain_test/README.md) · [全局 Product](curator_pretrain/orchestration/product/README.md) · [验收](STREAMING_MATRIX.md)
+> **[第七版双入口](PIPELINES.md)**　[单域 Test](curator_pretrain/orchestration/domain_test/README.md) · [全局 Product](curator_pretrain/orchestration/product/README.md) · [验收](V7_CHECKLIST.md)
 
 **第七版层级**　L0 原件和标签只读。L1 是来源构造、域清洗后的完整出现项清单，按原位继承标签，不发布正式 L1 正文或独立标签副本。Test 的域内建议没有层级晋升效果。Product 的去重、去污染、覆盖审计及正式提交完成后才是 L2。L3、L4 保持原有边界。
 

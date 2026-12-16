@@ -1,6 +1,6 @@
 # 来源配方：从 L0 构造正文，再进入 L1
 
-> **[第七版双入口](PIPELINES.md)**　[单域 Test](curator_pretrain/orchestration/domain_test/README.md) · [全局 Product](curator_pretrain/orchestration/product/README.md) · [验收](STREAMING_MATRIX.md)
+> **[第七版双入口](PIPELINES.md)**　[单域 Test](curator_pretrain/orchestration/domain_test/README.md) · [全局 Product](curator_pretrain/orchestration/product/README.md) · [验收](V7_CHECKLIST.md)
 
 **先选来源契约**　源特有的字段检查、题答构造、仓库排序和消息渲染在来源层完成。通用域规则只读原始字段并处理派生正文。Test 先按上游主域圈定参选集合，两个入口都以最终正文重新建立内容指纹。无需再增加 Source Exact 过滤节点。
 
