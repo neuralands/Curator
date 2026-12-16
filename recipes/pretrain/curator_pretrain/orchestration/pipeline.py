@@ -147,13 +147,6 @@ class MainPipeline(NativePipelineIO, NormalizeOperations, CurationOperations, Do
                 )
             )
         if "streaming" in self.config:
-            from importlib.util import find_spec
-
-            if find_spec("duckdb") is None or find_spec("threadpoolctl") is None:
-                report["errors"].append("Install curator-pretrain[streaming] for logical L1")
-            if self.config.get("pipeline_mode")!="test" and any(p["decontamination"].get("backend") != "cuda"
-                   for p in self.config["resolved_domain_plan"]["policies"].values()):
-                report["errors"].append("Logical L1 requires CUDA decontamination for every active domain")
             self.store.event(self.run_id, "execution_settings", scheduler="streaming",
                              implementation=self.config.get("pipeline_mode","streaming.graph.Engine"), settings=self.config["streaming"],
                              execution=self.config["execution"])

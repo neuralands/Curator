@@ -4,8 +4,6 @@
 
 **继承已有标签**　上游已交付的 sublabels 与证据随出现项传播。不得因选择 Test 或改后端再次补标。多值子标签与唯一 primary_domain 分开。历史 web 兼容为 general，保留原来源键。下文补标方法仅用于授权的上游或旧输入流程。
 
-下文标为「旧图」的内容仅供历史回放。新任务按第七版模板执行。
-
 内容子标签仍可多选。`processing_domain` 只决定一个已验证的处理路线，不由某个子标签或路径隐藏决定；歧义要显式选择。六域配方不更改原厂标签、unknown 或来源证据的含义。[Domain 路由](DOMAIN_RECIPES.md)。
 
 本次原生Dedup和GPU去污不改变sublabel定义；属性随稳定记录ID和逐文件标签传递。算法内部整数ID不能替代业务/来源ID，筛选后保留完整排除证据。
@@ -72,4 +70,4 @@ Nemotron 各 split 的字段含义见 [NVIDIA 官方说明](https://huggingface.
 
 先静态检查配置、别名冲突、字段路径及来源配方绑定；随后在可用运行环境审计同一冻结样本上的原始标签、标准值、unknown/多标签比例和规则误标。NeMo 集成还需检查 bare/drop_fields、排除记录、混合来源及空分片的 Parquet schema、文件旁表与后续保留关系。吞吐验收对比开启前后的 CPU、RSS 与读写量，避免把标签计算另做成全量正文扫描。
 
-**旧图**　已完成静态检查、本地 CPU 行为/Parquet 往返与逐文件旁表校验；6ce0b43 的 [Linux CI](https://github.com/neuralands/Curator/actions/runs/47200705386)通过真实 NeMo Normalize/Clean、P=2 含空分片、逐文件标签及跨 run 复用。回归明确断言 `target_satisfied` 后再检查标签保留，不把失败目标的上游产物当结果。该输入是合成 Code 配方样例，源内 exact 按该来源政策关闭；真实来源、GPU 与规模验收继续单独记录。标签提取本身不调用质量模型，也不据此宣称来源已通过 Proxy/CPT 或训练准入。
+**历史验收**　已完成静态检查、本地 CPU 行为/Parquet 往返与逐文件旁表校验；6ce0b43 的 [Linux CI](https://github.com/neuralands/Curator/actions/runs/47200705386)通过真实 NeMo Normalize/Clean、P=2 含空分片、逐文件标签及跨 run 复用。回归明确断言 `target_satisfied` 后再检查标签保留，不把失败目标的上游产物当结果。该输入是合成 Code 配方样例，源内 exact 按该来源政策关闭；真实来源、GPU 与规模验收继续单独记录。标签提取本身不调用质量模型，也不据此宣称来源已通过 Proxy/CPT 或训练准入。

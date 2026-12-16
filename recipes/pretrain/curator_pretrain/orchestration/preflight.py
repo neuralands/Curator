@@ -373,6 +373,21 @@ def _check_limits(inspected: list[dict[str, Any]], maximum: int, maximum_bytes: 
     return errors, warnings
 
 
+def _stream_requirements(config: dict[str, Any], *, static_only: bool) -> list[str]:
+    """Use the same streaming dependency checks for the CLI and execution."""
+    if "streaming" not in config:
+        return []
+    errors = []
+    if not static_only and any(importlib.util.find_spec(name) is None for name in ("duckdb", "threadpoolctl")):
+        errors.append("Install curator-pretrain[streaming] for logical L1 (both DuckDB and cuDF paths)")
+    policies = config.get("resolved_domain_plan", {}).get("policies", {})
+    if config.get("pipeline_mode") != "test" and any(
+        policy["decontamination"].get("backend") != "cuda" for policy in policies.values()
+    ):
+        errors.append("Logical L1 requires CUDA decontamination for every active domain")
+    return errors
+
+
 def preflight(
     config: dict[str, Any],
     *,
@@ -451,6 +466,7 @@ def preflight(
         warnings.extend(limit_warnings)
     except (ValueError, OSError, KeyError, ImportError, TypeError) as exc:
         errors.append(str(exc))
+    errors.extend(_stream_requirements(config, static_only=static_only))
     if not static_only:
         from curator_pretrain.infra.domain_environment import domain_environment_errors
 
@@ -484,6 +500,7 @@ def preflight(
         "output_level": None if config.get("streaming") and diagnostic else "L0" if until == "ingest" else "L2" if target_l2 else "L1",
         "runtime_checked": not static_only,
         "requires_gpu": required_gpu,
+        **({"candidate_backend": config["candidate_backend"]} if config.get("pipeline_mode") else {}),
         "inputs": inspected,
         "effective_processing_profiles": profiles,
         "effective_rule_filters": rules,

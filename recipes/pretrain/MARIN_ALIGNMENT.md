@@ -4,29 +4,25 @@
 
 **功能边界**　来源构造、方向核验和去污染语义参考 Marin e19b2990。Exact 由 NeMo MD5 归约。公共候选使用 24 字符、260 维、20 bands。Marin 的 5 字符、286 维配置只用于历史对照。六域在拟删除方选择核验政策，连通本身不授权删除。
 
-下文标为「旧图」的内容仅供历史回放。新任务按第七版模板执行。
-
-> 记录主域与标签证书为项目输入契约。源内与跨源 Exact 共用 MD5 的独立属性路径仅供诊断。 [接入与验收](L0_L2.md)
-
-**旧图**　Domain 正文改写与规则先于源内 Exact。全局比较范围和公共/各域 Eval 是项目政策；Marin 的特征、Bloom、DF 与因果命中须在同一材料上逐记录对照。[Pool 与分域验收](POOL_EVAL.md)。
+两个入口只共享算法实现，比较空间分别固定。Test 使用单域候选，Product 使用全局候选。当前处理顺序以[执行图](PIPELINES.md)为准。
 
 本轮采用 NeMo 原生执行/去重，Marin 作为来源处理和等价去污参考；不再要求公共 Dedup 签名或环境与 Marin 位级相同。[六域设计](DOMAIN_RECIPES.md)、[GPU 去污](GPU_DECONTAMINATION.md)、[当前环境](ENVIRONMENT.md) 是当前入口。
 
 | 环节 | 当前主线 | 与 Marin 的边界 |
 | --- | --- | --- |
 | L0/L1 来源构造 | 复用 NeMo Reader、多输入 Modify、Score、Writer；来源适配由版本化配方指定 | 保留来源专用字段/过滤/正文与例外；不因域标签统一套数学或代码门槛 |
-| **旧图** L1 源内 Exact | 原生 GPU MD5、完整源内范围、明确代表顺序 | 不强制 XXH3 充当原生去重键；XXH3 仍是现有来源内容追踪身份 |
-| 全局 Exact/Fuzzy | 独立计算 MD5 和原生 24 字符、20×13 签名，seed 42。全局 CC 产生候选 | 按拟删除方的域核验直接三词片段覆盖率、保护字段和 16 个来源例外。单域 Test 只选本域，不读取其他域的代表 |
+| 逻辑 L1 | 按原始定位保留全部有效出现项，继承下载端标签 | 不在 L1 提前删源内重复。独立 DF 抽样可有来源筛选 |
+| Exact/Fuzzy | 独立计算 MD5 和原生 24 字符、20×13 签名，seed 42。全局 CC 产生候选 | 按拟删除方的域核验直接三词片段覆盖率、保护字段和 16 个来源例外。单域 Test 只选本域，不读取其他域的代表 |
 | GPU Decontam | 自定义薄 CUDA Stage/内核 + 原生 NeMo IO/聚合；CPU oracle 显式保留 | 固定 e19b2990 的特征、Bloom、DF、短文/fallback/因果命中语义；H100合成组件及NeMo集成已通过，真实来源/生产L2及规模另验 |
 | 六域配方 | 已有解析、继承、路由、DAG、环境和追踪接口 | 继承/接线不证明每个真实来源已验证；逐源证据独立登记 |
 | 标签/发布 | 项目逐文件标签、完整保留/排除/lineage、层级门槛 | 项目要求，不冒充 Marin 原生数据格式 |
 
-2026-12-13，代码 `a443940` 在真实 H100 上通过8项主测试和62项补充检查，覆盖 NVRTC/cuDF、原生去重、默认及边界DF和NeMo去污Stage；[运行记录与限制](GPU_DECONTAMINATION.md#gpu-acceptance-20261213)。主机 C++ 向量对照保留为辅助证据。完整 L0→L2 CLI、生产L2、TB吞吐和新锁镜像仍等待独立证据。下面保留旧发布记录，所有“通过”仅适用于各自版本/测试范围。
+**Domain Test 和 Product 均默认使用 DuckDB**（`candidate_backend=duckdb`）。在个人配置顶层写 `"candidate_backend": "cudf"` 可做诊断对照。数据量增大时，cuDF 可能凭并行归约和批量关联获得优势，实际收益取决于显存、传输成本和算子覆盖。 详见[执行分工和实测条件](SCALING.md)。
 
 <details>
 <summary>历史版本记录（不代表当前默认政策或验收）</summary>
 
-# L0–L2：Marin 最终对齐复查
+## 历史对照记录 · 仅限对应版本
 
 参考固定为 Marin **`e19b29901a8da95c5898d38973448ecf61509fa2`**，复查日期 2026-12-03。该提交是目前项目已经迁入并可核对的基准；不自动追随上游 main。L0–L4 等级、业务追踪 ID、完整排除记录，以及 L0 原始格式/L1 起 Parquet 的存储边界采用项目约定；L0–L2 的正文处理、匹配和判定采用此版本 Marin。参数定义见 [PARAMETERS.md](PARAMETERS.md)，层级边界见 [LAYERS.md](LAYERS.md)。
 
@@ -62,7 +58,7 @@
 
 ### Pipeline 图验收
 
-矢量 SVG 已渲染复查：两次 Exact、两种顺序、source/shard/ID、检测属性与删除、独立方法分支、L2 无评分/聚类/token、L3 两种表示、CLIMB 四步均显式标明。图展示逻辑依赖，当前全局检测顺序执行；源内按键 exact 可在最终物理布局前完成。图不授予运行、规模或训练资格。[主图](assets/main-pipeline.svg)。
+旧图记录保留在[固定版本](https://github.com/neuralands/Curator/blob/88d4a48faa9dcdb04b2386ff2b5c4ffe6c14793c/recipes/pretrain/MARIN_ALIGNMENT.md#pipeline-图验收)。当前主图对应第七版。
 
 ## 0.13 所有层级的逐文件标签（2026-12-03）
 

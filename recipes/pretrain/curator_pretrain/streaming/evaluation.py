@@ -10,6 +10,7 @@ import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
+from curator_pretrain.core.candidate_backend import DF_ROWS
 from curator_pretrain.core.contracts import ArtifactRef, ContractError, file_sha256
 from curator_pretrain.stages.s02_curation.decontamination import build_eval_index
 from curator_pretrain.stages.s02_curation.gpu_decontamination.prepared import material_key
@@ -111,7 +112,7 @@ def source_df(log, devices, source, policy, baseline, bloom_ref):
             view(db, "pairs", [pair_path])
             reject(db, f"SELECT ordinal FROM pairs WHERE ordinal<0 OR ordinal>={count}", "Invalid DF position")
             from .candidates import enabled,grouped
-            if log.run.config.get("candidate_backend")=="cudf" and enabled(log,db.sql("SELECT count(*) FROM pairs").fetchone()[0],limit=1000000):
+            if enabled(log, lambda: db.sql("SELECT count(*) FROM pairs").fetchone()[0], limit=DF_ROWS):
                 grouped(log,db,folder/"counts.parquet","pairs",dict(local=int(local)),"SELECT hash,ordinal FROM pairs")
             else:
                 output(db, folder / "counts.parquet", f"""
@@ -148,7 +149,7 @@ def fold_counts(log, receipts):
             view(db, "contributions", paths)
             support = "coalesce(support,1)" if "support" in db.table("contributions").columns else "1"
             from .candidates import enabled,grouped
-            if log.run.config.get("candidate_backend")=="cudf" and enabled(log,db.sql("SELECT count(*) FROM contributions").fetchone()[0],limit=1000000):
+            if enabled(log, lambda: db.sql("SELECT count(*) FROM contributions").fetchone()[0], limit=DF_ROWS):
                 grouped(log,db,dst/"counts.parquet","fold",{},f"SELECT hash,contribution,cast({support} AS BIGINT) AS support FROM contributions")
             else:
                 output(db, dst / "counts.parquet", f"""SELECT hash,sum(contribution)::BIGINT AS contribution,

@@ -1,13 +1,13 @@
-# Domain 配方维护模板
+# 域规则变更说明模板
 
-## 第七版域贡献入口
+**适用范围**　填写现有域、来源快照、单一主域证据、预期行为和失效边界。先检查[域包](../../../DOMAIN_RECIPES.md)。注册新域属于平台变更，复制 [schema 样例](domain_recipe_template.json) 不会自动注册。
 
-[单域 Test](../../orchestration/domain_test/README.md) · [Product](../../orchestration/product/README.md) · [共享接口](../../../DOMAIN_RECIPES.md)
+| 本次改哪里 | 请填写 |
+| --- | --- |
+| Normalize | 仅列与来源构造和共享变换的差异、前后正文和追溯证据 |
+| Rule-based Clean | 适用条件、拒绝原因、计数及误删反例 |
+| Fuzzy Verification | 拟删方向、字段存在性、阈值、直接比较证据与保护例 |
 
-Default 提供共同参数。域负责人维护正文 Normalize、规则清洗和 Fuzzy 核验三处。域内不得覆盖 MinHash，规则变更附真重复、应保护、证据缺失各一例。Test 报告与 Product 诊断分开提交。
+只填受影响的项。注明参数名、单位、范围、继承值、覆盖值和影响。需要函数时记录 `rules.py` 的 `VERSION` 和源码摘要。按相同 L0 提交 Test 对照、缺失字段和恢复证据，再给出 Product 跨域复查范围。说明仍未验证的项目。
 
-若需新增函数，在本目录放置带 VERSION 的 `rules.py`，按需实现 normalize、clean、verify。域策略只裁定候选对，不能直接删除。以下旧配方中的源内筛选及域内建图仅用于历史入口。
-
-此目录不是可路由配方。仅六个稳定 domain 可登记；先复制结构到对应 domain，固定父版本，保留未覆盖步骤的继承。
-
-逐项填写：来源结构与适配、六个步骤的覆盖/继承、参数定义与来源、Fuzzy 比较范围、环境最终锁、资源、验收证据和未支持边界。更改 `steps` 的入口必须位于本配方包并经实际 DAG 调用；不要复制框架。详见 [DOMAIN_RECIPES](../../../DOMAIN_RECIPES.md)。
+**Domain Test 和 Product 均默认使用 DuckDB**（`candidate_backend=duckdb`）。在个人配置顶层写 `"candidate_backend": "cudf"` 可做诊断对照。数据量增大时，cuDF 可能凭并行归约和批量关联获得优势，实际收益取决于显存、传输成本和算子覆盖。 提交性能主张前附[同口径对照](../../../SCALING.md)。

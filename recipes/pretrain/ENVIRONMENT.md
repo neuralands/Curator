@@ -2,9 +2,7 @@
 
 > **[第七版双入口](PIPELINES.md)**　[单域 Test](curator_pretrain/orchestration/domain_test/README.md) · [全局 Product](curator_pretrain/orchestration/product/README.md) · [验收](STREAMING_MATRIX.md)
 
-**同一套 Linux GPU 环境**　两个入口共用已锁定的 NeMo、Ray、CUDA、RAPIDS 和 PyArrow。流式执行还需安装本配方 streaming extra 的 DuckDB 与 threadpoolctl。选择 cudf 后仍需 DuckDB 处理审计与回退。Test 无需 Eval 数据。生产诊断仍需适用的实际保护材料。
-
-下文标为「旧图」的内容仅供历史回放。新任务按第七版模板执行。
+**Domain Test 和 Product 均默认使用 DuckDB**（`candidate_backend=duckdb`）。在个人配置顶层写 `"candidate_backend": "cudf"` 可做诊断对照。数据量增大时，cuDF 可能凭并行归约和批量关联获得优势，实际收益取决于显存、传输成本和算子覆盖。 两种入口均要安装 [streaming extra](pyproject.toml)，需要 DuckDB 和 threadpoolctl。`execution.backend`、NeMo 的 Stage 以及 CUDA 依赖仍保留。请核对[回退条件](SCALING.md)。
 
 > 主入口需要同一环境中的 NeMo、Ray、Arrow 与 GPU 依赖。启动前固定可见 GPU。既有环境收据只对应当时版本，本候选还需单卡复核。 [接入与验收](L0_L2.md)
 
@@ -45,7 +43,7 @@
 
 关键安装步骤是：先装 build 组，再按冻结锁装所选组，最后执行 `uv pip check` 和 `python -m curator_pretrain environment-report --check-dependencies`。安装器 `python install_runtime.py --profile cuda13` 会处理相同步骤、镜像传输和记录。不要在源码仓库内创建测试环境或缓存。
 
-**旧图**　只有 CPU 环境时可读取、来源转换、规则处理、维护标签与运行 CPU 去污组件；**默认 Normalize 含源内 GPU Exact，因此 CPU-only 不等于能完成默认 L1 或 L2。** 已登记的源内 Exact 例外继续由来源配方决定。
+只有 CPU 环境时可做模板解析、政策检查和 DuckDB 窄表对照。单域 Test 仍依赖 GPU Exact 和 Fuzzy，Product 还要运行 CUDA 去污。CPU 对照收据不授予发布权限。
 
 ## 镜像构建与平台发布
 
@@ -60,7 +58,7 @@
 - 修改依赖入口后重新解析锁，再检查 CPU 和 GPU 所选组；不手改 uv.lock 的版本或哈希。
 - 根据本次步骤预检，GPU 去重不因未装 dupekit 而被误拒；CPU 去污缺 oracle 仍明确失败。
 - `decontamination.backend=cpu/cuda` 是显式选择；CUDA 不支持的模式不回退 CPU。
-- 原件保持 L0 字节；L1 起数据表 Parquet；临时缓存/报告在仓库外。team/Data 默认只读。
+- 原件保持 L0 字节；逻辑 L1 继承标签，实体表使用 Parquet；临时缓存/报告在仓库外。team/Data 默认只读。
 - 自定义 domain 组件需要声明额外依赖，不能给所有数据入口无条件加入重量级包。
 
 ## 修改后的验收

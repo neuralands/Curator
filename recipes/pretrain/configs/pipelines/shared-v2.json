@@ -27,7 +27,7 @@
   "streaming": {
     "contract": "logical-l1-v2"
   },
-  "candidate_backend": "native",
+  "candidate_backend": "duckdb",
   "verification_limits": {
     "component_rows": 4096,
     "component_bytes": 67108864,

@@ -107,8 +107,9 @@ def local_source(log, src, ranges, view_name="clean"):
             number(db, folder, name, name, log.settings["dedup_id_mode"], log=log,
                    prefix_files=[] if name == "clean" and src.layout["dedup_mode"] == "none"
                    else [directory(log.run, ranges) / "prefix.parquet"])
-            from .candidates import enabled,local_map
-            gpu=enabled(log,db.sql("SELECT count(*) FROM numbered").fetchone()[0]) if log.run.config.get("candidate_backend")=="cudf" else False
+            from .candidates import enabled, local_map
+
+            gpu = enabled(log, lambda: db.sql("SELECT count(*) FROM numbered").fetchone()[0])
             if gpu:
                 local_map(log,db,src,folder,name)
             else:
