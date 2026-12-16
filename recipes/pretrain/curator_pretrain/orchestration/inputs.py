@@ -19,7 +19,9 @@ if TYPE_CHECKING:
     from curator_pretrain.core.artifacts import ArtifactStore
 
 
-def resolve_l0_inputs(store: ArtifactStore, artifact_ids: list[str], source_ids: set[str]) -> tuple[ArtifactRef, ...]:
+def resolve_l0_inputs(
+    store: ArtifactStore, artifact_ids: list[str], sources: dict[str, dict]
+) -> tuple[ArtifactRef, ...]:
     if len(set(artifact_ids)) != len(artifact_ids):
         msg = "Fixed L0 input identities must be distinct"
         raise ContractError(msg)
@@ -29,9 +31,19 @@ def resolve_l0_inputs(store: ArtifactStore, artifact_ids: list[str], source_ids:
         metadata = store.verify(ref)["metadata"]
         validate_level_metadata(metadata)
         source = metadata.get("source_id")
-        if metadata["level"] != "L0" or source not in source_ids:
+        if metadata["level"] != "L0" or source not in sources:
             msg = "Each fixed L0 must be raw and have a matching source field/profile configuration"
             raise ContractError(msg)
+        configured = sources[source]
+        if (
+            not metadata.get("upstream_binding")
+            or metadata["upstream_binding"] != configured.get("resolved_l0_labels")
+            or metadata.get("raw_object_roots") != [configured.get("input_root")]
+            or metadata.get("revision") != configured.get("revision")
+            or metadata.get("role", "training") != configured.get("role", "training")
+        ):
+            message = f"needs_review: L0 reference does not match the certified source {source!r}"
+            raise ContractError(message)
         if source in seen_sources:
             msg = "One run accepts one raw snapshot per source; compare raw versions in separate runs"
             raise ContractError(msg)
@@ -67,14 +79,52 @@ def _partition_ids(path: Path, allowed_levels: frozenset[str] = frozenset({"L1"}
 
 def _ready_metadata(metadata: dict) -> None:
     validate_level_metadata(metadata)
+    if metadata.get("primary_domain_contract") != "single-v2" or metadata.get("additional_route_variants"):
+        message = "needs_review: legacy routing is read-only. Rebuild from certified upstream L0"
+        raise ContractError(message)
+    if metadata.get("diagnostic_only"):
+        msg = "A partial Eval diagnostic cannot enter a comparison Pool or be promoted"
+        raise ContractError(msg)
+    if metadata.get("l1_usage") == "df_only":
+        msg = "DF statistics cannot enter a candidate or reference Pool"
+        raise ContractError(msg)
     if metadata.get("selection_status") == "pending" or metadata.get("normalization_order_status") == "pending":
-        msg = "Fixed L1/Pool inputs cannot be an unselected or unordered working snapshot; use the final clean/normalize result"
+        msg = "Fixed L1/Pool inputs need completed selection and ordering. Use the final --until normalize result."
         raise ContractError(msg)
     from curator_pretrain.core.boundaries import PUBLICATION_SCHEMA_VERSION
 
     if metadata.get("publication_schema_version") != PUBLICATION_SCHEMA_VERSION:
         msg = "Fixed L1/L2 inputs must have passed the current publication gates; preserve and reprocess legacy artifacts"
         raise ContractError(msg)
+
+
+def check_source_l1s(store: ArtifactStore, refs: tuple[ArtifactRef, ...], config: dict) -> None:
+    """A candidate is one completed source. Pools have a separate input contract."""
+    from curator_pretrain.registry.l1_plan import require_ordered_source
+
+    seen = set()
+    plans = config["resolved_domain_plan"]["source_l1"]
+    for ref in refs:
+        manifest = store.verify(ref)
+        metadata = manifest["metadata"]
+        source, domain = metadata.get("source_id"), metadata.get("processing_domain")
+        require_ordered_source(manifest, plans.get(source))
+        if source in seen or config["resolved_domain_plan"]["source_routes"].get(source, domain) != domain:
+            msg = "Use one fixed L1 per source with its original Domain. Compare different recipes in separate runs."
+            raise ContractError(msg)
+        seen.add(source)
+        changes = config.get("domain_overrides", {}).get(domain, {})
+        if source not in plans and (
+            changes.get("normalize")
+            or changes.get("reader")
+            or any(
+                extensions.get(slot)
+                for extensions in (changes.get("extensions", {}), config["extensions"])
+                for slot in ("cleaner", "after_clean", "rules")
+            )
+        ):
+            msg = "Include the source configuration to check L1 overrides or rerun from --from-l0"
+            raise ContractError(msg)
 
 
 def resolve_l1_inputs(

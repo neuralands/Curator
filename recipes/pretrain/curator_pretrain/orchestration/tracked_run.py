@@ -55,8 +55,11 @@ class TrackedRun(ABC):
 
         self.store = ArtifactStore(
             config["tracking_root"],
+            share_file_checks=self.automation["input_verification"] == "run",
             read_batch_rows=effective_read_rows(config, config["artifact_io"]["parquet_batch_rows"]),
         )
+        self.store.read_row_cap = config["artifact_io"]["parquet_batch_rows"]
+        self.store.read_byte_cap = config["execution"]["batch_decoded_bytes"]
         if resume_run_id:
             previous = self.store.run_info(resume_run_id)
             code, _, _ = capture_code(REPOSITORY, RECIPE_DIR)
@@ -82,6 +85,8 @@ class TrackedRun(ABC):
         if context is not None and not operation.startswith(("ingest:", "import_l0:")):
             operation += ":domain=" + context["domain"]
             parameters = {**parameters, "domain_execution": context}
+        if getattr(self, "df_only", False):
+            operation += ":df_only"
         return OperationRunner(self).execute(operation, parameters, inputs, callback, source_slug)
 
     def _ingest(self, source: dict[str, Any], inventory: list[dict[str, Any]]) -> ArtifactRef:
@@ -129,11 +134,14 @@ class TrackedRun(ABC):
             "pipeline_run_id": self.run_id,
             "execution_mode": self.execution_mode,
             "level_schema_version": LEVEL_SCHEMA_VERSION,
-            "artifact_levels": {ref.artifact_id: self.store.verify(ref)["metadata"].get("level") for ref in refs},
+            "artifact_levels": {ref.artifact_id: self.store.audit(ref)["metadata"].get("level") for ref in refs},
             "status": status,
             "artifacts": [ref.to_dict() for ref in refs],
             "downstream_execution": "not_started",
             "verification_io": dict(self.store.verification_metrics),
         }
+        session = getattr(self, "native_session", None)
+        if session is not None:
+            result["native_driver_lock"] = dict(session.metrics)
         self.store.event(self.run_id, "run_boundary", **{k: v for k, v in result.items() if k != "pipeline_run_id"})
         return result

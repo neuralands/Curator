@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import errno
 import time
+from contextlib import nullcontext
 from typing import TYPE_CHECKING
 
 from curator_pretrain.core.contracts import ArtifactRef, ContractError, file_sha256
@@ -36,7 +37,9 @@ class OperationRunner:
         source_slug: str | None = None,
     ) -> ArtifactRef:
         self.run.assert_frozen_request()
-        request = request_identity(self.store, self.run.run_id, operation, parameters, inputs, callback)
+        request = request_identity(
+            self.store, self.run.run_id, operation, parameters, inputs, callback, code_verified=True
+        )
         node = "node_" + request.fingerprint
         self.journal.record(
             node,
@@ -100,7 +103,7 @@ class OperationRunner:
         if not (target / "_SUCCESS").is_file():
             return None
         ref = ArtifactRef(app.artifact_id, app.relative_path, file_sha256(target / "manifest.json"))
-        self.store.verify(ref)
+        self.store.audit(ref)
         self.store.register(ref)
         return ref
 
@@ -145,11 +148,23 @@ class OperationRunner:
             snapshot.publication_guard = guard
             try:
                 self.journal.record(node, "running", application_id=app.application_id, attempt_id=snapshot.attempt_id)
-                metadata = callback(snapshot)
-                self.journal.record(node, "validating", attempt_id=snapshot.attempt_id)
-                ref = snapshot.commit({"execution_mode": self.run.execution_mode, **metadata})
+                inputs = (
+                    self.store.verified_inputs(app.inputs)
+                    if self.settings.get("input_verification") in {"operation", "run"} and app.inputs
+                    else nullcontext(None)
+                )
+                with inputs as snapshot.input_guard:
+                    metadata = callback(snapshot)
+                    registration = getattr(self.run, "stream_registration", None)
+                    if registration is not None:
+                        registration.computing_done(app.operation)
+                    self.journal.record(node, "validating", attempt_id=snapshot.attempt_id)
+                    ref = snapshot.commit({"execution_mode": self.run.execution_mode, **metadata})
                 if app.reuse_identity is not None and metadata.get("processing_state") != "partial":
-                    self.cache.register(request, ref)
+                    if registration is None:
+                        self.cache.register(request, ref, producer=snapshot)
+                    else:
+                        registration.register(app.operation, self.cache, request, ref, snapshot)
                 self.journal.record(node, "committed", artifact=ref.to_dict(), attempt_id=snapshot.attempt_id)
             except BaseException as exc:
                 retry = (

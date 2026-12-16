@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from contextlib import nullcontext
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -18,6 +19,7 @@ if TYPE_CHECKING:
 
     from curator_pretrain.core.artifacts import ArtifactStore, Snapshot
     from curator_pretrain.core.contracts import ArtifactRef
+    from curator_pretrain.infra.runtime import NativeSession
     from curator_pretrain.stages.s02_curation.dedup import MinHashParams
 
 EXACT_SCHEMA = pa.schema(
@@ -31,6 +33,9 @@ EXACT_SCHEMA = pa.schema(
         ("trace_selection_reason", pa.string()),
     ]
 )
+
+
+EXACT_PROTECTION_SCHEMA = EXACT_SCHEMA.append(pa.field("trace_exact_protection_domains", pa.list_(pa.string())))
 
 
 class DetectionIndex:
@@ -65,7 +70,7 @@ class DetectionIndex:
             msg = "Detection scratch quota exhausted; no detection result is published"
             raise ContractError(msg)
 
-    def prepare(  # noqa: PLR0913
+    def prepare(
         self,
         store: ArtifactStore,
         parent: ArtifactRef,
@@ -74,22 +79,50 @@ class DetectionIndex:
         include_text: bool = False,
         text_cap: int | None = None,
         verification_chars: int | None = None,
+        shared_md5: bool = False,
+        payload_fields: tuple[str, ...] | None = None,
         source_priority: tuple[str, ...] = (),
     ) -> None:
         columns = {"trace_record_id", "trace_content_hash", "trace_source_id", "trace_source_locator"}
+        if shared_md5:
+            columns.update(("trace_native_exact_md5", "trace_md5_content_hash"))
         self.paths = sorted((store.root / parent.relative_path / "data").glob("*.parquet"))
         for file, path in enumerate(self.paths):
             with pq.ParquetFile(path) as parquet:
-                selected = columns | {"trace_keep_fuzzy_duplicates"} | ({"text"} if include_text else set())
+                selected = (
+                    columns
+                    | {
+                        "trace_keep_fuzzy_duplicates",
+                        "primary_domain",
+                        "processing_domain",
+                        "trace_processing_routes",
+                        "trace_exact_protection_domains",
+                    }
+                    | ({"text"} if include_text else set())
+                )
                 selected |= {name for name in parquet.schema_arrow.names if name.startswith("trace_normalize_")}
+                if payload_fields is not None:
+                    missing = set(payload_fields) - set(parquet.schema_arrow.names)
+                    if missing:
+                        raise ContractError(f"Occurrence payload fields are missing: {sorted(missing)}")
+                    selected = columns | set(payload_fields)
+                    if normalized:
+                        selected.update(("trace_normalize_partition", "trace_normalize_row_index"))
+                    if include_text:
+                        selected.add("text")
                 ordinal = 0
-                for batch in parquet.iter_batches(
-                    columns=sorted(selected & set(parquet.schema_arrow.names)),
-                    batch_size=store.read_batch_rows,
-                    use_threads=False,
-                ):
+                for batch in store.iter_batches(parquet, sorted(selected & set(parquet.schema_arrow.names))):
                     values = []
                     for row in batch.to_pylist():
+                        if shared_md5:
+                            key = row.get("trace_native_exact_md5")
+                            if (
+                                not isinstance(key, str)
+                                or len(key) != 32
+                                or any(c not in "0123456789abcdef" for c in key)
+                                or row.get("trace_md5_content_hash") != row["trace_content_hash"]
+                            ):
+                                raise ContractError("Native MD5 is missing or belongs to a different body")
                         locator = json.loads(row["trace_source_locator"])
                         part = row.get("trace_normalize_partition", 0) if normalized else locator["file_order"]
                         if normalized:
@@ -100,15 +133,13 @@ class DetectionIndex:
                             )
                         else:
                             position = f"{locator.get('row_group', 0):020d}:{locator['row_index']:020d}"
-                        payload = canonical_json(row).decode()
+                        payload = row if payload_fields is None else {name: row[name] for name in payload_fields}
                         if include_text:
-                            payload = canonical_json(
-                                {
-                                    **row,
-                                    "text": row["text"] if text_cap is None else row["text"][:text_cap],
-                                    "original_text_chars": len(row["text"]),
-                                }
-                            ).decode()
+                            payload = {
+                                **payload,
+                                "text": row["text"] if text_cap is None else row["text"][:text_cap],
+                                "original_text_chars": len(row["text"]),
+                            }
                         values.append(
                             (
                                 row["trace_record_id"],
@@ -118,7 +149,7 @@ class DetectionIndex:
                                 position,
                                 file,
                                 ordinal,
-                                payload,
+                                canonical_json(payload).decode(),
                                 min(len(row["text"]), verification_chars)
                                 if include_text and verification_chars is not None
                                 else len(row["text"])
@@ -132,17 +163,35 @@ class DetectionIndex:
                     except sqlite3.IntegrityError as exc:
                         msg = "Duplicate occurrence identity in frozen dedup input"
                         raise ContractError(msg) from exc
-                    self.quota()
+                    # File size checks still run on every bounded frame. Avoid
+                    # transaction boundaries for every tiny Parquet tail.
+                    if self.path.stat().st_size > self.quota_bytes:
+                        self.quota()
+                self.quota()
+        self._rank_occurrences(source_priority)
+
+    def _rank_occurrences(self, source_priority: tuple[str, ...]) -> None:
         cases = " ".join("WHEN ? THEN ?" for _ in source_priority)
         order = f"CASE source {cases} ELSE {len(source_priority)} END," if cases else ""
+        # Rank the narrow key view only. Retain the original identity PK rather
+        # than copying all JSON payloads through a second sorted table.
+        self.db.execute("ALTER TABLE raw RENAME TO documents")
+        self.db.execute("ALTER TABLE documents ADD COLUMN numeric_id INTEGER")
         self.db.execute(
-            f"CREATE TABLE documents AS SELECT row_number() OVER (ORDER BY {order}source,part,position,identity)-1 AS numeric_id,* FROM raw",  # noqa: S608 -- SQL fragments are fixed syntax; all source IDs are bound parameters.
+            f"CREATE TABLE ranks AS SELECT identity,row_number() OVER (ORDER BY {order}source,part,position,identity)-1 AS numeric_id FROM documents",
             tuple(value for rank, source in enumerate(source_priority) for value in (source, rank)),
         )
+        self.quota()
+        self.db.execute(
+            "UPDATE documents AS d SET numeric_id=r.numeric_id FROM ranks AS r WHERE d.identity=r.identity"
+        )
+        self.db.execute("DROP TABLE ranks")
+        if self.db.execute("SELECT 1 FROM documents WHERE numeric_id IS NULL LIMIT 1").fetchone():
+            message = "Incomplete numeric identity mapping"
+            raise ContractError(message)
         self.db.execute("CREATE UNIQUE INDEX document_numeric_id ON documents(numeric_id)")
-        self.db.execute("CREATE UNIQUE INDEX document_identity ON documents(identity)")
         self.db.execute("CREATE INDEX document_hash ON documents(hash,numeric_id)")
-        self.db.execute("DROP TABLE raw")
+        self.db.execute("CREATE UNIQUE INDEX document_file_row ON documents(file,row)")
         self.count = self.db.execute("SELECT COUNT(*) FROM documents").fetchone()[0]
         self.quota()
 
@@ -206,7 +255,13 @@ class DetectionIndex:
         return tasks
 
     def input_tasks(
-        self, *, text_chars: int | None, target_bytes: int, shard_rows: int, include_text: bool = False
+        self,
+        *,
+        text_chars: int | None,
+        target_bytes: int,
+        shard_rows: int,
+        include_text: bool = False,
+        hash_field: str = "trace_content_hash",
     ) -> list:
         from nemo_curator.stages.deduplication.id_generator import CURATOR_DEDUP_ID_STR
         from nemo_curator.stages.text.io.writer.parquet import ParquetWriter
@@ -228,7 +283,10 @@ class DetectionIndex:
             rows, size = [], 0
 
         for number, content, body in self.db.execute("SELECT numeric_id,hash,body FROM documents ORDER BY numeric_id"):
-            row = {CURATOR_DEDUP_ID_STR: number, "trace_content_hash": content}
+            row = {
+                CURATOR_DEDUP_ID_STR: number,
+                hash_field: (content if hash_field == "trace_content_hash" else json.loads(body)[hash_field]),
+            }
             if include_text:
                 if body is None:
                     msg = "MinHash input requires text retained in the occurrence map"
@@ -295,12 +353,37 @@ def task_rows(tasks: list) -> Iterator[dict]:
                     yield from batch.to_pylist()
 
 
-def native_exact(index: DetectionIndex, *, target_bytes: int, shard_rows: int, precomputed: bool = False) -> None:
+def selected_exact(index: DetectionIndex) -> None:
+    """Fuzzy consumes a checked Global Exact selection. Duplicates here are an error."""
+    index.db.execute("CREATE TABLE excluded (numeric_id INTEGER PRIMARY KEY) WITHOUT ROWID")
+    index.db.execute("CREATE TABLE winners AS SELECT hash, numeric_id AS representative FROM documents")
+    try:
+        index.db.execute("CREATE UNIQUE INDEX winners_hash ON winners(hash)")
+    except sqlite3.IntegrityError as exc:
+        msg = "Global Exact selection still contains duplicate content IDs"
+        raise ContractError(msg) from exc
+    index.quota()
+
+
+def native_exact(
+    index: DetectionIndex,
+    *,
+    target_bytes: int,
+    shard_rows: int,
+    shared_md5: bool = False,
+    precomputed: bool = False,
+    compact_work_bytes: int = 0,
+    shuffle_pool_bytes: int = 0,
+    session: NativeSession | None = None,
+) -> None:
     from nemo_curator.stages.deduplication.exact.workflow import ExactDeduplicationWorkflow
     from nemo_curator.stages.deduplication.id_generator import CURATOR_DEDUP_ID_STR
 
-    if precomputed:
-        tasks = index.input_tasks(text_chars=None, target_bytes=target_bytes, shard_rows=shard_rows)
+    key_field = "trace_native_exact_md5" if shared_md5 else "trace_content_hash" if precomputed else None
+    if key_field:
+        tasks = index.input_tasks(
+            text_chars=None, target_bytes=target_bytes, shard_rows=shard_rows, hash_field=key_field
+        )
         factory = ExactDeduplicationWorkflow
     else:
         from curator_pretrain.stages.s02_curation.native_inputs import exact_workflow
@@ -308,14 +391,19 @@ def native_exact(index: DetectionIndex, *, target_bytes: int, shard_rows: int, p
         tasks = index.native_input_tasks(target_bytes=target_bytes, shard_rows=shard_rows)
         factory = exact_workflow
     index.db.execute("CREATE TABLE excluded (numeric_id INTEGER PRIMARY KEY) WITHOUT ROWID")
-    if tasks:
-        result = factory(
-            output_path=str(index.folder / "native-exact"),
-            assign_id=False,
-            id_field=CURATOR_DEDUP_ID_STR,
-            precomputed_hash_field="trace_content_hash" if precomputed else None,
-            order_fields=[CURATOR_DEDUP_ID_STR],
-        ).run(initial_tasks=tasks)
+    if tasks and session and index.count * 128 + sum(p.stat().st_size for p in index.paths) <= compact_work_bytes:
+        removed = session.exact(tasks, str(index.folder / "native-exact"), key_field)
+        index.db.executemany("INSERT INTO excluded VALUES (?)", ((i,) for i in removed))
+    elif tasks:
+        with session.distributed() if session else nullcontext():
+            result = factory(
+                output_path=str(index.folder / "native-exact"),
+                assign_id=False,
+                id_field=CURATOR_DEDUP_ID_STR,
+                precomputed_hash_field=key_field,
+                rmm_pool_size=shuffle_pool_bytes or "auto",
+                order_fields=[CURATOR_DEDUP_ID_STR],
+            ).run(initial_tasks=tasks)
         try:
             index.db.executemany(
                 "INSERT INTO excluded VALUES (?)",
@@ -347,13 +435,21 @@ def native_exact(index: DetectionIndex, *, target_bytes: int, shard_rows: int, p
 
 
 def exact_attributes(index: DetectionIndex) -> Iterator[dict]:
-    for numeric, identity, content, excluded, representative in index.db.execute(
-        "SELECT d.numeric_id,d.identity,d.hash,e.numeric_id,r.identity FROM documents d JOIN winners w ON d.hash=w.hash JOIN documents r ON w.representative=r.numeric_id LEFT JOIN excluded e ON d.numeric_id=e.numeric_id ORDER BY d.numeric_id"
+    # Group only domain keys and hashes. The native winner and ordered occurrences are unchanged.
+    index.db.execute("""CREATE TEMP TABLE IF NOT EXISTS protection AS
+        SELECT hash,group_concat(DISTINCT tag.value) AS domains FROM documents AS d,
+        json_each(COALESCE(NULLIF(json_extract(d.body,'$.trace_exact_protection_domains'),'[]'),
+          json_extract(d.body,'$.primary_domain'),json_extract(d.body,'$.trace_processing_routes'),json_array(json_extract(d.body,'$.processing_domain')))) AS tag
+        GROUP BY hash""")
+    index.db.execute("CREATE INDEX IF NOT EXISTS protection_by_hash ON protection(hash)")
+    for numeric, identity, content, excluded, representative, domains in index.db.execute(
+        "SELECT d.numeric_id,d.identity,d.hash,e.numeric_id,r.identity,p.domains FROM documents d LEFT JOIN protection p ON p.hash=d.hash JOIN winners w ON d.hash=w.hash JOIN documents r ON w.representative=r.numeric_id LEFT JOIN excluded e ON d.numeric_id=e.numeric_id ORDER BY d.numeric_id"
     ):
         yield {
             "trace_record_id": identity,
             "trace_native_dedup_id": numeric,
             "exact_group": content,
+            "trace_exact_protection_domains": sorted(domains.split(",")) if domains else [],
             "exact_duplicate": excluded is not None,
             "exact_representative_record_id": representative,
             "trace_clean_keep": excluded is None,

@@ -20,12 +20,27 @@ class GPUSettings:
     worker_cpus: float
     rmm_pool_bytes: int | None
     shuffle_partitions: int | None
+    df_reader_rows: int = 1024
+    mark_reduction: str = "source"
+    df_reduction: str = "linear"
 
     def __post_init__(self) -> None:
-        for name in ("batch_bytes", "feature_chunk_rows", "max_batch_features", "max_evidence_hashes"):
+        for name in (
+            "batch_bytes",
+            "feature_chunk_rows",
+            "max_batch_features",
+            "max_evidence_hashes",
+            "df_reader_rows",
+        ):
             if type(getattr(self, name)) is not int or getattr(self, name) < 1:
                 msg = f"gpu.{name} must be a positive integer"
                 raise ContractError(msg)
+        if self.mark_reduction not in {"source", "mixed", "bloom_first"} or self.df_reduction not in {
+            "linear",
+            "tree",
+        }:
+            msg = "mark_reduction accepts source/mixed/bloom_first and df_reduction accepts linear/tree"
+            raise ContractError(msg)
         if self.feature_chunk_rows > self.max_batch_features:
             msg = "Feature chunk limit cannot exceed the complete batch feature limit"
             raise ContractError(msg)

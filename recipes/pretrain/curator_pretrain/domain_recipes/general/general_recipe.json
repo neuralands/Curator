@@ -1,16 +1,16 @@
 {
   "schema_version": "1.0",
-  "name": "web",
+  "name": "general",
   "version": "1",
   "extends": {
     "name": "default",
     "version": "1"
   },
   "steps": {},
-  "parameters": "web_parameters.json",
+  "parameters": "general_parameters.json",
   "fuzzy_scope": null,
-  "environment": "environment/web_runtime.json",
-  "acceptance": "validation/web_acceptance.json",
+  "environment": "environment/general_runtime.json",
+  "acceptance": "validation/general_acceptance.json",
   "allowed_source_overrides": [
     "normalize",
     "dedup.keep_fuzzy_duplicates",

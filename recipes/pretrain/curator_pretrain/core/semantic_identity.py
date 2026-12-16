@@ -5,9 +5,10 @@ from __future__ import annotations
 
 import ast
 import importlib.util
+from functools import lru_cache
 from typing import TYPE_CHECKING, Any
 
-from curator_pretrain.core.contracts import ContractError, file_sha256
+from curator_pretrain.core.contracts import ContractError, digest, file_sha256
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -119,8 +120,20 @@ def effective_configuration(operation: str, config: dict[str, Any]) -> dict[str,
     return result
 
 
-def semantic_code(repository: Path, source: Path, audit: dict[str, Any]) -> dict[str, Any]:
-    current = implementation_closure(repository, source)
+@lru_cache(maxsize=32)
+def _verified_closure(repository: Path, source: Path, _fingerprint: str) -> dict[str, str]:
+    return implementation_closure(repository, source)
+
+
+def semantic_code(repository: Path, source: Path, audit: dict[str, Any], *, verified: bool = False) -> dict[str, Any]:
+    # OperationRunner just compared a fresh SHA-256 inventory with the frozen
+    # request. Cache only the import graph for exactly those implementation bytes.
+    fingerprint = digest((audit["source_files"], audit.get("native_source_files", {})))
+    current = (
+        dict(_verified_closure(repository, source, fingerprint))
+        if verified
+        else implementation_closure(repository, source)
+    )
     recorded = {**audit["source_files"], **audit.get("native_source_files", {})}
     if any(recorded.get(name) != value for name, value in current.items()):
         msg = "The step implementation closure is absent from or differs from the frozen run"

@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any
 
 import pyarrow.parquet as pq
 
-from curator_pretrain.core.contracts import PROTECTED_COLUMNS, ArtifactRef, assert_level, digest
+from curator_pretrain.core.contracts import PROTECTED_COLUMNS, ArtifactRef, assert_level, canonical_data_types, digest
 from curator_pretrain.core.reports import domain_mapping, quality_policies, require, resolve_report
 from curator_pretrain.stages.s01_normalize.raw_formats import raw_layout
 from curator_pretrain.stages.s01_normalize.raw_objects import raw_file_path, validate_raw_objects
@@ -17,7 +17,7 @@ from curator_pretrain.stages.s02_curation.dedup import content_id
 from curator_pretrain.stages.s03_quality_domains.quality import assign_buckets, ensemble_max_buckets
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterable
 
     from curator_pretrain.core.artifacts import Snapshot
 
@@ -27,6 +27,7 @@ ORIGIN_FIELDS = frozenset(
 )
 L2_EVIDENCE_FIELDS = (
     "dedup_reference_pool_artifact_id",
+    "dedup_comparison_pool_artifact_id",
     "dedup_evidence_artifact_id",
     "dedup_result_artifact_id",
     "decontamination_evidence_artifact_id",
@@ -78,6 +79,11 @@ def _same_records(actual: dict[str, dict[str, Any]], expected: dict[str, dict[st
 def _raw(snapshot: Snapshot, metadata: dict[str, Any]) -> None:
     from curator_pretrain.core.labels import validate_source_file_labels
 
+    if metadata.get("upstream_binding") is not None:
+        from curator_pretrain.registry.l0_annotations import verify_binding
+
+        verify_binding(metadata, snapshot.application.parameters)
+        return
     validate_source_file_labels(snapshot.work, metadata)
     labels = snapshot.application.parameters.get("source_labels", snapshot.application.parameters)
     require(
@@ -165,18 +171,37 @@ def _replay_locators(snapshot: Snapshot, replay: dict) -> None:
 
 def _origins(
     snapshot: Snapshot,
-    rows: list[dict[str, Any]],
+    rows: Iterable[dict[str, Any]],
     proofs: dict,
     *,
     allow_blank: bool = False,
     locator_check: Callable | None = None,
 ) -> None:
+    for _ in _checked_origins(snapshot, rows, proofs, allow_blank=allow_blank, locator_check=locator_check):
+        pass
+
+
+def _checked_origins(
+    snapshot: Snapshot,
+    rows: Iterable[dict[str, Any]],
+    proofs: dict,
+    *,
+    allow_blank: bool = False,
+    locator_check: Callable | None = None,
+) -> Iterable[dict[str, Any]]:
     raw = _raw_origins(proofs)
     file_indexes = {key: {item["file_order"]: item for item in origin["files"]} for key, (_, origin) in raw.items()}
     parquet_metadata = {}
     jsonl_locators = []
     replay = {}
     policies = _reader_policies(snapshot, proofs)
+    accepted_certificates = {}
+    for parameters in (
+        snapshot.application.parameters,
+        *(m["operation"]["effective_parameters"] for _, m in proofs.values()),
+    ):
+        for pin in (parameters.get("l1_plan") or {}).get("contract", {}).get("l0_certificates", []):
+            accepted_certificates.setdefault(digest(pin["raw_identity"]), set()).add(pin["certificate_sha256"])
     for row in rows:
         require(
             {"trace_source_locator", "data_types", "language"} <= set(row),
@@ -188,9 +213,10 @@ def _origins(
             "Every normalized record must trace to an actually consumed L0 source snapshot",
         )
         require(origin.get("role", "training") == "training", "Evaluation references cannot enter a training corpus")
+        expected_labels = json.loads(row["trace_l0_labels_json"]) if row.get("trace_l0_certificate_sha256") else origin
         require(
-            row.get("data_types") == origin.get("data_types")
-            and row.get("language") == origin.get("language")
+            row.get("data_types") == canonical_data_types(expected_labels.get("data_types"))
+            and row.get("language") == expected_labels.get("language")
             and row.get("trace_source_revision") == origin.get("revision"),
             "Source labels/revision must remain linked to their frozen L0 subject",
         )
@@ -203,6 +229,31 @@ def _origins(
             "Record locator does not refer to a file in its consumed L0 inventory",
         )
         entry = files[locator["file_order"]]
+        if origin.get("upstream_binding"):
+            require(bool(row.get("trace_l0_certificate_sha256")), "A certified L0 record lost its binding")
+        if row.get("trace_l0_certificate_sha256"):
+            from curator_pretrain.registry.l0_annotations import file_identity, record_identity, routes
+
+            label = expected_labels
+            identity = file_identity({"source_id": row["trace_source_id"]}, origin, entry)
+            accepted = accepted_certificates.get(digest(identity), set())
+            require(
+                row["trace_l0_certificate_sha256"] in accepted
+                and label.get("label_revision") == row["trace_l0_label_revision"],
+                "Record annotation is not bound to a consumed L0 certificate",
+            )
+            rid = record_identity(file_identity({"source_id": row["trace_source_id"]}, origin, entry), locator)
+            require(
+                label["trace_record_id"] == rid == row["trace_l0_record_id"]
+                and routes(label["primary_domain"]) == row["primary_domain"],
+                "Record routing must preserve the exact original annotated subject and its label",
+            )
+            from curator_pretrain.core.sublabel_contract import LABEL_FIELDS
+
+            require(
+                all(row.get(k) == label.get(k) for k in LABEL_FIELDS),
+                "Inherited sublabels or evidence changed after binding",
+            )
         if locator_check is not None:
             locator_check(raw_ref, origin, locator, entry, policies, row)
         elif "reader_policy_sha256" in locator:
@@ -219,7 +270,9 @@ def _origins(
         else:
             _locator_bounds(snapshot, raw_ref, locator, entry, parquet_metadata)
         require(
-            row["trace_record_id"] == digest({"snapshot": row["trace_source_snapshot_id"], "locator": locator}),
+            not row.get("trace_route_variant")
+            and not row.get("trace_route_parent_id")
+            and row["trace_record_id"] == digest({"snapshot": row["trace_source_snapshot_id"], "locator": locator}),
             "Business record ID no longer matches its frozen raw-source locator",
         )
         assert_level(row["level"], row.get("data_types", []))
@@ -235,6 +288,7 @@ def _origins(
                 and content_id(row["text"]) == row["trace_content_hash"] == row.get("id"),
                 "Text records need nonblank text and an XXH3 content hash of the actual saved text",
             )
+        yield row
     for raw_ref, locator, entry in jsonl_locators:
         _locator_bounds(snapshot, raw_ref, locator, entry, parquet_metadata)
     _replay_locators(snapshot, replay)
@@ -296,12 +350,21 @@ def _l2_dependencies(
     snapshot: Snapshot, metadata: dict[str, Any], proofs: dict
 ) -> tuple[ArtifactRef, ArtifactRef, ArtifactRef]:
     _global_domain_exact(snapshot, metadata, proofs)
+    pool_field = (
+        "dedup_comparison_pool_artifact_id"
+        if metadata.get("dedup_comparison_pool_artifact_id")
+        else "dedup_reference_pool_artifact_id"
+    )
     pool, pool_manifest = _consumed(
-        proofs, metadata.get("dedup_reference_pool_artifact_id"), "L2 requires the consumed original reference Pool"
+        proofs, metadata.get(pool_field), "L2 requires the consumed original reference Pool"
     )
     require(
         pool_manifest["metadata"].get("level") in {"L1", "L2"}, "Reference Pool must be unscored normalized/clean data"
     )
+    if pool_field == "dedup_comparison_pool_artifact_id":
+        from curator_pretrain.registry.comparison_pool import attest
+
+        attest(snapshot.store, proofs, pool, metadata["global_exact_evidence_artifact_id"])
     marked, mark_manifest = _consumed(
         proofs, metadata.get("dedup_evidence_artifact_id"), "L2 requires its actual dedup detection artifact"
     )
@@ -320,8 +383,24 @@ def _l2_dependencies(
         and set(df_ids) <= {value["artifact_id"] for value in decon_manifest["inputs"]},
         "Marin DF must consume and identify its actual frozen normalized source views",
     )
-    for identity in df_ids:
+    from curator_pretrain.stages.s01_normalize.df_views import check_baseline
+    from curator_pretrain.stages.s02_curation.decontamination import normalized_sources
+
+    parameters = decon_manifest["operation"]["effective_parameters"]
+    sample, _ = _consumed(proofs, parameters["sample_pool"]["artifact_id"], "Missing frozen DF sample Pool")
+    require(
+        sample.to_dict() == parameters["sample_pool"] and sample.to_dict() in decon_manifest["inputs"],
+        "DF Pool mismatch",
+    )
+    ordered = normalized_sources(snapshot.store, sample)
+    require(len(ordered) == len(df_ids), "DF omitted a frozen normalized source")
+    for source, identity in zip(ordered, df_ids, strict=True):
         _, df_manifest = _consumed(proofs, identity, "A normalized DF source was not consumed")
+        original = proofs[source.artifact_id][1]
+        if original["metadata"].get("l1_plan"):
+            check_baseline(original, df_manifest)
+        else:
+            require(source.artifact_id == identity, "Legacy reference DF must use its original normalized view")
         require(
             df_manifest["metadata"].get("normalization_order_status") == "completed"
             and df_manifest["operation"]["name"].startswith(("nemo_normalization_order:", "normalize:")),
@@ -329,7 +408,7 @@ def _l2_dependencies(
         )
     require(
         mark_manifest["metadata"].get("processing_role") == "dedup_detection"
-        and mark_manifest["metadata"].get("dedup_reference_pool_artifact_id") == pool.artifact_id
+        and mark_manifest["metadata"].get(pool_field) == pool.artifact_id
         and selection_manifest["metadata"].get("dedup_evidence_artifact_id") == marked.artifact_id,
         "Dedup evidence and selected result do not describe this fixed reference Pool",
     )
@@ -344,6 +423,12 @@ def _l2_dependencies(
     evaluation = decon_manifest["operation"]["effective_parameters"].get("eval_manifest")
     frozen = snapshot.store.run_info(decon_manifest["pipeline_run_id"])["config"].get("frozen_policy_files", {})
     verify_frozen_eval(evaluation, snapshot.store.root / decon.relative_path, frozen)
+    if evaluation.get("kind") == "domain_eval_union":
+        require(
+            selection_manifest["metadata"].get("view_mode") == "protection"
+            and sorted(evaluation["domain_manifests"]) == selection_manifest["metadata"]["view_domains"],
+            "The actual input group requires exactly the sealed union consumed by the GPU",
+        )
     return marked, selected, decon
 
 
@@ -488,6 +573,7 @@ def _l4(snapshot: Snapshot, metadata: dict[str, Any], data: dict, proofs: dict) 
         "domain_attributes_artifact_id",
         "l2_parent_artifact_id",
         "dedup_reference_pool_artifact_id",
+        "dedup_comparison_pool_artifact_id",
         "dedup_evidence_artifact_id",
         "dedup_result_artifact_id",
         "decontamination_evidence_artifact_id",
@@ -519,7 +605,11 @@ def _corpus_view_parent(snapshot: Snapshot, metadata: dict[str, Any], proofs: di
             and bool(domains)
             and all(isinstance(d, str) for d in domains)
             and len(set(domains)) == len(domains)
-            and set(domains) <= DOMAIN_KEYS,
+            and (
+                domains == ["candidate"]
+                if metadata.get("view_mode") == "comparison_role"
+                else set(domains) <= DOMAIN_KEYS
+            ),
             "A Domain view requires complete named routes, never a template or unknown domain",
         )
     parent, manifest = _consumed(
@@ -540,6 +630,7 @@ def _corpus_view_parent(snapshot: Snapshot, metadata: dict[str, Any], proofs: di
         "view_parent_artifact_id",
         "view_source_id",
         "view_domains",
+        "view_mode",
         "artifact_io",
     }
     require(
@@ -614,6 +705,13 @@ def validate_publication(snapshot: Snapshot, metadata: dict[str, Any]) -> None:
         return
     if metadata["level"] == "L0":
         _raw(snapshot, metadata)
+        return
+    if metadata.get("logical_contract") is not None:
+        from curator_pretrain.streaming.publication import validate
+        from curator_pretrain.streaming.contract import VERSION, V2
+
+        require(metadata["logical_contract"] in {VERSION,V2}, "Unsupported logical L1 publication version")
+        validate(snapshot, metadata)
         return
     if metadata["level"] in {"L1", "L2"}:
         from curator_pretrain.core.l012_validation import validate_l012

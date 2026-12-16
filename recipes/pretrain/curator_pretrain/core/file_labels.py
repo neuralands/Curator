@@ -97,6 +97,9 @@ def _targets(folder: Path, metadata: dict, verified: dict | None = None) -> Iter
     asset_channels = (
         {"eval-index", "df-assets"} if metadata.get("decontamination_backend") in {"cpu", "cuda"} else set()
     )
+    if metadata.get("material") in {"logical_source", "source_selection", "baseline_source"}:
+        # Logical parent maps are inventory-sealed controls, never L1 label tables.
+        asset_channels = set()
     for channel in sorted(CHANNELS | asset_channels):
         for candidate in sorted((folder / channel).rglob("*.parquet")):
             relative = candidate.relative_to(folder).as_posix()
@@ -119,7 +122,8 @@ def _context(target: _Target, metadata: dict, artifact_id: str, mode: str) -> di
     return {
         "schema_version": SCHEMA,
         "artifact_id": artifact_id,
-        "artifact_kind": "decontamination_reference" if reference else metadata.get("artifact_kind", "corpus"),
+        "artifact_kind": ("decontamination_reference" if reference and metadata.get("artifact_kind") != "stream_evidence"
+                          else metadata.get("artifact_kind", "corpus")),
         "artifact_level": None if reference else metadata.get("level"),
         "representation": metadata.get("representation", "text") if metadata.get("level") != "L0" else "raw",
         "target_path": target.relative,
@@ -135,20 +139,32 @@ def _context(target: _Target, metadata: dict, artifact_id: str, mode: str) -> di
 
 
 def _projection(
-    folder: Path, target: _Target, *, batch_rows: int = 1024
+    folder: Path, target: _Target, *, batch_rows: int = 1024, logical: bool = False
 ) -> tuple[pa.Schema, Iterator[pa.RecordBatch], str]:
     if target.file_row is not None:
         # Manifest JSON canonicalization must not change the Parquet column order.
         table = pa.Table.from_pylist([{key: target.file_row[key] for key in sorted(target.file_row)}])
         return table.schema, iter(table.to_batches()), "file"
     parquet = pq.ParquetFile(_confined(folder, target.relative))
-    columns = [name for name in parquet.schema_arrow.names if name not in PAYLOAD_COLUMNS]
+    names = parquet.schema_arrow.names
+    if len(set(names)) != len(names):
+        parquet.close()
+        msg = f"Ambiguous duplicate physical columns in sealed label target {target.relative}"
+        raise ContractError(msg)
+    columns = [name for name in names if name not in PAYLOAD_COLUMNS]
     if columns:
-        schema = pa.schema([parquet.schema_arrow.field(name) for name in columns])
+        from curator_pretrain.registry.file_inheritance import WAITING
+
+        future = [k for k in WAITING if k not in columns] if logical and target.relative.startswith("data/") else []
+        schema = pa.schema([parquet.schema_arrow.field(name) for name in columns] +
+                           [pa.field(key, pa.string()) for key in future])
 
         def batches() -> Iterator[pa.RecordBatch]:
             try:
-                yield from parquet.iter_batches(columns=columns, batch_size=batch_rows, use_threads=False)
+                for batch in parquet.iter_batches(columns=columns, batch_size=batch_rows, use_threads=False):
+                    for key in future:
+                        batch = batch.append_column(key, pa.array(["waited"] * len(batch), type=pa.string()))
+                    yield batch
             finally:
                 parquet.close()
 
@@ -156,6 +172,35 @@ def _projection(
     parquet.close()
     table = pa.table({"target_path": [target.relative], "target_sha256": [target.sha256]})
     return table.schema, iter(table.to_batches()), "file"
+
+
+_LABEL_GROUP_ROWS = 1024
+_LABEL_BUFFER_BYTES = 4 * 1024 * 1024
+
+
+def _write_label_groups(writer: pq.ParquetWriter, batches: Iterator[pa.RecordBatch], batch_rows: int) -> int:
+    """Keep decoding bounded independently of the label-only Parquet row groups."""
+    pending: list[pa.RecordBatch] = []
+    rows = size = count = 0
+    for batch in batches:
+        for offset in range(0, batch.num_rows, batch_rows):
+            piece = batch.slice(offset, batch_rows)
+            # Slices can pin their backing buffers, including variable-width columns.
+            retained = piece.get_total_buffer_size()
+            if pending and (size + retained > _LABEL_BUFFER_BYTES or rows + piece.num_rows > _LABEL_GROUP_ROWS):
+                writer.write_table(pa.Table.from_batches(pending), row_group_size=_LABEL_GROUP_ROWS)
+                pending.clear()
+                rows = size = 0
+            if piece.num_rows >= _LABEL_GROUP_ROWS or retained >= _LABEL_BUFFER_BYTES:
+                writer.write_batch(piece, row_group_size=_LABEL_GROUP_ROWS)
+            else:
+                pending.append(piece)
+                rows += piece.num_rows
+                size += retained
+            count += piece.num_rows
+    if pending:
+        writer.write_table(pa.Table.from_batches(pending), row_group_size=_LABEL_GROUP_ROWS)
+    return count
 
 
 def write_file_labels(folder: Path, metadata: dict, artifact_id: str, *, batch_rows: int) -> None:
@@ -172,19 +217,13 @@ def write_file_labels(folder: Path, metadata: dict, artifact_id: str, *, batch_r
         pq.ParquetWriter(output, index_schema, compression="zstd") as index,
     ):
         for target in _targets(folder, metadata):
-            schema, batches, mode = _projection(folder, target, batch_rows=batch_rows)
+            schema, batches, mode = _projection(folder, target, batch_rows=batch_rows, logical=bool(metadata.get("logical_contract")))
             relative = label_path(target.relative)
             path = _confined(folder, relative)
             path.parent.mkdir(parents=True, exist_ok=True)
             schema = schema.with_metadata({CONTEXT_KEY: canonical_json(_context(target, metadata, artifact_id, mode))})
-            count = 0
             with path.open("xb") as destination, pq.ParquetWriter(destination, schema, compression="zstd") as writer:
-                for batch in batches:
-                    # Bound even sources with large or unequal physical row groups.
-                    for offset in range(0, batch.num_rows, batch_rows):
-                        piece = batch.slice(offset, batch_rows)
-                        writer.write_batch(piece)
-                        count += piece.num_rows
+                count = _write_label_groups(writer, batches, batch_rows)
             buffered.append(
                 {
                     "target_path": target.relative,
@@ -241,7 +280,7 @@ def validate_file_labels(folder: Path, manifest: dict, verified: dict, *, requir
         rows = (row for batch in index.iter_batches(batch_size=1024, use_threads=False) for row in batch.to_pylist())
         for target in _targets(folder, metadata, verified):
             item = next(rows, None)
-            schema, batches, mode = _projection(folder, target)
+            schema, batches, mode = _projection(folder, target, logical=bool(metadata.get("logical_contract")))
             relative = label_path(target.relative)
             path = _confined(folder, relative)
             expected_paths.add(relative)

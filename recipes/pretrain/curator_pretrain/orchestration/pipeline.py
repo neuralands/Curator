@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import sys
+from contextlib import closing, nullcontext
 from copy import deepcopy
 from pathlib import Path
 from typing import Any
@@ -11,7 +12,7 @@ from typing import Any
 from curator_pretrain.core.artifacts import ArtifactStore
 from curator_pretrain.core.contracts import ArtifactRef, ContractError, completed_l2, restart_at_l1
 from curator_pretrain.infra.pipeline_io import NativePipelineIO
-from curator_pretrain.orchestration.inputs import resolve_l0_inputs, resolve_l1_inputs
+from curator_pretrain.orchestration.inputs import check_source_l1s, resolve_l0_inputs, resolve_l1_inputs
 from curator_pretrain.orchestration.tracked_run import TrackedRun
 from curator_pretrain.registry.extensions import ACTIVE_SLOTS, resolve_extensions
 from curator_pretrain.shared.paths import RECIPE_DIR, REPOSITORY
@@ -53,8 +54,9 @@ class MainPipeline(NativePipelineIO, NormalizeOperations, CurationOperations, Do
             msg = "NeMo Curator and this editable recipe must use the same fork checkout"
             raise ContractError(msg)
         self.backend = config.get("execution", {}).get("backend", "xenna")
-        from curator_pretrain.infra.runtime import ray_state_controls
+        from curator_pretrain.infra.runtime import NativeSession, ray_state_controls
 
+        self.native_session = NativeSession()
         self.ray_state_controls = ray_state_controls(config.get("execution", {}))
         self.source_update_snapshot = deepcopy(source_update_snapshot)
         if Path(config["tracking_root"]).resolve().is_relative_to(REPOSITORY):
@@ -62,8 +64,12 @@ class MainPipeline(NativePipelineIO, NormalizeOperations, CurationOperations, Do
             raise ContractError(msg)
         self.components = resolve_extensions(config, RECIPE_DIR)
         store = ArtifactStore(config["tracking_root"])
+        if not input_artifacts:
+            from curator_pretrain.registry.l0_annotations import select_upstream
+
+            raw_artifacts = select_upstream(config["sources"], raw_artifacts or [])
         self.l0_refs = resolve_l0_inputs(
-            store, raw_artifacts or [], {source["source_id"] for source in config["sources"]}
+            store, raw_artifacts or [], {source["source_id"]: source for source in config["sources"]}
         )
         self.l1_refs = (
             resolve_l1_inputs(
@@ -87,6 +93,7 @@ class MainPipeline(NativePipelineIO, NormalizeOperations, CurationOperations, Do
             if source and source not in assigned and metadata.get("processing_domain"):
                 assigned[source] = metadata["processing_domain"]
         config["resolved_domain_plan"] = comparison_plan(config)
+        check_source_l1s(store, self.l1_refs, config)
         context = {
             "ray_state_controls": self.ray_state_controls,
             "source_update_snapshot": source_update_snapshot,
@@ -100,16 +107,30 @@ class MainPipeline(NativePipelineIO, NormalizeOperations, CurationOperations, Do
             config, execution_mode=f"nemo_{self.backend}", resume_run_id=resume_run_id, execution_context=context
         )
 
-    def run(self, until: str = "clean") -> dict[str, Any]:
+    def run(self, until: str | None = None) -> dict[str, Any]:
+        from .plans import target
+        until=target(self.config,until)
+        import time
         from curator_pretrain.orchestration.preflight import preflight
 
+        self.stream_start = (time.monotonic(), time.process_time())
+        if until == "clean":
+            import warnings
+
+            warnings.warn(
+                "--until clean is deprecated and returns the merged view. Use --until normalize for source L1s.",
+                FutureWarning,
+                stacklevel=2,
+            )
+        # Only the legacy pipeline defers Pool and Eval checks until after normalization.
+        deferred = not self.config.get("pipeline_mode") and until in {"dedup", "decontam"}
         report = preflight(
             self.config,
-            until="clean" if until in {"dedup", "decontam"} else until,
+            until="normalize" if deferred else until,
             input_artifacts=[ref.artifact_id for ref in self.l1_refs],
             raw_artifacts=[ref.artifact_id for ref in self.l0_refs],
         )
-        if until in {"dedup", "decontam"}:
+        if deferred:
             from curator_pretrain.orchestration.preflight import _runtime
 
             report["errors"].extend(
@@ -125,6 +146,17 @@ class MainPipeline(NativePipelineIO, NormalizeOperations, CurationOperations, Do
                     ),
                 )
             )
+        if "streaming" in self.config:
+            from importlib.util import find_spec
+
+            if find_spec("duckdb") is None or find_spec("threadpoolctl") is None:
+                report["errors"].append("Install curator-pretrain[streaming] for logical L1")
+            if self.config.get("pipeline_mode")!="test" and any(p["decontamination"].get("backend") != "cuda"
+                   for p in self.config["resolved_domain_plan"]["policies"].values()):
+                report["errors"].append("Logical L1 requires CUDA decontamination for every active domain")
+            self.store.event(self.run_id, "execution_settings", scheduler="streaming",
+                             implementation=self.config.get("pipeline_mode","streaming.graph.Engine"), settings=self.config["streaming"],
+                             execution=self.config["execution"])
         self.store.event(self.run_id, "preflight_checked", report=report)
         if report["errors"]:
             msg = "Preflight blocked before execution: " + "; ".join(report["errors"])
@@ -184,13 +216,21 @@ class MainPipeline(NativePipelineIO, NormalizeOperations, CurationOperations, Do
         if self.l1_refs and until == "ingest":
             msg = "Fixed L1 inputs are already normalized; use normalize or clean, not the L0 ingest boundary"
             raise ContractError(msg)
+        if "streaming" in self.config and (until != ("dedup" if self.config.get("pipeline_mode")=="test" else "decontam") or self.l1_refs):
+            raise ContractError("Logical L1 accepts only L0 through decontam. Use the physical compatibility config for old exports.")
         if until == "ingest":
             return MainGraph(self, until).execute()
         from curator_pretrain.infra.runtime import prepare_ray_state
 
         prepare_ray_state(self.ray_state_controls)
         # Ray 2.55 disables StateHead with the dashboard; Xenna needs its API.
-        with RayClient(include_dashboard=self.backend == "xenna"):
+        import ray
+
+        # An embedding application can have called ray.init() without
+        # exporting RAY_ADDRESS. Never start a second head in that case.
+        cluster = nullcontext() if ray.is_initialized() else RayClient(include_dashboard=self.backend == "xenna")
+        with cluster, closing(self.native_session):
+            self.native_session.start(lambda tag, **info: self.store.event(self.run_id, tag, **info))
             if self.backend == "xenna":
                 from ray.util.state import list_actors
                 from ray.util.state.exception import RayStateApiException
@@ -207,12 +247,20 @@ class MainPipeline(NativePipelineIO, NormalizeOperations, CurationOperations, Do
                 except RayStateApiException as exc:
                     msg = "resource_unavailable: Xenna needs a live dashboard State API with limit >=40000; configure the existing Ray cluster before execution"
                     raise ExecutionBlockedError(msg) from exc
-            result = MainGraph(self, until).execute()
+            if "streaming" in self.config:
+                if self.config.get("pipeline_mode"):
+                    from .plans import execute
+                else:
+                    from curator_pretrain.streaming.graph import execute
+
+                result = execute(self)
+            else:
+                result = MainGraph(self, until).execute()
         return {
             **result,
             "eligible_for_training": False,
-            "next_stage": {
-                "normalize": "clean",
+            "next_stage": None if result.get("diagnostic_only") else {
+                "normalize": "dedup",
                 "clean": "dedup",
                 "dedup": "decontam",
                 "decontam": "quality_scoring_and_domains",

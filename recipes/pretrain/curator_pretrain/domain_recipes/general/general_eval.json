@@ -1,0 +1,21 @@
+{
+  "schema_version": "1",
+  "owner": "general",
+  "version": "2026-12-draft1",
+  "status": "draft",
+  "targets": [
+    "arc-challenge",
+    "c-eval",
+    "cmmlu",
+    "commonsenseqa",
+    "gpqa-diamond",
+    "mmlu-redux-2",
+    "triviaqa",
+    "mmlu-pro",
+    "supergpqa",
+    "zh-text-holdout",
+    "en-text-holdout"
+  ],
+  "additions": [],
+  "removals": {}
+}

@@ -1,0 +1,17 @@
+{
+  "schema_version": "1",
+  "owner": "code",
+  "version": "2026-12-draft1",
+  "status": "draft",
+  "targets": [
+    "bigcodebench-complete",
+    "cruxeval",
+    "humaneval",
+    "repobench",
+    "livecodebench",
+    "code-holdout",
+    "repo-code-holdout"
+  ],
+  "additions": [],
+  "removals": {}
+}

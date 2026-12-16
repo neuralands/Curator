@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 import cudf
 import rmm.mr
+from loguru import logger
 from rapidsmpf.config import Options
 from rapidsmpf.integrations.ray import RapidsMPFActor
 from rapidsmpf.memory.buffer import MemoryType
@@ -26,6 +27,10 @@ from rapidsmpf.shuffler import Shuffler
 from rapidsmpf.statistics import Statistics
 
 from nemo_curator.stages.deduplication.gpu_utils import align_down_to_256, get_device_free_memory
+
+# An automatic initial reservation may race another worker on the same GPU.
+_AUTO_POOL_RETRY_BYTES = 512 * 1024**2
+
 
 if hasattr(BufferResource, "device_mr_adaptor"):
     from cudf_streaming.partition_utils import partition_and_pack, unpack_and_concat
@@ -137,11 +142,7 @@ class BulkRapidsMPFShuffler(RapidsMPFActor):  # pragma: no cover
             raise ValueError(err_msg)
         if isinstance(spill_memory_limit, int):
             self.spill_memory_limit = align_down_to_256(spill_memory_limit)
-        elif spill_memory_limit == "auto":
-            self.spill_memory_limit = (
-                align_down_to_256(int(0.8 * self.rmm_pool_size)) if self.rmm_pool_size is not None else None
-            )
-        elif spill_memory_limit is None:
+        elif spill_memory_limit == "auto" or spill_memory_limit is None:
             self.spill_memory_limit = None
         else:
             err_msg = f"Invalid spill_memory_limit: {spill_memory_limit}"
@@ -152,7 +153,26 @@ class BulkRapidsMPFShuffler(RapidsMPFActor):  # pragma: no cover
         self.write_kwargs = write_kwargs if write_kwargs is not None else {}
 
         # Both APIs must track allocations made by MPF and cuDF in the same pool.
-        base_mr = _create_base_memory_resource(self.rmm_pool_size, rmm_async=self.rmm_async)
+        try:
+            base_mr = _create_base_memory_resource(self.rmm_pool_size, rmm_async=self.rmm_async)
+        except MemoryError as exc:
+            if (
+                rmm_pool_size != "auto"
+                or not self.rmm_async
+                or self.rmm_pool_size is None
+                or self.rmm_pool_size <= _AUTO_POOL_RETRY_BYTES
+                or "cudaerrormemoryallocation" not in str(exc).lower()
+            ):
+                raise
+            logger.warning(
+                "Automatic CUDA shuffle pool reservation of {} bytes failed; retrying with {} bytes",
+                self.rmm_pool_size,
+                _AUTO_POOL_RETRY_BYTES,
+            )
+            self.rmm_pool_size = _AUTO_POOL_RETRY_BYTES
+            base_mr = _create_base_memory_resource(self.rmm_pool_size, rmm_async=self.rmm_async)
+        if spill_memory_limit == "auto" and self.rmm_pool_size is not None:
+            self.spill_memory_limit = align_down_to_256(int(0.8 * self.rmm_pool_size))
         statistics = Statistics(enable=self.enable_statistics)
         stream_pool = stream_pool_from_options(Options({"num_streams": str(self.num_streams)}))
         if hasattr(BufferResource, "device_mr_adaptor"):

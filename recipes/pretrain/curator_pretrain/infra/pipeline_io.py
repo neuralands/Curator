@@ -15,7 +15,7 @@ from curator_pretrain.infra.partitioned import partitioned_settings
 if TYPE_CHECKING:
     from nemo_curator.backends.base import BaseExecutor
     from nemo_curator.stages.base import ProcessingStage
-    from nemo_curator.tasks import FileGroupTask
+    from nemo_curator.tasks import FileGroupTask, Task
 
     from curator_pretrain.core.artifacts import Snapshot
     from curator_pretrain.infra.native_io import TrackedParquetShardWriter
@@ -58,6 +58,8 @@ class NativePipelineIO:
                 **task._metadata,
                 "project_partition_id": digest({"file": name, "input_artifact_id": parent_artifacts[name]}),
                 "project_input_artifact_id": parent_artifacts[name],
+                "project_read_source_path": name,
+                "project_read_row_offset": 0,
                 "project_output_order": order,
             }
         return sorted(tasks, key=lambda task: (-(task._metadata.get("task_weight") or 0), task.data[0]))
@@ -80,14 +82,18 @@ class NativePipelineIO:
         settings = partitioned_settings(self.config.get("execution", {}))
         if settings["data_mode"] == "bounded":
             return [self._reader(), *stages]
-        from curator_pretrain.infra.stream_stage import StreamingParquetTransform
+        from curator_pretrain.infra.stream_stage import StreamingGPUTransform, StreamingParquetTransform
 
+        transform = (
+            StreamingGPUTransform if any(s.resources.requires_gpu for s in stages) else StreamingParquetTransform
+        )
         return [
-            StreamingParquetTransform(
+            transform(
                 context=self._context(snapshot, parent.artifact_id if parent else ""),
                 stages=stages,
                 settings=settings,
-                batch_rows=effective_read_rows(
+                batch_rows=self.config["execution"].get("parquet_batch_rows", 1024),
+                fallback_rows=effective_read_rows(
                     self.config, self.config.get("execution", {}).get("parquet_batch_rows", 1024)
                 ),
                 channels=channels,
@@ -100,7 +106,8 @@ class NativePipelineIO:
         from curator_pretrain.infra.read_plan_stage import RawReadPlanStage
 
         expanded = []
-        adapter = BaseStageAdapter(RawReadPlanStage())
+        target = partitioned_settings(self.config["execution"])["raw_task_bytes"]
+        adapter = BaseStageAdapter(RawReadPlanStage(target_bytes=target))
         for task in self._tasks(list(files), files):
             expanded.extend(adapter.process_batch([task]))
         for order, task in enumerate(
@@ -147,7 +154,26 @@ class NativePipelineIO:
             next((ref.manifest_sha256 for ref in snapshot.application.inputs if ref.artifact_id == parent_id), None),
         )
 
-    def _run_tasks(  # noqa: PLR0913
+    def _execute_tasks(
+        self, name: str, stages: list[ProcessingStage], tasks: list[Task], input_bytes: int
+    ) -> list[Task]:
+        from curator_pretrain.infra.runtime import compact_stage_batch
+
+        settings = partitioned_settings(self.config["execution"])
+        gpu_limit = settings["compact_gpu_work_bytes"]
+        if (
+            gpu_limit
+            and input_bytes <= gpu_limit
+            and len(stages) == 1
+            and getattr(stages[0], "compact_gpu_safe", False)
+        ):
+            return self.native_session.compact_gpu(stages[0], tasks, input_bytes=input_bytes, limit=gpu_limit)
+        limit = settings["compact_work_bytes"]
+        if not limit or input_bytes > limit or any(stage.resources.requires_gpu for stage in stages):
+            return self.native_session.pipeline(name, stages, self._executor(), tasks)
+        return compact_stage_batch(stages, tasks)
+
+    def _run_tasks(
         self,
         snapshot: Snapshot,
         tasks: list[FileGroupTask],
@@ -157,7 +183,6 @@ class NativePipelineIO:
         source_normalization: bool = False,
         required_channels: tuple[str, ...] = ("data",),
     ) -> list[FileGroupTask]:
-        from nemo_curator.pipeline import Pipeline
         from nemo_curator.tasks import FileGroupTask
 
         from curator_pretrain.infra.fragment_recovery import recover_tasks
@@ -165,19 +190,41 @@ class NativePipelineIO:
         plan = {task._metadata["project_partition_id"] for task in tasks}
         pending, recovered = recover_tasks(snapshot, tasks, required_channels)
         result = []
+        if required_channels == ("data",):
+            from collections import Counter
+
+            from curator_pretrain.infra.route_index import reuse_files
+
+            pending, result = reuse_files(snapshot, pending)
+            if result:
+                self.store.event(
+                    self.run_id,
+                    "projected_shards",
+                    operation=snapshot.application.operation,
+                    modes=dict(Counter(item._metadata["transfer_mode"] for item in result)),
+                )
         window = partitioned_settings(self.config.get("execution", {}))["task_window"]
         for start in range(0, len(pending), window):
             snapshot.publication_guard()
-            result.extend(
-                Pipeline(name=snapshot.application.operation + ":" + channel, stages=stages).run(
-                    executor=self._executor(), initial_tasks=pending[start : start + window]
-                )
-                or []
+            batch = pending[start : start + window]
+            weight = sum(
+                task._metadata.get("task_weight") or sum(Path(path).stat().st_size for path in task.data)
+                for task in batch
             )
+            result.extend(self._execute_tasks(snapshot.application.operation + ":" + channel, stages, batch, weight))
         outputs = [*recovered, *(result or [])]
         if len(outputs) != len(tasks) or any(not isinstance(task, FileGroupTask) for task in outputs):
             msg = "NeMo did not return every planned partition; failed or incomplete tasks cannot be published"
             raise ContractError(msg)
+        self.store.event(
+            self.run_id,
+            "task_io",
+            operation=snapshot.application.operation,
+            logical_tasks=len(tasks),
+            recovered=len(recovered),
+            spool_wait_s=sum(t._metadata.get("spool_wait_s", 0) for t in result),
+            async_frames=sum(t._metadata.get("spool_async_frames", 0) for t in result),
+        )
         receipts = [Path(task._metadata["project_fragment_receipt"]) for task in outputs]
         adopt_fragments(snapshot, receipts, plan, channel, source_normalization=source_normalization)
         return outputs

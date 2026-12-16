@@ -1,0 +1,18 @@
+{
+  "schema_version": "1",
+  "owner": "math",
+  "version": "2026-12-draft1",
+  "status": "draft",
+  "targets": [
+    "cmath",
+    "math-500",
+    "mgsm",
+    "olympiadbench",
+    "theoremqa",
+    "u-math",
+    "math",
+    "math-holdout"
+  ],
+  "additions": [],
+  "removals": {}
+}

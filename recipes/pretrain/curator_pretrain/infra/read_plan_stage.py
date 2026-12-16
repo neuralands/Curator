@@ -11,11 +11,13 @@ from nemo_curator.stages.base import ProcessingStage
 from nemo_curator.tasks import FileGroupTask
 
 from curator_pretrain.core.contracts import digest
+from curator_pretrain.infra.read_sizing import group_ranges
 from curator_pretrain.stages.s01_normalize.raw_formats import raw_layout
 
 
 @dataclass
 class RawReadPlanStage(ProcessingStage[FileGroupTask, FileGroupTask]):
+    target_bytes: int = 0
     name: str = "original_row_group_plan"
 
     def inputs(self) -> tuple[list[str], list[str]]:
@@ -30,18 +32,18 @@ class RawReadPlanStage(ProcessingStage[FileGroupTask, FileGroupTask]):
             return [task]
         result = []
         with pq.ParquetFile(path) as parquet:
-            for group in range(parquet.num_row_groups):
+            for groups, weight in group_ranges(parquet.metadata, self.target_bytes):
                 result.append(
                     FileGroupTask(
                         dataset_name=task.dataset_name,
                         data=task.data,
                         _metadata={
                             **task._metadata,
-                            "project_raw_row_groups": [group],
+                            "project_raw_row_groups": groups,
                             "project_partition_id": digest(
-                                {"file_partition": task._metadata["project_partition_id"], "row_groups": [group]}
+                                {"file_partition": task._metadata["project_partition_id"], "row_groups": groups}
                             ),
-                            "task_weight": parquet.metadata.row_group(group).total_byte_size,
+                            "task_weight": weight,
                         },
                     )
                 )

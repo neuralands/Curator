@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import re
 from dataclasses import asdict
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -24,7 +23,6 @@ from curator_pretrain.stages.s01_normalize.source_readers import ReaderOptions
 from curator_pretrain.stages.s02_curation.dedup import (
     MinHashParams,
     cluster_candidates,
-    content_id,
     mark_exact,
     minhash_attributes,
     select_dedup_preview,
@@ -68,7 +66,10 @@ def _merge_attributes(rows: list[dict[str, Any]], attributes: list[dict[str, Any
 
 class ReferencePipeline(TrackedRun):
     def __init__(self, config: dict[str, Any], *, resume_run_id: str | None = None):
-        if any(config.get("extensions", {}).values()):
+        if any(config.get("extensions", {}).values()) or any(
+            any(entry["settings"]["extensions"].values())
+            for entry in config["resolved_domain_plan"]["effective_execution"].values()
+        ):
             msg = "Contributor extensions use the NeMo main pipeline; run-reference supports the built-in CPU profile only"
             raise ContractError(msg)
         super().__init__(config, execution_mode="cpu_reference", resume_run_id=resume_run_id)
@@ -158,46 +159,7 @@ class ReferencePipeline(TrackedRun):
         parameters["sublabel_policy"] = source["resolved_sublabel_profile"]
         return self._execute("normalize:" + source["source_id"], parameters, (raw,), apply)
 
-    def _clean(self, source: dict[str, Any], normalized: ArtifactRef) -> ArtifactRef:
-        cap = source_profile(self.config, source["source_id"])["policy"]["normalize"]["max_whitespace_run_chars"]
-        if not isinstance(cap, int) or cap < 1:
-            msg = "Whitespace cap must be a positive integer"
-            raise ContractError(msg)
-
-        def apply(snapshot: Snapshot) -> dict[str, Any]:
-            rows, rejected, decisions = [], [], []
-            for row in self.store.read_rows(normalized):
-                text = re.sub(r"\s{" + str(cap + 1) + r",}", lambda m: m.group(0)[:cap], row["text"])
-                result = {
-                    **row,
-                    "text": text,
-                    "id": content_id(text),
-                    "trace_content_hash": content_id(text),
-                    "level": "L1",
-                }
-                keep = bool(text.strip())
-                (rows if keep else rejected).append(result)
-                decisions.append(
-                    decision_record(
-                        row, normalized, "keep" if keep else "reject", "nonempty_text" if keep else "empty_text"
-                    )
-                )
-            snapshot.write_rows("data", rows)
-            snapshot.write_rows("rejected", rejected)
-            snapshot.write_rows("decisions", decisions)
-            _lineage(snapshot, normalized, rows)
-            _lineage(snapshot, normalized, rejected, "rejected")
-            _lineage(snapshot, normalized, decisions, "decisions")
-            return {
-                "level": "L1",
-                "normalization_status": "completed",
-                "decontamination_status": "eval_pending",
-                "cleaning_profile": "marin_whitespace_only",
-            }
-
-        return self._execute("clean:" + source["source_id"], {"max_whitespace_run_chars": cap}, (normalized,), apply)
-
-    def _run(self, until: str) -> dict[str, Any]:  # noqa: C901,PLR0915
+    def _run(self, until: str) -> dict[str, Any]:
         if until not in {"ingest", "normalize", "exact", "verify"}:
             msg = "The executable boundary is ingest/normalize/exact/verify; downstream execution is gated"
             raise ContractError(msg)
@@ -209,15 +171,13 @@ class ReferencePipeline(TrackedRun):
         if sum(item["bytes"] for items in inventories for item in items) > self.max_input_bytes:
             msg = "Bounded byte limit exceeded; use the distributed deployment path"
             raise ContractError(msg)
-        raw_refs, normalized, cleaned = [], [], []
+        raw_refs, normalized = [], []
         for source, inventory in zip(self.config["sources"], inventories, strict=True):
             raw = self._ingest(source, inventory)
             raw_refs.append(raw)
             if until == "ingest":
                 continue
             normalized.append(self._normalize(source, raw))
-            if until != "normalize":
-                cleaned.append(self._clean(source, normalized[-1]))
         if until == "ingest":
             return self._finish(raw_refs, "stopped_after_ingest")
         if until == "normalize":
@@ -225,7 +185,7 @@ class ReferencePipeline(TrackedRun):
 
         def merge(snapshot: Snapshot) -> dict[str, Any]:
             count = 0
-            for ref in cleaned:
+            for ref in normalized:
                 rows = self.store.read_rows(ref)
                 count += len(rows)
                 if count > self.max_records:
@@ -238,7 +198,7 @@ class ReferencePipeline(TrackedRun):
         union = self._execute(
             "merge_sources",
             {"source_order": sorted(s["source_id"] for s in self.config["sources"])},
-            tuple(cleaned),
+            tuple(normalized),
             merge,
         )
 

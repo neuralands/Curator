@@ -8,7 +8,10 @@ from typing import TYPE_CHECKING
 
 from curator_pretrain.core.contracts import ContractError, digest
 from curator_pretrain.registry.domain_catalog import DOMAIN_KEYS, _leaves, load_recipe, overlay, permitted
+from curator_pretrain.registry.extensions import resolve_extensions
+from curator_pretrain.registry.l1_plan import describe_l1
 from curator_pretrain.registry.profiles import source_profile
+from curator_pretrain.shared.paths import RECIPE_DIR
 
 if TYPE_CHECKING:
     from curator_pretrain.orchestration.pipeline import MainPipeline
@@ -34,6 +37,33 @@ def effective_domain(config: dict, recipe: dict, source: dict | None = None) -> 
     return {"settings": settings, "origins": origins}
 
 
+def bind_record_recipes(config: dict, source: dict) -> None:
+    if not source.get("resolved_l0_labels"):
+        return
+    bindings = {}
+    for domain in source["annotation_routes"]:
+        recipe = load_recipe(domain)
+        scoped_source = {**source, "processing_domain": domain, "resolved_domain_recipe": recipe}
+        cfg = {**config, "sources": [scoped_source]}
+        profile = source_profile(cfg, source["source_id"])
+        settings = effective_domain(cfg, recipe, scoped_source)["settings"]
+        base = source_profile(config, source["source_id"])["policy"]["normalize"]
+        if profile["policy"]["normalize"] != base:
+            msg = "One source L1 requires one compatible source Exact, normalization and DF layout"
+            raise ContractError(msg)
+        components = resolve_extensions(settings, RECIPE_DIR, whitespace_cap=base["max_whitespace_run_chars"])
+        bindings[domain] = {
+            "sha256": recipe["sha256"],
+            "version": recipe["version"],
+            "policy": profile["policy"],
+            "extensions": settings["extensions"],
+            "components": [
+                binding.describe() for slot in ("cleaner", "after_clean", "rules") for binding in components[slot]
+            ],
+        }
+    source["record_recipes"] = bindings
+
+
 def comparison_plan(config: dict) -> dict:
     """A pool comparison shares signature semantics; domain comparisons never mix LSH spaces."""
     unknown = set(config.get("domain_overrides", {})) - DOMAIN_KEYS
@@ -43,7 +73,9 @@ def comparison_plan(config: dict) -> dict:
     routing = config.get("domain_routing", {})
     if (
         not isinstance(routing, dict)
-        or set(routing) - {"reference_sources", "fuzzy_scope"}
+        or set(routing) - {"reference_sources", "fuzzy_scope", "exact_protection", "decision_order"}
+        or routing.get("decision_order", "exact_first") not in {"exact_first", "independent"}
+        or routing.get("exact_protection", "pending_review") not in {"pending_review", "union"}
         or not isinstance(routing.get("reference_sources", {}), dict)
     ):
         msg = "domain_routing accepts an explicit reference_sources source-ID to Domain map only"
@@ -53,6 +85,7 @@ def comparison_plan(config: dict) -> dict:
         msg = "Reference-source routes require valid source identities and supported Domains"
         raise ContractError(msg)
     recipes, policies, effective, source_policies = {}, {}, {}, {}
+    source_l1 = {}
     for source in config["sources"]:
         domain, recipe = source["processing_domain"], source["resolved_domain_recipe"]
         if source["source_id"] in routes and routes[source["source_id"]] != domain:
@@ -70,8 +103,31 @@ def comparison_plan(config: dict) -> dict:
             msg = "Sources within one Domain task must share Dedup/Decontam semantics; split incompatible methods into separate runs"
             raise ContractError(msg)
         policies[domain] = semantic
-        effective[source["source_id"]] = effective_domain(config, recipe, source)
-    for domain in set(routes.values()) - recipes.keys():
+        execution = effective_domain(config, recipe, source)
+        effective[source["source_id"]] = execution
+        settings = execution["settings"]
+        if source["resolved_source_recipe"]["status"] == "wired":
+            from curator_pretrain.orchestration.config import _validate_extensions
+
+            _validate_extensions(settings["extensions"])
+            components = resolve_extensions(
+                settings, RECIPE_DIR, whitespace_cap=policy["normalize"]["max_whitespace_run_chars"]
+            )
+            source_l1[source["source_id"]] = describe_l1(
+                source, resolved, components, settings["execution"]["data_mode"],pipeline_mode=config.get("pipeline_mode"),df_view=config.get("df_view","D0")
+            )
+        else:
+            source_l1[source["source_id"]] = {"status": "source_preparation_unsupported"}
+    for source in config["sources"]:
+        for domain, record_recipe in source.get("record_recipes", {}).items():
+            recipes[domain] = load_recipe(domain)
+            semantic = {k: deepcopy(v) for k, v in record_recipe["policy"].items() if k != "normalize"}
+            semantic["dedup"].pop("keep_fuzzy_duplicates", None)
+            if domain in policies and policies[domain] != semantic:
+                msg = f"Incompatible source methods for {domain}"
+                raise ContractError(msg)
+            policies[domain] = semantic
+    for domain in (set(routes.values()) | ({config["test_domain"]} if config.get("test_domain") else set())) - recipes.keys():
         recipe = load_recipe(domain)
         recipes[domain] = recipe
         # Reference-only Domains inherit the frozen run Default and Domain changes.
@@ -94,23 +150,38 @@ def comparison_plan(config: dict) -> dict:
         policies[domain] = {k: v for k, v in base.items() if k != "normalize"}
         policies[domain]["dedup"].pop("keep_fuzzy_duplicates")
     scope = _comparison_scope(config, routing, recipes, policies)
+    if routing.get("decision_order") == "independent" and (
+        scope != ("global" if config.get("pipeline_mode")=="product" else "domain")
+        or ("streaming" not in config and config.get("evaluation", {}).get("mode") != "diagnostic")
+        or any(p["dedup"].get("implementation") != "nemo" for p in policies.values())
+    ):
+        raise ContractError("Independent attributes require native Domain Fuzzy and diagnostic eval")
     return {
         "schema_version": "1.0",
         "source_routes": routes,
         "recipes": recipes,
         "policies": policies,
         "fuzzy_scope": scope,
+        **({"decision_order": routing["decision_order"]} if "decision_order" in routing else {}),
         "effective_execution": effective,
         "effective_source_policies": source_policies,
-        "global_exact": "full_frozen_candidates_and_reference",
-        "eval_scope": "complete_sealed_union",
-        "df_scope": "full_frozen_normalized_sources",
-        "record_router": "not_supported_explicit_source_route_required",
+        "source_l1": source_l1,
+        "global_exact": "disabled" if config.get("pipeline_mode")=="test" else "full_frozen_candidates_and_reference",
+        "eval_scope": "disabled" if config.get("pipeline_mode")=="test" else "common_and_domain" if config.get("evaluation") else "legacy_complete_sealed_union",
+        "df_scope": "disabled" if config.get("pipeline_mode")=="test" else config.get("df_view","full_frozen_normalized_sources"),
+        "record_router": "accepted_l0_v2_or_legacy_source_binding",
+        "record_routes": {
+            s["source_id"]: s["annotation_routes"] for s in config["sources"] if s.get("annotation_routes")
+        },
     }
 
 
 def _comparison_scope(config: dict, routing: dict, recipes: dict, policies: dict) -> str:
     override_scope = routing.get("fuzzy_scope")
+    if config.get("pipeline_mode"):
+        if len({digest(p["dedup"]["minhash"]) for p in policies.values()})>1:
+            raise ContractError("All participating sources must use one shared MinHash configuration")
+        return override_scope
     if override_scope is not None and override_scope not in {"pool", "domain"}:
         msg = "domain_routing.fuzzy_scope must be pool or domain"
         raise ContractError(msg)
@@ -132,8 +203,8 @@ def _comparison_scope(config: dict, routing: dict, recipes: dict, policies: dict
             {
                 digest(
                     {
-                        "policy": policies[d],
-                        "steps": {s: recipes[d]["steps"][s] for s in ("dedup", "decontam")},
+                        "policy": policies[d]["dedup"],
+                        "step": recipes[d]["steps"]["dedup"],
                         "execution": effective_domain(config, recipes[d])["settings"]["execution"],
                         "substring": effective_domain(config, recipes[d])["settings"]["extensions"].get("substring"),
                         "environment": {
@@ -153,17 +224,15 @@ def _comparison_scope(config: dict, routing: dict, recipes: dict, policies: dict
         )
         > 1
     ):
-        msg = "Shared Fuzzy/selection requires compatible L2 methods, environment/resources and Decontam; select domain scope for independent versions"
+        msg = "Shared Fuzzy/selection requires compatible L2 methods, environment/resources; select domain scope for independent versions"
         raise ContractError(msg)
     return scope
 
 
 def scoped_pipeline(pipeline: MainPipeline, domain: str, *, source: dict | None = None) -> MainPipeline:
-    from curator_pretrain.registry.extensions import resolve_extensions
-    from curator_pretrain.shared.paths import RECIPE_DIR
-
     scoped = copy(pipeline)
-    config = deepcopy(pipeline.config)
+    config = dict(pipeline.config)
+    config["resolved_processing_profiles"] = deepcopy(config["resolved_processing_profiles"])
     plan = config["resolved_domain_plan"]
     recipe = plan["recipes"][domain]
     config.update(effective_domain(config, recipe, source)["settings"])
@@ -184,7 +253,9 @@ def scoped_pipeline(pipeline: MainPipeline, domain: str, *, source: dict | None 
     scoped.config = config
     scoped.components = resolve_extensions(config, RECIPE_DIR)
     scoped.domain_parent = pipeline
-    scoped.domain_config_snapshot = deepcopy(config)
+    # Inherited values are checked against the parent's frozen request. Copy
+    # only the changed sections; avoid cloning all other sources per DAG node.
+    scoped.domain_config_snapshot = {k: v if v is pipeline.config.get(k) else deepcopy(v) for k, v in config.items()}
     scoped.domain_execution = {
         "domain": domain,
         "recipe": recipe,

@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterator
 
     import cudf
     import cupy as cp
@@ -37,29 +37,102 @@ class DeviceSelfMembership:
         return result["present"].fillna(False).values
 
 
+def _eligible_blocks(
+    frame: cudf.DataFrame,
+    source_codes: cp.ndarray,
+    sources: list[str],
+    drops: Callable[[str], cudf.Series],
+    reduction: str,
+) -> Iterator[cudf.DataFrame]:
+    """Apply each occurrence's own DF policy before computing overlap statistics."""
+    import cupy as cp
+
+    if len(sources) == 1:
+        excluded = drops(sources[0])
+        yield frame[~frame["hash"].isin(excluded)] if len(excluded) else frame
+        return
+    codes = source_codes[frame["record"].values]
+    keep = cp.ones(len(frame), dtype=cp.bool_) if reduction != "source" else None
+    for i, source in enumerate(sources):
+        excluded = drops(source)
+        if keep is not None and not len(excluded):
+            continue
+        positions = cp.flatnonzero(codes == i)
+        if len(positions):
+            selected = frame.iloc[positions]
+            if keep is None:
+                yield selected[~selected["hash"].isin(excluded)] if len(excluded) else selected
+            elif len(excluded):
+                keep[positions] = ~selected["hash"].isin(excluded).values
+    if keep is not None:
+        yield frame[keep]
+
+
 def mark_batch(
     table: pa.Table,
     policy: dict,
     settings: GPUSettings,
     bloom: DeviceBloom | DeviceSelfMembership,
     drops: Callable[[str], cudf.Series],
+    *,
+    upload=None,
+    observation=None,
+    span_window=0,
+) -> list[dict]:
+    import cupy as cp
+    import pyarrow as pa
+
+    features = DeviceFeatures(table["text"], settings, upload=upload, span_window=span_window)
+    if observation is not None:
+        observation["expanded_features"] += features.total
+    if settings.mark_reduction != "bloom_first" or isinstance(bloom, DeviceSelfMembership):
+        return _aggregate(table, policy, settings, bloom, drops, features)
+
+    # A record with zero raw Bloom hits has zero qualifying hits after every DF policy.
+    # Revisit all of each candidate record so paragraph denominators span feature blocks.
+    possible = cp.zeros(features.records, dtype=cp.bool_)
+    for frame in features.blocks(index_mode=False):
+        if len(frame):
+            possible[frame["record"].values[bloom.contains(frame["hash"].values)]] = True
+    positions = cp.flatnonzero(possible).get()
+    if len(positions) == features.records:
+        return _aggregate(table, policy, settings, bloom, drops, features)
+    output = _clean(features.records)
+    if len(positions):
+        candidates = table.take(pa.array(positions, type=pa.int64()))
+        candidate_features = DeviceFeatures(candidates["text"], settings, upload=upload, span_window=span_window)
+        if observation is not None:
+            observation["expanded_features"] += candidate_features.total
+        marked = _aggregate(candidates, policy, settings, bloom, drops, candidate_features)
+        for i, answer in zip(positions, marked, strict=True):
+            output[i] = answer
+    return output
+
+
+def _clean(count: int) -> list[dict]:
+    return [{"contaminated": False, "max_overlap": 0.0, "matched_hashes_uint64": []} for _ in range(count)]
+
+
+def _aggregate(
+    table: pa.Table,
+    policy: dict,
+    settings: GPUSettings,
+    bloom: DeviceBloom | DeviceSelfMembership,
+    drops: Callable[[str], cudf.Series],
+    features: DeviceFeatures,
 ) -> list[dict]:
     import cudf
     import cupy as cp
 
-    features = DeviceFeatures(table["text"], settings)
-    sources = table["trace_source_id"].to_pylist()
+    encoded = table["trace_source_id"].combine_chunks().dictionary_encode()
+    unique_sources = encoded.dictionary.to_pylist()
+    source_codes = cp.asarray(encoded.indices.to_numpy(zero_copy_only=False))
     groups, evidence = [], []
     combined = hits = None
     for frame in features.blocks(index_mode=False):
         if not len(frame):
             continue
-        for source in sorted(set(sources)):
-            rows = cp.asarray([i for i, value in enumerate(sources) if value == source], dtype=cp.int64)
-            selected = frame[frame["record"].isin(cudf.Series(rows))]
-            if not len(selected):
-                continue
-            selected = selected[~selected["hash"].isin(drops(source))]
+        for selected in _eligible_blocks(frame, source_codes, unique_sources, drops, settings.mark_reduction):
             if not len(selected):
                 continue
             membership = (
@@ -98,9 +171,7 @@ def _decide(
     import cudf
     import cupy as cp
 
-    output = [
-        {"contaminated": False, "max_overlap": 0.0, "matched_hashes_uint64": []} for _ in range(features.records)
-    ]
+    output = _clean(features.records)
     if combined is None:
         return output
     if hits is None:

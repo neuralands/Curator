@@ -15,6 +15,7 @@ from curator_pretrain.core.contracts import (
     level_requirements,
     require_eval,
 )
+from curator_pretrain.registry.domain_eval import execution_scope
 from curator_pretrain.registry.eval_catalog import catalog_status
 from curator_pretrain.registry.extensions import ACTIVE_SLOTS, SLOTS
 from curator_pretrain.stages.s01_normalize.raw_formats import NORMALIZATION_FORMATS, raw_format
@@ -206,12 +207,44 @@ def validation_plan(kind: str, eval_manifest: str | None = None) -> dict[str, An
 def main_pipeline_plan(
     config: dict[str, Any], *, input_artifacts: list[str] | None = None, raw_artifacts: list[str] | None = None
 ) -> dict[str, Any]:
+    if config.get("pipeline_mode"):
+        from curator_pretrain.orchestration.plans import describe
+        return describe(config)
     eval_reference = None
     if config.get("eval_manifest"):
         with contextlib.suppress(EvalPendingError):
             eval_reference = require_eval(config["eval_manifest"], catalog_path=config.get("eval_catalog"))
+    scope = execution_scope(config)
+    independent = scope["decision_order"] == "independent"
+    diagnostic = scope["eval_mode"] == "diagnostic"
     pending = "eval_pending" if eval_reference is None else "integration_pending"
+    if "evaluation" in config:
+        domains = config["resolved_domain_plan"]["recipes"]
+        frozen = config["frozen_policy_files"]
+        if domains and all("seal:" + domain in frozen for domain in domains):
+            pending = "domain_eval_unchecked"
+    dedup = {
+        "stage": 2,
+        "name": "independent_attributes" if independent else "global_exact_then_fuzzy",
+        "output_level_until_decontamination": "L1",
+        "implementation": (
+            "shared_md5_and_domain_fuzzy"
+            if independent
+            else "selected_profile_exact_minhash_lsh_connected_components_and_selection"
+        ),
+        "state": "diagnostic_only" if independent else "linux_gpu_integration_validation_pending",
+        "native_defaults_are_marin_equivalent": False,
+    }
+    if independent:
+        dedup["branches"] = {
+            "independent.exact": ["prepared.merge"],
+            "fuzzy.<domain>": ["domain_source_l1", "reference_pool"],
+            "mark.<domain>": ["prepared.merge", "merge", "domain_eval"],
+        }
+        dedup["candidate_view"] = "fixed_l1" if input_artifacts else "cleaned_before_source_selection"
+        dedup["join"] = "build.attributes"
     return {
+        **scope,
         "execution_framework": "nemo_curator",
         "level_schema_version": LEVEL_SCHEMA_VERSION,
         "level_requirements": {level: level_requirements(level) for level in sorted(LEVELS)},
@@ -219,9 +252,9 @@ def main_pipeline_plan(
         "executable_boundaries": {
             "ingest": "L0",
             "normalize": "L1",
-            "clean": "L1",
-            "dedup": "L1",
-            "decontam": "L2_if_all_gates_complete",
+            "clean": "deprecated_merged_L1_view",
+            "dedup": "attributes_only" if independent else "L1",
+            "decontam": "diagnostic_L1" if diagnostic else "L2_if_all_gates_complete",
         },
         "source_submission_format": "upstream_native",
         "data_storage_format": {"L0": "upstream_native", "L1-L4": "parquet"},
@@ -255,39 +288,35 @@ def main_pipeline_plan(
         "stages": [
             {
                 "stage": 1,
-                "name": "ingest_normalize",
+                "name": "ingest_source_prepare_clean_select_order",
                 "level_transition": "L0 -> L1",
                 "implementation": "nemo_base_reader_with_source_adapter",
                 "state": "linux_integration_validation_pending",
                 "reuse": [
                     "FilePartitioningStage",
                     "BaseFileReader",
+                    "Modify",
+                    "DocumentFilter",
+                    "ExactDuplicateIdentification",
                     "ParquetReaderStage",
                     "ParquetWriter",
                     "Pipeline",
                 ],
             },
+            dedup,
             {
                 "stage": 2,
-                "name": "clean",
-                "output_level": "L1",
-                "implementation": "nemo_native_stage_composition",
-                "state": "linux_integration_validation_pending",
-                "reuse": ["Modify", "Score", "Filter", "ParquetReaderStage", "ParquetWriter"],
-            },
-            {
-                "stage": 2,
-                "name": "marin_exact_candidates_verify",
-                "output_level_until_decontamination": "L1",
-                "implementation": "nemo_exact_precomputed_hash_and_native_minhash_lsh_cc_with_marin_kernels",
-                "state": "linux_gpu_integration_validation_pending",
-                "native_defaults_are_marin_equivalent": False,
-            },
-            {
-                "stage": 2,
-                "name": "decontamination_and_final_selection",
-                "level_transition": "L1 -> L2 only after completed dedup and decontamination",
-                "implementation": "marin_feature_kernel_in_nemo_modify_score_filter_with_union_manifest_gate",
+                "name": "independent_diagnostic_selection" if independent else "decontamination_and_final_selection",
+                "level_transition": (
+                    "L1 -> L1 (diagnostic only)"
+                    if diagnostic
+                    else "L1 -> L2 only after completed dedup and decontamination"
+                ),
+                "implementation": (
+                    "join_exact_fuzzy_and_decontamination_attributes"
+                    if independent
+                    else "marin_feature_kernel_in_nemo_modify_score_filter_with_union_manifest_gate"
+                ),
                 "state": pending,
             },
             {

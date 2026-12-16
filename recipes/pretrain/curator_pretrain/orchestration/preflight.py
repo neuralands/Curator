@@ -17,7 +17,8 @@ from curator_pretrain.core.artifacts import ArtifactStore
 from curator_pretrain.core.contracts import ContractError, require_eval
 from curator_pretrain.infra.partitioned import partitioned_settings
 from curator_pretrain.orchestration.config import _bounds
-from curator_pretrain.orchestration.inputs import resolve_l0_inputs, resolve_l1_inputs
+from curator_pretrain.orchestration.inputs import check_source_l1s, resolve_l0_inputs, resolve_l1_inputs
+from curator_pretrain.registry.domain_eval import execution_scope
 from curator_pretrain.registry.extensions import component_catalog
 from curator_pretrain.registry.profiles import source_profile
 from curator_pretrain.registry.source_recipes import needs_raw_text, validate_source_scope
@@ -97,6 +98,7 @@ def _input_specs(
         store = _store(config)
         records, size = _bounds(config)
         refs = resolve_l1_inputs(store, fixed, maximum_records=records, maximum_input_bytes=size)
+        check_source_l1s(store, refs, config)
         return [], [
             {
                 "artifact_id": ref.artifact_id,
@@ -105,9 +107,12 @@ def _input_specs(
             }
             for ref in refs
         ]
+    from curator_pretrain.registry.l0_annotations import select_upstream
+
+    raw = select_upstream(config["sources"], raw)
     if raw:
         store = _store(config)
-        refs = resolve_l0_inputs(store, raw, set(sources))
+        refs = resolve_l0_inputs(store, raw, sources)
         specs = []
         for ref in refs:
             metadata = store.verify(ref)["metadata"]
@@ -212,7 +217,7 @@ def _extraction_metadata(source: dict[str, Any], path: Path, maximum: int) -> tu
     }, []
 
 
-def _inspect_source(  # noqa: C901
+def _inspect_source(
     source: dict[str, Any], until: str, maximum_records: int, maximum_bytes: int, settings: dict
 ) -> tuple[dict[str, Any], list[str]]:
     files, warnings, rows = [], [], 0
@@ -234,6 +239,19 @@ def _inspect_source(  # noqa: C901
         if until == "ingest":
             continue
         path = Path(item["path"])
+        if source.get("resolved_l0_labels", {}).get("files_without_body"):
+            from curator_pretrain.core.contracts import file_sha256
+            from curator_pretrain.registry.l0_annotations import is_non_document
+            from curator_pretrain.registry.source_recipes import input_relative_name
+
+            if is_non_document(source, input_relative_name(source, str(path)) or path.name, file_sha256(path)):
+                item.update(rows=0, classification="non_document")
+                continue
+        if settings.get("file_admission"):
+            require_normalization_reader(path)
+            rows_exact = False
+            item.update(rows=0, rows_exact=False, schema_check="in_reader")
+            continue
         require_normalization_reader(path)
         if item["bytes"] > maximum_bytes:
             msg = f"Input {path} exceeds max_input_bytes={maximum_bytes}; do not parse it before planning its size"
@@ -302,32 +320,36 @@ def _normalization_limits(
 def _reference(config: dict[str, Any], until: str, catalog: dict[str, Any]) -> dict[str, Any] | None:
     if until not in {"dedup", "decontam"}:
         return None
-    identity = config.get("dedup", {}).get("reference_pool_artifact_id")
-    if not identity:
-        msg = "This boundary requires an explicit original reference Pool artifact"
-        raise ContractError(msg)
+    from curator_pretrain.registry.comparison_pool import members
+
+    _, identities = members(config["dedup"])
     if catalog["selected"].get("dedup") or (until == "decontam" and catalog["selected"].get("decontamination")):
         msg = "A selected dedup/decontamination replacement is registration-only and has no execution wiring"
         raise ContractError(msg)
+    if not identities:
+        return None
     store = _store(config)
     maximum, maximum_bytes = _bounds(config)
-    ref = resolve_l1_inputs(
-        store,
-        [identity],
-        maximum_records=maximum,
-        maximum_input_bytes=maximum_bytes,
-        allowed_levels=frozenset({"L1", "L2"}),
-    )[0]
+    refs = [
+        resolve_l1_inputs(
+            store,
+            [identity],
+            maximum_records=maximum,
+            maximum_input_bytes=maximum_bytes,
+            allowed_levels=frozenset({"L1", "L2"}),
+        )[0]
+        for identity in identities
+    ]
     return {
         "role": "reference_pool",
-        "artifact_id": identity,
-        "rows": store.verify(ref)["counts"]["data"],
-        "files": [str(path) for path in (store.root / ref.relative_path / "data").glob("*.parquet")],
+        "artifact_ids": list(identities),
+        "rows": sum(store.verify(ref)["counts"]["data"] for ref in refs),
+        "files": [str(path) for ref in refs for path in (store.root / ref.relative_path / "data").glob("*.parquet")],
     }
 
 
 def _rule_selection(catalog: dict[str, Any]) -> list[dict[str, Any]]:
-    from curator_pretrain.stages.s02_curation.rules import resolve_rules
+    from curator_pretrain.stages.s01_normalize.rules import resolve_rules
 
     selected = catalog["selected"].get("rules", [])
     return (
@@ -354,7 +376,7 @@ def _check_limits(inspected: list[dict[str, Any]], maximum: int, maximum_bytes: 
 def preflight(
     config: dict[str, Any],
     *,
-    until: str = "clean",
+    until: str = "normalize",
     raw_artifacts: list[str] | None = None,
     input_artifacts: list[str] | None = None,
     static_only: bool = False,
@@ -371,16 +393,30 @@ def preflight(
     partitioned = settings["data_mode"] == "partitioned"
     required_gpu = until in {"dedup", "decontam"}
     try:
+        if config.get("pipeline_mode"):
+            from .plans import target
+            target(config, until)
+            if fixed:
+                raise ContractError("New plans require certified L0, not a physical L1")
+            if config["pipeline_mode"] == "product":
+                from .product.acceptance import require_release
+                require_release(config)
         _storage(Path(config["tracking_root"]).resolve())
         catalog = component_catalog(config, RECIPE_DIR)
         rule_policy = next(iter(catalog["selected"].get("rules", [])), None)
-        rules = _rule_selection(catalog)
         if fixed and until == "ingest":
             msg = "Fixed L1 is already normalized; use normalize or clean rather than ingest"
             raise ContractError(msg)
         sources, existing = _input_specs(config, raw, fixed)
         inspected.extend(existing)
         for source in sources:
+            plan = config["resolved_domain_plan"]
+            settings = partitioned_settings(plan["effective_execution"][source["source_id"]]["settings"]["execution"])
+            partitioned = settings["data_mode"] == "partitioned"
+            if until != "ingest":
+                contract = plan["source_l1"][source["source_id"]].get("contract", {})
+                scoped_rules = [c for c in contract.get("components", []) if c["slot"] == "rules"]
+                rules.extend(_rule_selection({"selected": {"rules": scoped_rules}}))
             profile = source_profile(config, source["source_id"])
             profiles[source["source_id"]] = profile
             required_gpu |= until != "ingest" and profile["policy"]["normalize"]["dedup_mode"] == "exact"
@@ -389,6 +425,8 @@ def preflight(
                     sum(Path(name).stat().st_size for name in source["files"]),
                     profile["policy"]["normalize"]["target_partition_bytes"],
                 )
+            if config.get("streaming") and source.get("resolved_l0_labels"):
+                settings = {**settings, "file_admission": True}
             item, notes = _inspect_source(source, until, maximum, maximum_bytes, settings)
             inspected.append(item)
             warnings.extend(notes)
@@ -397,7 +435,17 @@ def preflight(
         if reference is not None:
             inspected.append(reference)
         if until == "decontam":
-            require_eval(config.get("eval_manifest"), catalog_path=config.get("eval_catalog"))
+            if "evaluation" in config:
+                from curator_pretrain.registry.domain_eval import resolve
+
+                for domain in config["resolved_domain_plan"]["recipes"]:
+                    try:
+                        resolve(config, (domain,))
+                    except (ValueError, OSError) as exc:
+                        destination = errors if config.get("evaluation", {}).get("mode") == "release" else warnings
+                        destination.append(f"Eval {domain}: {exc}")
+            else:
+                require_eval(config.get("eval_manifest"), catalog_path=config.get("eval_catalog"))
         limit_errors, limit_warnings = _check_limits(inspected, maximum, maximum_bytes)
         errors.extend(limit_errors)
         warnings.extend(limit_warnings)
@@ -420,18 +468,20 @@ def preflight(
                 ),
             )
         )
-    if rule_policy is None:
-        warnings.append(
-            "No native heuristic rule policy selected: default cleaning is whitespace compaction and nonempty-text selection only"
-        )
+    if not rules and rule_policy is None and not fixed:
+        warnings.append("Check domain-plan.source_l1 for the effective source transforms and mandatory nonempty check")
     warnings.append(
         "This preflight does not execute Ray, test a GPU, inspect every payload value, or certify NFS atomic publication"
     )
+    scope = execution_scope(config)
+    diagnostic = config.get("pipeline_mode")=="test" or (until == "decontam" and scope["eval_mode"] == "diagnostic")
+    target_l2 = until == "decontam" and not diagnostic
     return {
+        **scope,
         "status": "blocked" if errors else "static_checks_passed",
-        "can_start_formal_run": not errors and not static_only,
+        "can_start_formal_run": not errors and not static_only and not diagnostic,
         "until": until,
-        "output_level": "L0" if until == "ingest" else "L2" if until == "decontam" else "L1",
+        "output_level": None if config.get("streaming") and diagnostic else "L0" if until == "ingest" else "L2" if target_l2 else "L1",
         "runtime_checked": not static_only,
         "requires_gpu": required_gpu,
         "inputs": inspected,

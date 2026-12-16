@@ -1,0 +1,66 @@
+{
+  "schema_version": "1.0",
+  "execution": {
+    "backend": "xenna",
+    "executor_config": {},
+    "scheduler": "streaming",
+    "dedup_id_mode": "partitioned"
+  },
+  "extensions": {
+    "modules": [],
+    "cleaner": null,
+    "after_clean": [],
+    "substring": null
+  },
+  "tracking_root": "/absolute/path/personal/curator/tracking",
+  "sources": [
+    {
+      "source_id": "replace_with_actual_source_key",
+      "revision": null,
+      "files": [
+        "/replace/with/actual/source.parquet"
+      ],
+      "source_recipe": null,
+      "input_root": null,
+      "l0_labels": null,
+      "language": null,
+      "data_types": [
+        "general"
+      ],
+      "upstream_level": null,
+      "processing_profile": null,
+      "sublabel_profile": null,
+      "reader": null,
+      "processing_domain": "general",
+      "domain_recipe": {
+        "name": "general",
+        "version": "1"
+      }
+    }
+  ],
+  "dedup": {
+    "reference_commit": "e19b29901a8da95c5898d38973448ecf61509fa2",
+    "pool_mode": "initial",
+    "reference_pool_artifact_id": null
+  },
+  "eval_manifest": null,
+  "evaluation": {
+    "mode": "diagnostic",
+    "domain_manifests": {}
+  },
+  "processing_profiles": null,
+  "eval_catalog": null,
+  "stage_parameters": {
+    "normalize": "@stages/01-normalize-partitioned.json",
+    "clean": "@stages/02-clean-dedup-decontam-cuda.json"
+  },
+  "source_recipes": null,
+  "sublabel_profiles": null,
+  "domain_routing": {
+    "fuzzy_scope": "domain",
+    "reference_sources": {},
+    "decision_order": "independent"
+  },
+  "domain_overrides": {},
+  "streaming": {}
+}

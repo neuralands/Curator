@@ -13,9 +13,24 @@
 
 # NVIDIA NeMo Curator
 
+**[预训练 L0 → L2 快速接入](recipes/pretrain/L0_L2.md)** · [执行图](recipes/pretrain/assets/main-pipeline.svg) · [逐文件追踪](recipes/pretrain/FILE_LABELS.md)
+
+下载端交付原件和标签证书，流式入口支持获批的文件级继承或逐记录证书。Curator 从每条正文的唯一主域选择清洗配方。正式发布和三分支诊断的结果分别管理。
+
 ## 🚀 预训练数据贡献入口 · Pretraining Pipeline
 
-基于 **NeMo Curator + Marin + CLIMB** 的四阶段主流程：**接入 → 清洗、去重与去污 → 质量评分与域构建 → Data Mix**。
+基于 **NeMo Curator + Marin + CLIMB** 的四阶段主流程：**接入与域清洗 → 跨源去重与去污 → 质量评分与域构建 → Data Mix**。
+
+## L0 → L2 第七版 · 按任务选择入口
+
+| 目标 | 入口 | 输出 |
+| --- | --- | --- |
+| 检查一个域的清洗和去重 | [Domain Test](recipes/pretrain/curator_pretrain/orchestration/domain_test/README.md) | 两路域内诊断，不加载 Eval |
+| 验证跨域去重和去污，或申请发布 | [Product](recipes/pretrain/curator_pretrain/orchestration/product/README.md) | 全局 Exact、全局 Fuzzy 和去污并行，完整验收后才发布 L2 |
+
+**[主流程与操作步骤](recipes/pretrain/PIPELINES.md)** · [高清图](recipes/pretrain/assets/main-pipeline.png) · [贡献者指南](recipes/pretrain/README.md) · [第七版验收判据](recipes/pretrain/V7_CHECKLIST.md)
+
+逻辑 L1 保留每条有效出现项。Fuzzy 按拟删除文档所属域直接核验。保留 DuckDB 和 cuDF 两套实验路径。第六版配置仅用于历史回放。
 
 ### 👉 第一次贡献 L0：[先看操作、规则与陷阱这一页 →](recipes/pretrain/START_HERE.md)
 

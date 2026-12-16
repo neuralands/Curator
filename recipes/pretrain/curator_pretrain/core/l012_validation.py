@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-from itertools import islice
 from typing import TYPE_CHECKING
 
 import pyarrow.parquet as pq
@@ -21,18 +20,36 @@ if TYPE_CHECKING:
 
     from curator_pretrain.core.artifacts import Snapshot
 
+LOCATOR_WRITE_ROWS = 1024
+LOCATOR_MATCH_ROWS = 256
+EDGE_WRITE_ROWS = 4096
 LAYOUT_FIELDS = frozenset({"trace_normalize_partition", "trace_normalize_row_index", "trace_normalize_layout_sha256"})
 STABLE_FIELDS = (
     (PROTECTED_COLUMNS - {"level"}) | BASE_LABEL_FIELDS - {"level"} | {"source_payload_json", "text"} | LAYOUT_FIELDS
 )
 
 
-def channel_rows(snapshot: Snapshot, folder: Path, channel: str = "data") -> Iterator[dict]:
+def channel_rows(
+    snapshot: Snapshot,
+    folder: Path,
+    channel: str = "data",
+    *,
+    columns: list[str] | set[str] | tuple[str, ...] | None = None,
+) -> Iterator[dict]:
     for path in sorted((folder / channel).glob("*.parquet")):
         with pq.ParquetFile(path) as parquet:
-            for batch in parquet.iter_batches(
-                batch_size=io_parameters(snapshot)["parquet_batch_rows"], use_threads=False
-            ):
+            selected = None
+            if columns is not None:
+                names = parquet.schema_arrow.names
+                wanted = set(columns)
+                require(len(set(names)) == len(names), f"Ambiguous physical columns in {channel}/{path.name}")
+                if parquet.metadata.num_rows:
+                    require(
+                        wanted.issubset(names),
+                        f"Missing required columns in {channel}/{path.name}: {sorted(wanted - set(names))}",
+                    )
+                selected = [name for name in names if name in wanted]
+            for batch in snapshot.store.iter_batches(parquet, selected):
                 yield from batch.to_pylist()
 
 
@@ -61,6 +78,7 @@ class LocatorVerifier:
     def __init__(self, snapshot: Snapshot, index: EvidenceIndex):
         self.snapshot, self.index = snapshot, index
         self.files = {}
+        self.pending = []
         index.connection.execute(
             "CREATE TABLE locators (source TEXT, file_order INTEGER, policy TEXT, locator TEXT, found INTEGER, PRIMARY KEY(source,file_order,policy,locator)) WITHOUT ROWID"
         )
@@ -73,7 +91,13 @@ class LocatorVerifier:
         )
         key = ref.artifact_id, entry["file_order"], policy_hash
         self.files[key] = ref, entry, policies.get(policy_hash)
-        self.index.connection.execute("INSERT OR IGNORE INTO locators VALUES (?,?,?,?,0)", (*key, digest(locator)))
+        self.pending.append((*key, digest(locator)))
+        if len(self.pending) >= LOCATOR_WRITE_ROWS:
+            self.flush()
+
+    def flush(self) -> None:
+        self.index.connection.executemany("INSERT OR IGNORE INTO locators VALUES (?,?,?,?,0)", self.pending)
+        self.pending.clear()
 
     def verify(self, *, full_raw_cohort: bool = False) -> None:
         from curator_pretrain.infra.partitioned import partitioned_settings
@@ -89,8 +113,24 @@ class LocatorVerifier:
             enforce_file_budget=False,
         )
 
+        self.flush()
+        db = self.index.connection
         for key, (ref, entry, policy) in self.files.items():
             count = 0
+            matched = []
+
+            # Keep the same replay policy for compressed streams and archives.
+            # Bind distinct bounded groups without issuing one query per record.
+            def mark(positions: list[str], subject: tuple = key) -> None:
+                if not positions:
+                    return
+                slots = ",".join("?" for _ in positions)
+                db.execute(
+                    f"UPDATE locators SET found=1 WHERE source=? AND file_order=? AND policy=? AND locator IN ({slots})",  # noqa: S608 - only bound parameter placeholders
+                    (*subject, *positions),
+                )
+                positions.clear()
+
             for locator, _, _ in read_raw_records(
                 self.snapshot.store.root / ref.relative_path,
                 [entry],
@@ -98,11 +138,11 @@ class LocatorVerifier:
                 options=options,
                 extract=False,
             ):
-                self.index.connection.execute(
-                    "UPDATE locators SET found=1 WHERE source=? AND file_order=? AND policy=? AND locator=?",
-                    (*key, digest(locator)),
-                )
+                matched.append(digest(locator))
+                if len(matched) >= LOCATOR_MATCH_ROWS:
+                    mark(matched)
                 count += 1
+            mark(matched)
             if full_raw_cohort:
                 expected = self.index.connection.execute(
                     "SELECT COUNT(*) FROM locators WHERE source=? AND file_order=? AND policy=?", key
@@ -116,16 +156,22 @@ class LocatorVerifier:
 
 def _origins(
     snapshot: Snapshot, rows: Iterable[dict], proofs: dict, verifier: LocatorVerifier, *, allow_blank: bool = False
-) -> None:
-    from curator_pretrain.core.boundaries import _origins as check_origins
+) -> Iterator[dict]:
+    from curator_pretrain.core.boundaries import _checked_origins
 
-    iterator = iter(rows)
-    while batch := list(islice(iterator, io_parameters(snapshot)["parquet_batch_rows"])):
-        check_origins(snapshot, batch, proofs, allow_blank=allow_blank, locator_check=verifier.add)
+    yield from _checked_origins(snapshot, rows, proofs, allow_blank=allow_blank, locator_check=verifier.add)
 
 
-def _selection(  # noqa: PLR0913
-    index: EvidenceIndex, snapshot: Snapshot, folder: Path, parent: ArtifactRef, prefix: str, *, l2: bool = False
+def _selection(
+    index: EvidenceIndex,
+    snapshot: Snapshot,
+    folder: Path,
+    parent: ArtifactRef,
+    prefix: str,
+    *,
+    l2: bool = False,
+    ordered: bool = False,
+    reuse_current: bool = False,
 ) -> None:
     def retained(row: dict) -> int:
         if l2:
@@ -142,28 +188,16 @@ def _selection(  # noqa: PLR0913
         return int(keep)
 
     source, kept, rejected, decisions = (prefix + name for name in ("source", "kept", "rejected", "decisions"))
-    _indexed(index, source, snapshot.store.iter_rows(parent), flag=retained)
-    _indexed(index, kept, channel_rows(snapshot, folder))
-    _indexed(index, rejected, channel_rows(snapshot, folder, "rejected"))
-    _indexed(
-        index,
-        decisions,
-        channel_rows(snapshot, folder, "decisions"),
-        BASE_LABEL_FIELDS,
-        flag=lambda row: int(row.get("decision") == "keep"),
-    )
-    require(
-        index.count(kept) + index.count(rejected) == index.count(source)
-        and not index.mismatch(kept, source)
-        and not index.mismatch(rejected, source)
-        and not index.mismatch(source, kept, flag=1)
-        and not index.mismatch(source, rejected, flag=0)
-        and index.equal(decisions, source, compare_hash=False),
-        "Selection must retain/reject/decide the complete frozen cohort exactly once",
-    )
-    _indexed(index, prefix + "source_labels", snapshot.store.iter_rows(parent), BASE_LABEL_FIELDS)
-    require(index.equal(decisions, prefix + "source_labels"), "Decision labels no longer match their parent records")
-    for row in channel_rows(snapshot, folder, "decisions"):
+    fields = STABLE_FIELDS - LAYOUT_FIELDS if ordered else STABLE_FIELDS
+    source_labels = prefix + "source_labels"
+
+    def parent_records():
+        for row in snapshot.store.iter_rows(parent):
+            identity = row["trace_record_id"]
+            yield source, identity, row_fingerprint({k: row.get(k) for k in fields}), retained(row)
+            yield source_labels, identity, row_fingerprint({k: row.get(k) for k in BASE_LABEL_FIELDS}), None
+
+    def decision_flag(row: dict) -> int:
         require(
             row.get("parent_artifact_id") == parent.artifact_id
             and row.get("parent_manifest_sha256") == parent.manifest_sha256
@@ -171,23 +205,51 @@ def _selection(  # noqa: PLR0913
             and bool(row.get("reason_code")),
             "Decisions require the exact parent manifest, a valid outcome and a reason",
         )
-        require(
-            index.contains(kept if row["decision"] == "keep" else rejected, row["trace_record_id"]),
-            "Decision outcome disagrees with the retained/rejected record",
-        )
+        return int(row["decision"] == "keep")
+
+    index.add_cohorts(parent_records())
+    if reuse_current and folder == snapshot.work and fields == STABLE_FIELDS:
+        kept, rejected = "current:data", "current:rejected"
+    else:
+        _indexed(index, kept, channel_rows(snapshot, folder), fields)
+        _indexed(index, rejected, channel_rows(snapshot, folder, "rejected"), fields)
+    _indexed(index, decisions, channel_rows(snapshot, folder, "decisions"), BASE_LABEL_FIELDS, flag=decision_flag)
+    require(
+        index.count(kept) + index.count(rejected) == index.count(source)
+        and not index.mismatch(kept, source)
+        and not index.mismatch(rejected, source)
+        and not index.mismatch(source, kept, flag=1)
+        and not index.mismatch(source, rejected, flag=0)
+        and index.equal(decisions, source_labels),
+        "Selection must retain/reject/decide the complete frozen cohort and preserve its parent labels",
+    )
+    mismatch = index.connection.execute(
+        "SELECT 1 FROM records s JOIN records d ON d.cohort=? AND s.identity=d.identity "
+        "WHERE s.cohort=? AND s.flag IS NOT d.flag LIMIT 1",
+        (decisions, source),
+    ).fetchone()
+    require(mismatch is None, "Decision outcome disagrees with the retained/rejected record")
 
 
 def _lineage(snapshot: Snapshot, index: EvidenceIndex) -> None:
     parents = {ref.artifact_id: ref for ref in snapshot.application.inputs}
+    identity_columns = ["trace_record_id", "trace_source_snapshot_id"]
     for channel in ("data", "rejected", "errors", "decisions"):
         index.add(
             "emitted",
             (
                 (channel + "\0" + row["trace_record_id"], row["trace_source_snapshot_id"], None)
-                for row in channel_rows(snapshot, snapshot.work, channel)
+                for row in channel_rows(snapshot, snapshot.work, channel, columns=identity_columns)
             ),
         )
     parent_metadata = {}
+    # Buffer only the narrow edge keys. Join parent identities in batches instead
+    # of doing a SELECT for each emitted row, preserving (role, ID) uniqueness.
+    db = index.connection
+    db.execute(
+        "CREATE TEMP TABLE edge_keys(output_id TEXT PRIMARY KEY,parent TEXT,identity TEXT,origin TEXT) WITHOUT ROWID"
+    )
+    pending = []
     for edge in channel_rows(snapshot, snapshot.work, "lineage"):
         parent = parents.get(edge.get("input_artifact_id"))
         require(
@@ -195,7 +257,8 @@ def _lineage(snapshot: Snapshot, index: EvidenceIndex) -> None:
             and edge.get("output_artifact_id") == snapshot.application.artifact_id
             and edge.get("application_id") == snapshot.application.application_id
             and edge.get("input_manifest_sha256") == parent.manifest_sha256
-            and edge.get("input_record_id") == edge.get("output_record_id"),
+            and edge.get("input_record_id") == edge.get("output_record_id")
+            and edge.get("relation") != "route_variant",
             "One-to-one lineage must bind the actual producer, record and frozen parent manifest",
         )
         if parent.artifact_id not in parent_metadata:
@@ -205,27 +268,43 @@ def _lineage(snapshot: Snapshot, index: EvidenceIndex) -> None:
                     "parent:" + parent.artifact_id,
                     (
                         (row["trace_record_id"], row["trace_source_snapshot_id"], None)
-                        for row in snapshot.store.iter_rows(parent)
+                        for row in snapshot.store.iter_rows(parent, columns=identity_columns)
                     ),
                 )
             parent_metadata[parent.artifact_id] = manifest["metadata"]
-        if parent_metadata[parent.artifact_id]["level"] == "L0":
-            origin = parent_metadata[parent.artifact_id]["source_snapshot_id"]
-        else:
-            match = index.connection.execute(
-                "SELECT row_hash FROM records WHERE cohort=? AND identity=?",
-                ("parent:" + parent.artifact_id, edge["input_record_id"]),
-            ).fetchone()
-            require(match is not None, "Lineage points to a record absent from its declared parent")
-            origin = match[0]
-        index.add("edges", [(str(edge.get("output_role")) + "\0" + edge["output_record_id"], origin, None)])
+        meta = parent_metadata[parent.artifact_id]
+        output = str(edge.get("output_role")) + "\0" + edge["output_record_id"]
+        pending.append(
+            (
+                output,
+                "parent:" + parent.artifact_id,
+                edge["input_record_id"],
+                meta["source_snapshot_id"] if meta["level"] == "L0" else None,
+            )
+        )
+        if len(pending) >= EDGE_WRITE_ROWS:
+            db.executemany("INSERT INTO edge_keys VALUES(?,?,?,?)", pending)
+            pending.clear()
+    db.executemany("INSERT INTO edge_keys VALUES(?,?,?,?)", pending)
+    db.execute(
+        "INSERT INTO records SELECT 'edges',e.output_id,coalesce(e.origin,p.row_hash),NULL FROM edge_keys e "
+        "LEFT JOIN records p ON e.parent=p.cohort AND e.identity=p.identity "
+        "WHERE e.origin IS NOT NULL OR p.identity IS NOT NULL"
+    )
+    require(
+        index.count("edges") == db.execute("SELECT count(*) FROM edge_keys").fetchone()[0],
+        "Lineage points to a record absent from its declared parent",
+    )
+    db.execute("DROP TABLE edge_keys")
     require(
         index.equal("emitted", "edges"),
         "Every retained, rejected, error and decision record needs exactly one lineage edge",
     )
 
 
-def _input_cohort(snapshot: Snapshot, metadata: dict, index: EvidenceIndex) -> None:
+def _input_cohort(
+    snapshot: Snapshot, metadata: dict, index: EvidenceIndex
+) -> tuple[ArtifactRef, frozenset[str]] | None:
     parents = [(ref, snapshot.store.verify(ref)) for ref in snapshot.application.inputs]
     raw = [ref for ref, manifest in parents if manifest["metadata"].get("level") == "L0"]
     if raw:
@@ -246,9 +325,12 @@ def _input_cohort(snapshot: Snapshot, metadata: dict, index: EvidenceIndex) -> N
         ):
             domain = snapshot.application.parameters.get("domain_execution")
             if domain is not None:
+                expected = domain["recipe"]
+                if row.get("primary_domain") and row.get("trace_l0_certificate_sha256"):
+                    expected = metadata["l1_plan"]["contract"]["record_recipes"][row["processing_domain"]]
                 require(
-                    row.get("processing_domain") == domain["domain"]
-                    and row.get("trace_domain_recipe_sha256") == domain["recipe"]["sha256"],
+                    row.get("processing_domain") == expected.get("name", row["processing_domain"])
+                    and row.get("trace_domain_recipe_sha256") == expected["sha256"],
                     "Normalization Domain labels must match the executed frozen recipe",
                 )
             if sublabel_policy is not None:
@@ -265,8 +347,37 @@ def _input_cohort(snapshot: Snapshot, metadata: dict, index: EvidenceIndex) -> N
                 and row.get("trace_keep_fuzzy_duplicates") is profile["policy"]["dedup"]["keep_fuzzy_duplicates"],
                 "Source policy/fuzzy retention labels do not match the actually consumed profile",
             )
-        return
-    primary = parents[:1] if metadata.get("processing_role") == "decontamination_detection" else parents
+        if metadata.get("l1_plan"):
+            _source_decisions(snapshot, index, raw[0], metadata)
+        return None
+    role = metadata.get("processing_role")
+    if role == "decontamination_detection" and "gpu_eval_material_parent" in snapshot.application.parameters:
+        params = snapshot.application.parameters
+        origin = params["gpu_eval_material_parent"]
+        key = params["gpu_eval_material_key"]
+        require(
+            metadata.get("gpu_eval_material_key") == key
+            and metadata.get("gpu_eval_material_origin") == origin
+            and (
+                origin is None
+                or any(
+                    ref.to_dict() == origin and manifest["metadata"].get("gpu_eval_material_key") == key
+                    for ref, manifest in parents
+                )
+            ),
+            "Reused GPU eval and DF files must bind their producing manifest and identical material key",
+        )
+    if role == "independent_decision_detection":
+        params = snapshot.application.parameters
+        require(
+            snapshot.application.operation == "nemo_independent_decision_attributes"
+            and metadata.get("diagnostic_only") is True
+            and metadata.get("eligible_for_training") is False
+            and {r.artifact_id for r, _ in parents[1:]}
+            == {params["comparison_pool"]["artifact_id"], *(v[2]["artifact_id"] for v in params["branches"])},
+            "Independent decisions must bind every consumed comparison and detection proof",
+        )
+    primary = parents[:1] if role in {"decontamination_detection", "independent_decision_detection"} else parents
     fields = (
         STABLE_FIELDS - {"text", "id", "trace_content_hash"}
         if metadata.get("processing_role") == "record_map"
@@ -298,13 +409,23 @@ def _input_cohort(snapshot: Snapshot, metadata: dict, index: EvidenceIndex) -> N
         "A completed L1/L2 operation must account for its entire actual input; silent filtering or untracked rewriting is forbidden",
     )
     if any((snapshot.work / "decisions").glob("*.parquet")):
-        _indexed(index, "decision_ids", channel_rows(snapshot, snapshot.work, "decisions"), frozenset())
+        _indexed(
+            index,
+            "decision_ids",
+            channel_rows(snapshot, snapshot.work, "decisions", columns={"trace_record_id"}),
+            frozenset(),
+        )
         require(
             index.equal("input_cohort", "decision_ids", compare_hash=False),
             "The decision table must cover the entire input cohort",
         )
         refs = {ref.artifact_id: ref for ref, _ in primary}
-        for row in channel_rows(snapshot, snapshot.work, "decisions"):
+        for row in channel_rows(
+            snapshot,
+            snapshot.work,
+            "decisions",
+            columns=("parent_artifact_id", "parent_manifest_sha256", "decision", "reason_code"),
+        ):
             parent = refs.get(row.get("parent_artifact_id"))
             require(
                 parent is not None
@@ -313,6 +434,81 @@ def _input_cohort(snapshot: Snapshot, metadata: dict, index: EvidenceIndex) -> N
                 and bool(row.get("reason_code")),
                 "Every decision must identify its frozen parent and explicit outcome/reason",
             )
+
+    if (
+        role == "record_map"
+        and len(primary) == 1
+        and primary[0][1]["metadata"].get("level") == "L1"
+        and primary[0][1]["metadata"].get("artifact_kind", "corpus") == "corpus"
+        and index.count("current:rejected") == 0
+    ):
+        return primary[0][0], fields
+    return None
+
+
+def _source_decisions(snapshot: Snapshot, index: EvidenceIndex, raw: ArtifactRef, metadata: dict) -> None:
+    require(snapshot.application.parameters.get("l1_plan") == metadata["l1_plan"], "L1 plan changed at publication")
+    for channel, outcome in (("data", "keep"), ("rejected", "reject")):
+        for row in channel_rows(snapshot, snapshot.work, channel):
+            reason = row.get("reason_code") or (row.get("trace_rule_decision") or {}).get(
+                "reason_code", "source_record_accepted"
+            )
+            index.add("raw_subjects", [(row["trace_record_id"], digest([outcome, reason]), None)])
+    for row in channel_rows(snapshot, snapshot.work, "decisions"):
+        require(
+            row.get("parent_artifact_id") == raw.artifact_id
+            and row.get("parent_manifest_sha256") == raw.manifest_sha256,
+            "A source decision must identify the consumed L0",
+        )
+        require(not row.get("trace_route_variant"), "needs_review: obsolete primary-domain variant")
+        index.add("raw_decisions", [(row["trace_record_id"], digest([row["decision"], row["reason_code"]]), None)])
+    require(
+        index.count("raw_decisions") == metadata["input_records"],
+        "Every original subject must have exactly one decision",
+    )
+    require(index.equal("raw_decisions", "raw_subjects"), "Every source input requires exactly one matching decision")
+
+
+def _ordered_source(snapshot: Snapshot, metadata: dict, proofs: dict) -> None:
+    from curator_pretrain.registry.l1_plan import require_ordered_source
+
+    plan = require_ordered_source({"metadata": metadata}, df_only=metadata["l1_usage"] == "df_only")
+    parent = proofs[metadata["normalization_parent_artifact_id"]][1]
+    duplicates = 0
+    if plan["contract"]["normalize"]["dedup_mode"] == "exact":
+        if metadata.get("source_local_selection") == "fused":
+            duplicates = snapshot.counts["rejected"]
+            marked = parent
+            require(
+                metadata["selection_parent_artifact_id"] == marked["artifact_id"],
+                "Fused selection must bind the source Exact marks",
+            )
+        else:
+            duplicates = parent["counts"]["rejected"]
+            marked = proofs[parent["metadata"]["selection_parent_artifact_id"]][1]
+        require(
+            marked["metadata"].get("processing_role") == "exact_detection" and len(marked["inputs"]) == 1,
+            "Source Exact needs one complete marked source and a selected result",
+        )
+        parent = proofs[marked["inputs"][0]["artifact_id"]][1]
+    if parent["metadata"].get("processing_role") == "source_exact_keys":
+        origin = parent["metadata"].get("exact_keys_parent")
+        require(
+            parent["inputs"] == [origin] and parent["operation"]["name"].startswith("nemo_prepare_exact_keys"),
+            "Source Exact keys must come from the native hash of the actual cleaned parent",
+        )
+        parent = proofs[origin["artifact_id"]][1]
+    require(
+        parent["metadata"].get("l1_plan") == plan
+        and parent["metadata"].get("l1_usage") == metadata["l1_usage"]
+        and parent["metadata"]["raw_parent_artifact_id"] == metadata["raw_parent_artifact_id"]
+        and parent["counts"]["errors"] == 0
+        and parent["metadata"]["input_records"] == metadata["input_records"]
+        and parent["counts"]["decisions"]
+        == metadata["input_records"]
+        == snapshot.counts["data"] + parent["counts"]["rejected"] + duplicates,
+        "Final L1 must balance its actual source, exclusions and Exact removals and retain the executed plan",
+    )
 
 
 def _evidence_levels(snapshot: Snapshot, metadata: dict) -> None:
@@ -323,7 +519,10 @@ def _evidence_levels(snapshot: Snapshot, metadata: dict) -> None:
     )
     for channel in ("rejected", "errors", "decisions"):
         require(
-            all(row.get("level") == input_level for row in channel_rows(snapshot, snapshot.work, channel)),
+            all(
+                row.get("level") == input_level
+                for row in channel_rows(snapshot, snapshot.work, channel, columns={"level"})
+            ),
             "Excluded records and decisions describe their input level, not the published output level",
         )
 
@@ -373,7 +572,21 @@ def _normalization_layout(snapshot: Snapshot, metadata: dict, proofs: dict) -> N
                     previous, index = current, index + 1
 
 
-def validate_l012(snapshot: Snapshot, metadata: dict, proofs: dict) -> None:  # noqa: PLR0915
+def _matches_view(row: dict, metadata: dict) -> bool:
+    from curator_pretrain.orchestration.domain_views import matches_domains
+
+    mode = metadata.get("view_mode", "routes")
+    if mode == "comparison_role":
+        return matches_domains(row["trace_comparison_role"], set(metadata["view_domains"]), mode)
+    value = (
+        row["trace_exact_protection_domains"]
+        if mode == "protection"
+        else row.get("trace_processing_routes") or row.get("primary_domain") or row["processing_domain"]
+    )
+    return matches_domains(value, set(metadata["view_domains"]), mode)
+
+
+def validate_l012(snapshot: Snapshot, metadata: dict, proofs: dict) -> None:
     from curator_pretrain.core.boundaries import _consumed, _l2_dependencies
 
     with EvidenceIndex(cache_kib=io_parameters(snapshot)["sqlite_cache_kib"]) as index:
@@ -394,7 +607,7 @@ def validate_l012(snapshot: Snapshot, metadata: dict, proofs: dict) -> None:  # 
                     (row["trace_record_id"], row_fingerprint(row), None)
                     for row in snapshot.store.iter_rows(parent)
                     if (
-                        row.get("processing_domain") in metadata["view_domains"]
+                        _matches_view(row, metadata)
                         if metadata.get("view_domains")
                         else row["trace_source_id"] == metadata["view_source_id"]
                     )
@@ -414,18 +627,18 @@ def validate_l012(snapshot: Snapshot, metadata: dict, proofs: dict) -> None:  # 
             _lineage(snapshot, index)
             return
         for channel in ("data", "rejected", "errors"):
-            _origins(
+            checked = _origins(
                 snapshot,
                 channel_rows(snapshot, snapshot.work, channel),
                 proofs,
                 verifier,
                 allow_blank=channel != "data" or role == "record_map",
             )
-            _indexed(index, "current:" + channel, channel_rows(snapshot, snapshot.work, channel))
+            _indexed(index, "current:" + channel, checked)
         require(
             index.count("current:errors") == 0, "Parsing/construction errors cannot be published as completed L1/L2"
         )
-        _input_cohort(snapshot, metadata, index)
+        map_proof = _input_cohort(snapshot, metadata, index)
         _evidence_levels(snapshot, metadata)
         if role == "record_map":
             require(
@@ -438,11 +651,13 @@ def validate_l012(snapshot: Snapshot, metadata: dict, proofs: dict) -> None:  # 
             )
             if snapshot.application.operation.startswith("nemo_domain_routes"):
                 fields -= {"processing_domain", "trace_active_domain_recipe_sha256"}
-            _indexed(index, "map_current", channel_rows(snapshot, snapshot.work), fields)
-            _indexed(index, "map_parent", snapshot.store.iter_rows(parent), fields)
-            require(
-                index.equal("map_current", "map_parent"), "A map cannot drop records or change source labels/lineage"
-            )
+            if map_proof != (parent, fields):
+                _indexed(index, "map_current", channel_rows(snapshot, snapshot.work), fields)
+                _indexed(index, "map_parent", snapshot.store.iter_rows(parent), fields)
+                require(
+                    index.equal("map_current", "map_parent"),
+                    "A map cannot drop records or change source labels/lineage",
+                )
         if role == "normalization_order":
             require(
                 metadata.get("source_local_exact_status") in {"completed", "disabled_by_profile"},
@@ -452,10 +667,15 @@ def validate_l012(snapshot: Snapshot, metadata: dict, proofs: dict) -> None:  # 
                 proofs, metadata.get("normalization_parent_artifact_id"), "Ordering must consume its actual parent"
             )
             require(parent in snapshot.application.inputs, "A record map must directly consume its declared parent")
-            _indexed(index, "order_parent", snapshot.store.iter_rows(parent), STABLE_FIELDS - LAYOUT_FIELDS)
+            before_order = snapshot.store.iter_rows(parent)
+            if metadata.get("source_local_selection") == "fused":
+                before_order = (row for row in before_order if row["trace_clean_keep"] is True)
+            _indexed(index, "order_parent", before_order, STABLE_FIELDS - LAYOUT_FIELDS)
             _indexed(index, "order_current", channel_rows(snapshot, snapshot.work), STABLE_FIELDS - LAYOUT_FIELDS)
             require(index.equal("order_current", "order_parent"), "Ordering changed the normalized cohort")
             _normalization_layout(snapshot, metadata, proofs)
+            if metadata.get("l1_plan"):
+                _ordered_source(snapshot, metadata, proofs)
         if metadata.get("selection_parent_artifact_id"):
             parent, _ = _consumed(
                 proofs, metadata["selection_parent_artifact_id"], "Selection must consume its actual marked parent"
@@ -463,10 +683,23 @@ def validate_l012(snapshot: Snapshot, metadata: dict, proofs: dict) -> None:  # 
             require(
                 parent in snapshot.application.inputs, "Selection must directly consume its declared marked parent"
             )
-            _selection(index, snapshot, snapshot.work, parent, "selection:", l2=metadata["level"] == "L2")
+            _selection(
+                index,
+                snapshot,
+                snapshot.work,
+                parent,
+                "selection:",
+                l2=metadata["level"] == "L2",
+                ordered=role == "normalization_order" and metadata.get("source_local_selection") == "fused",
+                reuse_current=True,
+            )
         if metadata["level"] == "L2":
             marked, selected, decon = _l2_dependencies(snapshot, metadata, proofs)
-            _selection(index, snapshot, snapshot.store.root / selected.relative_path, marked, "dedup:")
+            selection_manifest = proofs[selected.artifact_id][1]
+            selected_full = selected
+            if selection_manifest["metadata"].get("view_mode") == "protection":
+                selected_full = ArtifactRef(**selection_manifest["inputs"][0])
+            _selection(index, snapshot, snapshot.store.root / selected_full.relative_path, marked, "dedup:")
             _indexed(index, "decon", snapshot.store.iter_rows(decon))
             _indexed(index, "dedup", snapshot.store.iter_rows(selected))
             require(index.equal("decon", "dedup"), "Decontamination changed its frozen deduplicated input cohort")
@@ -500,9 +733,19 @@ def _domain_routing(snapshot: Snapshot) -> None:
     actual = snapshot.application.parameters.get("domain_plan")
     require(bool(frozen) and actual == frozen, "Routing must consume the exact frozen Domain assignment plan")
     for row in channel_rows(snapshot, snapshot.work):
-        domain = frozen["source_routes"].get(row["trace_source_id"])
+        routes = (
+            row.get("primary_domain")
+            if row.get("trace_l0_certificate_sha256")
+            else [frozen["source_routes"].get(row["trace_source_id"])]
+        )
+        require(
+            isinstance(routes, list) and len(routes) == 1 and not row.get("trace_route_variant"),
+            "needs_review: expected one certified record route",
+        )
+        domain = routes[0]
         require(
             domain is not None
+            and row.get("trace_processing_routes", routes) == routes
             and row.get("processing_domain") == domain
             and row.get("trace_active_domain_recipe_sha256") == frozen["recipes"][domain]["sha256"],
             "Derived route/recipe label does not match its source assignment",

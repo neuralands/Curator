@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import warnings
 from copy import deepcopy
 from pathlib import Path
 from typing import Any
@@ -18,12 +19,26 @@ STAGE_FILES = {
     "mix": "04-tokenize-mix.json",
 }
 STAGE_SECTIONS = {
-    "normalize": {"normalize", "reader", "execution", "limits", "automation"},
-    "clean": {"dedup", "decontamination", "rules", "eval_reference", "artifact_io"},
+    "normalize": {"normalize", "reader", "execution", "limits", "automation", "rules"},
+    "clean": {"dedup", "decontamination", "eval_reference", "artifact_io"},
     "quality": {"quality", "domains"},
     "mix": {"tokenization", "mix", "scheduling"},
 }
 DEFAULT_STAGE_DIR = RECIPE_DIR / "configs" / "stages"
+
+
+def _stage_path(stage: str, filename: str, selection: dict[str, str], folder: Path | None) -> Path:
+    if stage not in selection:
+        return (DEFAULT_STAGE_DIR / filename).resolve(strict=True)
+    value = selection[stage]
+    if not isinstance(value, str) or not value:
+        msg = f"Parameter file for {stage} must be a nonempty path"
+        raise ContractError(msg)
+    if value == "@stages/02-clean-dedup-decontam-cuda.json" and stage == "clean":
+        return (DEFAULT_STAGE_DIR / "02-clean-dedup-decontam-cuda.json").resolve(strict=True)
+    if value == "@stages/01-normalize-partitioned.json" and stage == "normalize":
+        return (DEFAULT_STAGE_DIR / "01-normalize-partitioned.json").resolve(strict=True)
+    return ((folder or Path.cwd()) / Path(value).expanduser()).resolve(strict=True)
 
 
 def load_stage_parameters(selection: dict[str, str] | None = None, *, folder: Path | None = None) -> dict[str, Any]:
@@ -33,17 +48,26 @@ def load_stage_parameters(selection: dict[str, str] | None = None, *, folder: Pa
         raise ContractError(msg)
     files, parameters = {}, {}
     for index, (stage, filename) in enumerate(STAGE_FILES.items(), start=1):
-        path = DEFAULT_STAGE_DIR / filename
-        if stage in selection:
-            value = selection[stage]
-            if not isinstance(value, str) or not value:
-                msg = f"Parameter file for {stage} must be a nonempty path"
-                raise ContractError(msg)
-            path = (folder or Path.cwd()) / Path(value).expanduser()
-        path = path.resolve(strict=True)
+        path = _stage_path(stage, filename, selection, folder)
         payload = path.read_text(encoding="utf-8")
         blob = json.loads(payload)
         inherited = None
+        values = blob.get("parameters") if isinstance(blob, dict) else None
+        if isinstance(values, dict) and stage == "normalize":
+            values.setdefault("rules", None)
+        if isinstance(values, dict) and stage == "clean" and "rules" in values:
+            legacy = values.pop("rules")
+            if legacy is not None:
+                if parameters["rules"] is not None and legacy != parameters["rules"]:
+                    msg = "Conflicting stage-1 and legacy stage-2 rules. Set rules only in stage 1."
+                    raise ContractError(msg)
+                warnings.warn(
+                    f"Move rules from {path} into stage 1. Rules now run before source Exact.",
+                    FutureWarning,
+                    stacklevel=2,
+                )
+                parameters["rules"] = legacy
+                files["normalize"]["legacy_rules_from"] = str(path)
         if (
             stage == "normalize"
             and isinstance(blob, dict)

@@ -59,11 +59,15 @@ class ArrowSpool:
         self.path = path
         self.quota_bytes, self.frame_bytes = quota_bytes, frame_bytes
         self.schemas: dict[bytes, pa.Schema] = {}
+        self.empty_schemas: dict[bytes, pa.Schema] = {}
         self.rows = self.bytes = 0
         self.stream = path.open("xb")
 
     def append(self, table: pa.Table) -> None:
         if not table.num_rows:
+            if table.num_columns:
+                schema = table.schema.remove_metadata()
+                self.empty_schemas.setdefault(schema.serialize().to_pybytes(), schema)
             return
         if table.nbytes > self.frame_bytes:
             for piece in bounded_tables(table, self.frame_bytes):
@@ -90,9 +94,8 @@ class ArrowSpool:
 
     def schema(self, empty: pa.Schema) -> pa.Schema:
         try:
-            return (
-                pa.unify_schemas(list(self.schemas.values()), promote_options="permissive") if self.schemas else empty
-            )
+            schemas = self.schemas or self.empty_schemas
+            return pa.unify_schemas(list(schemas.values()), promote_options="permissive") if schemas else empty
         except pa.ArrowInvalid as exc:
             msg = "Source batches have incompatible physical field types; declare an explicit source schema"
             raise ContractError(msg) from exc

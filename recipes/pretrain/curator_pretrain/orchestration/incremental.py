@@ -158,7 +158,9 @@ def _current_snapshot(config: dict[str, Any]) -> dict[str, Any]:
             "resolved_processing_profiles" in config and "resolved_source_recipe" in source,
             "Source planning requires load_config so current source and stage policies are resolved",
         )
-        effective_source = {**source, "effective_processing_profile": source_profile(config, source["source_id"])}
+        profile = source_profile(config, source["source_id"])
+        profile["l1_plan"] = config["resolved_domain_plan"]["source_l1"][source["source_id"]]
+        effective_source = {**source, "effective_processing_profile": profile}
         inventory = source_inventory({"files": paths})
         sources.append(
             {
@@ -208,7 +210,6 @@ def _source_update(previous: dict[str, Any] | None, current: dict[str, Any] | No
             "register_new_dataset_version",
             "ingest_current_source",
             "normalize_full_source",
-            "clean_current_source",
         ]
         if status in {"new", "append", "changed"}
         else (["exclude_source_from_new_corpus_version"] if status == "removed" else []),
@@ -272,7 +273,7 @@ def build_update_plan(config: dict[str, Any], previous_plan: dict[str, Any] | No
 
 
 def execute_update(
-    config: dict[str, Any], previous_plan: dict[str, Any] | None = None, *, until: str = "clean"
+    config: dict[str, Any], previous_plan: dict[str, Any] | None = None, *, until: str = "normalize"
 ) -> dict[str, Any]:
     """Execute the current frozen source set through the existing verified DAG.
 

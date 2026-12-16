@@ -20,7 +20,7 @@
 | `embedding_tokenizer_id / embedding_tokenizer_revision` | 默认与上述 encoder 相同的仓库/revision，使用其配套 tokenizer；与训练用 Qwen3.5 资产分开。替换 encoder 必须重新核对配套 tokenization、池化、窗口和归一化。官方默认池化为 last-token，输出维度1024；实际适配器仍须冻结执行参数。 |
 | `mapping_artifact_id` | 已发布细簇→20域映射的真实固定产物，保持null直到真实构建。新数据消费冻结映射，不能每个来源自己重新聚类。 |
 
-默认 revision 已于2026-12-02从官方资产核实，完整值写在[配置文件](../configs/stages/03-quality-domains.json)，不自动随 Hub main 更新。Nemotron 两个教育模型来自 NVIDIA：[Nemotron](https://huggingface.co/nvidia/nemocurator-fineweb-nemotron-4-edu-classifier)、[Mixtral](https://huggingface.co/nvidia/nemocurator-fineweb-mixtral-edu-classifier)；DCLM 权重为 [fasttext-oh-eli5](https://huggingface.co/mlfoundations/fasttext-oh-eli5) 的 `openhermes_reddit_eli5_vs_rw_v2_bigram_200k_train.bin`；CLIMB 使用[NVIDIA 模型](https://huggingface.co/nvidia/nemotron-climb-fasttext-classifiers)的 `best_model_quality.bin`。这组 Web 评分器对其他语种/Math/Code/Agentic 的适用性仍需分层与 Proxy 验证，不因默认选中就授予适用结论。
+默认 revision 已于2026-12-02从官方资产核实，完整值写在[配置文件](../configs/stages/03-quality-domains.json)，不自动随 Hub main 更新。Nemotron 两个教育模型来自 NVIDIA：[Nemotron](https://huggingface.co/nvidia/nemocurator-fineweb-nemotron-4-edu-classifier)、[Mixtral](https://huggingface.co/nvidia/nemocurator-fineweb-mixtral-edu-classifier)；DCLM 权重为 [fasttext-oh-eli5](https://huggingface.co/mlfoundations/fasttext-oh-eli5) 的 `openhermes_reddit_eli5_vs_rw_v2_bigram_200k_train.bin`；CLIMB 使用[NVIDIA 模型](https://huggingface.co/nvidia/nemotron-climb-fasttext-classifiers)的 `best_model_quality.bin`。这组面向 General 域的网页评分器对其他语种/Math/Code/Agentic 的适用性仍需分层与 Proxy 验证，不因默认选中就授予适用结论。
 
 复用 NeMo `FastTextQualityFilter` 时用 `Score` 调用 `score_document`，不执行其 `keep_document` 中的 Pareto 随机筛选；后者是另一套保留政策，不能混入本阶段的“先完整评分再分桶”。分类器必须使用其权重配套 tokenizer，不能换成 Qwen token IDs；统一 Qwen 约束用于项目长度计数、库存和正式训练分词。
 

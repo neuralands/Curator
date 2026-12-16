@@ -1,0 +1,15 @@
+{
+  "schema_version": "1",
+  "owner": "reasoning",
+  "version": "2026-12-draft1",
+  "status": "draft",
+  "targets": [
+    "bbh",
+    "folio",
+    "kor-bench",
+    "zebralogic",
+    "reasoning-structure-holdout"
+  ],
+  "additions": [],
+  "removals": {}
+}

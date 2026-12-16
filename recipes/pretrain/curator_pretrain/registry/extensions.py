@@ -146,17 +146,28 @@ def resolve_component(slot: str, selection: dict[str, Any]) -> BoundComponent:
     return BoundComponent(spec, effective)
 
 
+def _component_root(recipe_dir: Path) -> Path:
+    """Installed plans read package data from resources, but execute sibling Python modules."""
+    from curator_pretrain.shared.paths import PACKAGE_DIR
+
+    if recipe_dir == PACKAGE_DIR / "resources":
+        return PACKAGE_DIR
+    return recipe_dir
+
+
 def _tracked_functions(binding: BoundComponent, recipe_dir: Path) -> None:
     for function in (binding.spec.factory, binding.spec.validate_parameters):
         if function is None:
             continue
         source = inspect.getsourcefile(function)
-        if source is None or not Path(source).resolve().is_relative_to(recipe_dir):
+        if source is None or not Path(source).resolve().is_relative_to(_component_root(recipe_dir)):
             msg = "Component factories and validators must be captured in the recipe source snapshot"
             raise ContractError(msg)
 
 
-def resolve_extensions(config: dict[str, Any], recipe_dir: Path) -> dict[str, list[BoundComponent]]:
+def resolve_extensions(
+    config: dict[str, Any], recipe_dir: Path, *, whitespace_cap: int | None = None
+) -> dict[str, list[BoundComponent]]:
     from curator_pretrain.registry.profiles import common_policy
 
     settings = config.get("extensions", {})
@@ -169,7 +180,7 @@ def resolve_extensions(config: dict[str, Any], recipe_dir: Path) -> dict[str, li
         if (
             module_spec is None
             or not module_spec.origin
-            or not Path(module_spec.origin).resolve().is_relative_to(recipe_dir)
+            or not Path(module_spec.origin).resolve().is_relative_to(_component_root(recipe_dir))
         ):
             msg = "Contribution modules must live under the tracked recipe source directory"
             raise ContractError(msg)
@@ -177,7 +188,10 @@ def resolve_extensions(config: dict[str, Any], recipe_dir: Path) -> dict[str, li
     cleaner = deepcopy(settings.get("cleaner") or {"name": "marin_whitespace", "version": "1", "parameters": {}})
     if (cleaner["name"], cleaner["version"]) == ("marin_whitespace", "1"):
         cleaner.setdefault("parameters", {}).setdefault(
-            "max_whitespace_run_chars", common_policy(config)["normalize"]["max_whitespace_run_chars"]
+            "max_whitespace_run_chars",
+            whitespace_cap
+            if whitespace_cap is not None
+            else common_policy(config)["normalize"]["max_whitespace_run_chars"],
         )
     selected = {"cleaner": [resolve_component("cleaner", cleaner)]}
     for slot in SLOTS - {"cleaner"}:
@@ -192,7 +206,7 @@ def resolve_extensions(config: dict[str, Any], recipe_dir: Path) -> dict[str, li
 
 def component_catalog(config: dict[str, Any], recipe_dir: Path) -> dict[str, Any]:
     from curator_pretrain.registry.source_recipes import source_binding
-    from curator_pretrain.stages.s02_curation.rules import rule_catalog
+    from curator_pretrain.stages.s01_normalize.rules import rule_catalog
 
     selected = resolve_extensions(config, recipe_dir)
     return {
@@ -228,9 +242,42 @@ def component_catalog(config: dict[str, Any], recipe_dir: Path) -> dict[str, Any
 def _build_marin_whitespace(parameters: dict[str, Any]) -> list[ProcessingStage]:
     from nemo_curator.stages.text.modifiers.modifier import Modify
 
-    from curator_pretrain.stages.s02_curation.cleaning_stages import MarinWhitespaceModifier
+    from curator_pretrain.stages.s01_normalize.cleaning import MarinWhitespaceModifier
 
     return [Modify(modifier_fn=MarinWhitespaceModifier(parameters["max_whitespace_run_chars"]))]
+
+
+def _validate_lines(parameters: dict[str, Any]) -> None:
+    lines = parameters["patterns"]
+    if (
+        not isinstance(lines, list)
+        or not lines
+        or any(not isinstance(line, str) or not line or "\n" in line for line in lines)
+    ):
+        msg = "patterns must be a nonempty list of literal nonempty single lines"
+        raise ContractError(msg)
+
+
+def _build_lines(parameters: dict[str, Any]) -> list[ProcessingStage]:
+    from nemo_curator.stages.text.modifiers.modifier import Modify
+    from nemo_curator.stages.text.modifiers.string.line_remover import LineRemover
+
+    return [Modify(modifier_fn=LineRemover(parameters["patterns"]))]
+
+
+register_component(
+    ComponentSpec(
+        name="nemo_remove_lines",
+        version="1",
+        slot="after_clean",
+        factory=_build_lines,
+        validate_parameters=_validate_lines,
+        parameter_definitions={
+            "patterns": "Required literal full lines, case and whitespace sensitive. LF separates lines."
+        },
+        defaults={},
+    )
+)
 
 
 def _build_source_preparation(parameters: dict[str, Any]) -> list[ProcessingStage]:
@@ -276,13 +323,13 @@ register_component(
 
 
 def _build_nemo_rules(parameters: dict[str, Any]) -> list[ProcessingStage]:
-    from curator_pretrain.stages.s02_curation.rules import build_rule_stages
+    from curator_pretrain.stages.s01_normalize.rules import build_rule_stages
 
     return build_rule_stages(parameters)
 
 
 def _validate_nemo_rules(parameters: dict[str, Any]) -> None:
-    from curator_pretrain.stages.s02_curation.rules import validate_rule_parameters
+    from curator_pretrain.stages.s01_normalize.rules import validate_rule_parameters
 
     validate_rule_parameters(parameters)
 

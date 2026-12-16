@@ -10,7 +10,14 @@ from pathlib import Path
 from typing import Any
 
 from curator_pretrain._vendor.marin_cluster import ClusterDedupParams
-from curator_pretrain.core.contracts import MARIN_COMMIT, ContractError, assert_level, file_sha256
+from curator_pretrain.core.contracts import (
+    MARIN_COMMIT,
+    ContractError,
+    assert_level,
+    canonical_data_types,
+    canonical_label,
+    file_sha256,
+)
 from curator_pretrain.infra.artifact_io import KEYS as ARTIFACT_IO_KEYS
 from curator_pretrain.infra.artifact_io import validate_io
 from curator_pretrain.infra.partitioned import DEFAULTS as PARTITIONED_KEYS
@@ -43,6 +50,8 @@ SECTION_KEYS = {
         "max_whitespace_run_chars",
         "minhash",
         "verification",
+        "pool_mode",
+        "reference_pool_members",
         "reference_pool_artifact_id",
         "source_priority",
     },
@@ -189,6 +198,22 @@ def _source_paths(source: dict[str, Any], folder: Path, physical_files: set[Path
             raise ContractError(msg)
 
 
+def _canonical_domain_config(config: dict) -> None:
+    """Resolve aliases before selecting recipes. Signed manifests are still checked verbatim."""
+    for section, key in ((config, "domain_overrides"), (config.get("evaluation"), "domain_manifests")):
+        if not isinstance(section, dict) or not isinstance(section.get(key), dict):
+            continue
+        mapped = {canonical_label(name): value for name, value in section[key].items()}
+        if len(mapped) != len(section[key]):
+            raise ContractError(f"More than one entry for the same domain in {key}")
+        section[key] = mapped
+    routing = config.get("domain_routing")
+    if isinstance(routing, dict) and isinstance(routing.get("reference_sources"), dict):
+        routing["reference_sources"] = {
+            source_id: canonical_label(domain) for source_id, domain in routing["reference_sources"].items()
+        }
+
+
 def _source_metadata(source: dict[str, Any]) -> None:
     for name in (
         "revision",
@@ -241,7 +266,14 @@ def _freeze_dependencies(config: dict[str, Any], folder: Path) -> None:
     ):
         msg = "Stage-2 eval_reference.batch_rows must be a positive integer"
         raise ContractError(msg)
-    config.setdefault("extensions", {}).setdefault("rules", defaults["rules"])
+    config["extensions"] = {
+        "modules": [],
+        "cleaner": None,
+        "after_clean": [],
+        "rules": defaults["rules"],
+        "substring": None,
+        **config.get("extensions", {}),
+    }
     _validate_sections(config)
     profiles_path = (
         Path(_config_path(config["processing_profiles"], folder))
@@ -264,15 +296,17 @@ def _freeze_dependencies(config: dict[str, Any], folder: Path) -> None:
     )
     config["sublabel_profiles"] = str(sublabels_path.resolve(strict=True))
     config["resolved_sublabel_profiles"] = load_sublabel_profiles(sublabels_path)
-    catalog_path = (
-        Path(_config_path(config["eval_catalog"], folder)) if config.get("eval_catalog") else DEFAULT_CATALOG
-    )
-    config["eval_catalog"] = str(catalog_path.resolve(strict=True))
-    config["eval_catalog_sha256"] = load_catalog(catalog_path)["catalog_sha256"]
     config["frozen_policy_files"] = {
         "processing_profiles": _frozen_json(profiles_path, config["resolved_processing_profiles"]["file_sha256"]),
-        "eval_catalog": _frozen_json(catalog_path, config["eval_catalog_sha256"]),
     }
+    if config.get("pipeline_mode") != "test":
+        catalog_path = Path(_config_path(config["eval_catalog"],folder)) if config.get("eval_catalog") else DEFAULT_CATALOG
+        config["eval_catalog"]=str(catalog_path.resolve(strict=True))
+        config["eval_catalog_sha256"]=load_catalog(catalog_path)["catalog_sha256"]
+        config["frozen_policy_files"]["eval_catalog"]=_frozen_json(catalog_path,config["eval_catalog_sha256"])
+    if "streaming" in config:
+        runtime = RECIPE_DIR / "configs" / "execution" / "streaming.json"
+        config["frozen_policy_files"]["streaming"] = _frozen_json(runtime, file_sha256(runtime))
     for stage, entry in stages["files"].items():
         config["frozen_policy_files"]["stage_" + stage] = _frozen_json(Path(entry["path"]), entry["sha256"])
     config["frozen_policy_files"]["source_recipes"] = _frozen_json(
@@ -281,6 +315,10 @@ def _freeze_dependencies(config: dict[str, Any], folder: Path) -> None:
     config["frozen_policy_files"]["sublabel_profiles"] = _frozen_json(
         sublabels_path, config["resolved_sublabel_profiles"]["file_sha256"]
     )
+    if "evaluation" in config:
+        from curator_pretrain.registry.domain_eval import bind
+
+        bind(config, folder)
     config["tracking_root"] = _config_path(config["tracking_root"], folder)
     if config.get("eval_manifest") is not None:
         config["eval_manifest"] = _config_path(config["eval_manifest"], folder)
@@ -301,6 +339,9 @@ def _frozen_json(path: Path, expected_sha256: str) -> dict[str, str]:
 
 
 def _validate_dedup_settings(config: dict[str, Any]) -> None:
+    from curator_pretrain.registry.comparison_pool import members
+
+    members(config.get("dedup", {}), required=False)
     priority = config.get("dedup", {}).get("source_priority", [])
     if (
         not isinstance(priority, list)
@@ -360,11 +401,25 @@ def _validate_downstream_settings(config: dict[str, Any]) -> None:
             raise ContractError(msg)
 
 
-def load_config(path: Path, *, check_files: bool = True, require_sources: bool = True) -> dict[str, Any]:  # noqa: C901
+def load_config(path: Path, *, check_files: bool = True, require_sources: bool = True) -> dict[str, Any]:
     path = path.resolve(strict=True)
     config = json.loads(path.read_text(encoding="utf-8"))
+    if isinstance(config, dict) and "extends" in config:
+        if config.pop("extends") != "shared-v2" or config.get("pipeline_mode") not in ("test", "product"):
+            raise ContractError("Only Test and Product may extend the packaged shared-v2 defaults")
+        # Fixed package resource, never user-selected paths or recursive includes.
+        defaults_file = Path(__file__).parents[1] / "resources/configs/pipelines/shared-v2.json"
+        defaults = json.loads(defaults_file.read_text(encoding="utf-8"))
+        for key, default in defaults.items():
+            if key not in config:
+                config[key] = default
+            elif isinstance(default, dict):
+                if not isinstance(config[key], dict):
+                    raise ContractError(f"Expected an object for {key}")
+                config[key] = default | config[key]
     allowed = {
         "automation",
+        "streaming", "pipeline_mode", "test_domain", "candidate_backend", "verification_limits", "df_view", "release_approval", "diagnostic_pauses",
         "schema_version",
         "execution",
         "extensions",
@@ -373,6 +428,7 @@ def load_config(path: Path, *, check_files: bool = True, require_sources: bool =
         "limits",
         "dedup",
         "eval_manifest",
+        "evaluation",
         "quality",
         "domains",
         "mix",
@@ -390,10 +446,16 @@ def load_config(path: Path, *, check_files: bool = True, require_sources: bool =
     if not isinstance(config, dict) or set(config) - allowed or config.get("schema_version") != "1.0":
         msg = "Unknown configuration keys or schema_version"
         raise ContractError(msg)
+    from curator_pretrain.streaming.contract import resolve as resolve_streaming
+
+    from curator_pretrain.orchestration.plans import resolve
+    resolve(config)
+    resolve_streaming(config)
     if not config.get("tracking_root") or (require_sources and not config.get("sources")):
         msg = "tracking_root and a non-empty source list are required"
         raise ContractError(msg)
     config.setdefault("sources", [])
+    _canonical_domain_config(config)
     _freeze_dependencies(config, path.parent)
     if not isinstance(config["sources"], list):
         msg = "sources must be a list"
@@ -416,6 +478,7 @@ def load_config(path: Path, *, check_files: bool = True, require_sources: bool =
             "input_root",
             "sublabel_profile",
             "processing_domain",
+            "l0_labels",
             "domain_recipe",
             "domain_overrides",
         }
@@ -438,9 +501,20 @@ def load_config(path: Path, *, check_files: bool = True, require_sources: bool =
                 msg = "input_root must be an upstream root path"
                 raise ContractError(msg)
             source["input_root"] = str((path.parent / Path(source["input_root"]).expanduser()).resolve())
+        if "data_types" in source:
+            source["data_types"] = canonical_data_types(source["data_types"])
+        if "processing_domain" in source:
+            source["processing_domain"] = canonical_label(source["processing_domain"])
+        selection = source.get("domain_recipe")
+        if isinstance(selection, dict) and "name" in selection:
+            selection["name"] = canonical_label(selection["name"])
         bind_source_recipe(source, config["resolved_source_recipes"])
         from curator_pretrain.registry.domain_catalog import bind_domain, overlay
 
+        if source.get("l0_labels") is not None:
+            from curator_pretrain.registry.l0_annotations import bind
+
+            bind(source, path.parent)
         recipe = bind_domain(source)
         origins = {}
         reader = {"reader": config["resolved_stage_parameters"]["parameters"]["reader"]}
@@ -468,11 +542,19 @@ def load_config(path: Path, *, check_files: bool = True, require_sources: bool =
         _source_metadata(source)
         source_profile(config, source["source_id"])
         _source_paths(source, path.parent, physical_files, check_files=check_files)
-    from curator_pretrain.orchestration.domain_dispatch import comparison_plan
+    from curator_pretrain.orchestration.domain_dispatch import bind_record_recipes, comparison_plan
 
+    for source in config["sources"]:
+        bind_record_recipes(config, source)
     config["resolved_domain_plan"] = comparison_plan(config)
     for entry in config["resolved_domain_plan"]["effective_execution"].values():
         _validate_sections({**config, **entry["settings"]})
     _validate_dedup_settings(config)
     _validate_downstream_settings(config)
+    if config.get("pipeline_mode"):
+        from curator_pretrain.registry.domain_hooks import resolve_hooks
+        config["domain_hooks"]=resolve_hooks(config)
+        if config.get("evaluation",{}).get("mode")=="release":
+            from .product.acceptance import bind_approval
+            bind_approval(config,path.parent)
     return config

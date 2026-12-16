@@ -1,5 +1,13 @@
 # L0–L2 统一运行环境：NeMo 原生优先
 
+> **[第七版双入口](PIPELINES.md)**　[单域 Test](curator_pretrain/orchestration/domain_test/README.md) · [全局 Product](curator_pretrain/orchestration/product/README.md) · [验收](STREAMING_MATRIX.md)
+
+**同一套 Linux GPU 环境**　两个入口共用已锁定的 NeMo、Ray、CUDA、RAPIDS 和 PyArrow。流式执行还需安装本配方 streaming extra 的 DuckDB 与 threadpoolctl。选择 cudf 后仍需 DuckDB 处理审计与回退。Test 无需 Eval 数据。生产诊断仍需适用的实际保护材料。
+
+下文标为「旧图」的内容仅供历史回放。新任务按第七版模板执行。
+
+> 主入口需要同一环境中的 NeMo、Ray、Arrow 与 GPU 依赖。启动前固定可见 GPU。既有环境收据只对应当时版本，本候选还需单卡复核。 [接入与验收](L0_L2.md)
+
 ## Domain 环境入口
 
 六个 [Domain 包](DOMAIN_RECIPES.md) 各有 runtime/requirements/acceptance 入口，目前无额外依赖。基础锁共同解析；新增增量必须登记联合锁并检查实际安装版本。资源声明通过现有执行器和 GPU 设置接线；环境互斥时分开作业，不在一个 worker 热切换依赖。
@@ -37,7 +45,7 @@
 
 关键安装步骤是：先装 build 组，再按冻结锁装所选组，最后执行 `uv pip check` 和 `python -m curator_pretrain environment-report --check-dependencies`。安装器 `python install_runtime.py --profile cuda13` 会处理相同步骤、镜像传输和记录。不要在源码仓库内创建测试环境或缓存。
 
-只有 CPU 环境时可读取、来源转换、规则处理、维护标签与运行 CPU 去污组件；**默认 Normalize 含源内 GPU Exact，因此 CPU-only 不等于能完成默认 L1 或 L2。** 已登记的源内 Exact 例外继续由来源配方决定。
+**旧图**　只有 CPU 环境时可读取、来源转换、规则处理、维护标签与运行 CPU 去污组件；**默认 Normalize 含源内 GPU Exact，因此 CPU-only 不等于能完成默认 L1 或 L2。** 已登记的源内 Exact 例外继续由来源配方决定。
 
 ## 镜像构建与平台发布
 

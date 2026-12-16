@@ -52,7 +52,7 @@ def _merge(paths: list[Path], keys: tuple[str, ...], batch_rows: int) -> Iterato
             stream.close()
 
 
-def sorted_rows(  # noqa: C901, PLR0913, PLR0915
+def sorted_rows(
     inputs: list[Path],
     folder: Path,
     *,
@@ -63,6 +63,8 @@ def sorted_rows(  # noqa: C901, PLR0913, PLR0915
     buffer_bytes: int,
     merge_fan_in: int,
     spill_quota_bytes: int,
+    window: dict | None = None,
+    fallback_rows: int = 1,
 ) -> Iterator[dict]:
     """One scatter scan, bounded sorted runs, then bounded multi-pass fan-in.
 
@@ -102,7 +104,15 @@ def sorted_rows(  # noqa: C901, PLR0913, PLR0915
         buffered, size = [], 0
 
     for path in inputs:
-        for batch in ParquetReaderStage.iter_file_batches(str(path), batch_size=batch_rows):
+        import pyarrow.parquet as pq
+
+        from curator_pretrain.infra.read_sizing import derived_windows
+
+        with pq.ParquetFile(path) as parquet:
+            groups = list(derived_windows(parquet, batch_rows, buffer_bytes, fallback_rows))
+        for batch in (
+            b for rg, n in groups for b in ParquetReaderStage.iter_file_batches(str(path), batch_size=n, row_groups=rg)
+        ):
             table = transform(pa.Table.from_batches([batch]))
             table = align_table(table, schema)
             for piece in bounded_tables(table, buffer_bytes):
@@ -113,6 +123,20 @@ def sorted_rows(  # noqa: C901, PLR0913, PLR0915
                     flush()
                 buffered.append(piece)
                 size += piece.nbytes
+    if window is not None:
+        window["rows"] = min(batch_rows, max(1, buffer_bytes // max(1, largest_row)))
+    if not runs and buffered:
+        import pyarrow.compute as pc
+
+        # Only order the keys and fetch the bounded output slice. The original
+        # wide table need not coexist with a second sorted copy of every body.
+        table = pa.concat_tables(buffered)
+        buffered.clear()
+        order = pc.sort_indices(table.select(list(keys)), sort_keys=[(key, "ascending") for key in keys])
+        rows = window["rows"] if window else batch_rows
+        for start in range(0, table.num_rows, rows):
+            yield from table.take(order.slice(start, rows)).to_pylist()
+        return
     flush()
     # Account for one decoded batch per open run. A row group's encoded size
     # is neither a row width nor an RSS bound and would force tiny merges.

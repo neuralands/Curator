@@ -30,6 +30,25 @@ class FragmentStream:
         self.scratch.mkdir()
         self.sinks, self.folders = {}, {}
         self.preserve_scratch = False
+        self._pool = None
+        self._pending = None
+        self._wait = 0.0
+        self._frames = 0
+
+    def _drain(self) -> None:
+        import time
+
+        if self._pending is not None:
+            pending, self._pending = self._pending, None
+            started = time.perf_counter()
+            pending.result()
+            self._wait += time.perf_counter() - started
+
+    def _write(self, channel: str, table: pa.Table) -> None:
+        self.sinks[channel].append(table)
+        if sum(sink.bytes for sink in self.sinks.values()) > self.settings["spill_quota_bytes"]:
+            message = "Combined task scratch quota exhausted"
+            raise ContractError(message)
 
     def append(self, context: FragmentContext, partition: str, table: pa.Table) -> Path:
         if (
@@ -40,6 +59,7 @@ class FragmentStream:
         ):
             msg = "Streaming output escaped its predeclared producer/task/channel"
             raise ContractError(msg)
+        self._drain()
         if context.channel not in self.sinks:
             self.sinks[context.channel] = ArrowSpool(
                 self.scratch / f"{context.channel}.ipc",
@@ -49,14 +69,22 @@ class FragmentStream:
             folder = new_fragment_folder(context)
             folder.mkdir()
             self.folders[context.channel] = folder
-        self.sinks[context.channel].append(table)
-        if sum(sink.bytes for sink in self.sinks.values()) > self.settings["spill_quota_bytes"]:
-            msg = "Combined task scratch quota exhausted"
-            raise ContractError(msg)
+        # Protect order across channels, including on exceptions. No asynchronous
+        # retention of a slice backed by an allocation larger than one frame.
+        if table.num_rows and table.get_total_buffer_size() <= self.settings["batch_decoded_bytes"]:
+            if self._pool is None:
+                from concurrent.futures import ThreadPoolExecutor
+
+                self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="curator-spool")
+            self._pending = self._pool.submit(self._write, context.channel, table)
+            self._frames += 1
+        else:
+            self._write(context.channel, table)
         return self.folders[context.channel] / "receipt.json"
 
-    def finish(self, task: FileGroupTask) -> FileGroupTask:
-        metadata = dict(self.metadata)
+    def finish(self, task: FileGroupTask, *, data_path: Path | None = None) -> FileGroupTask:
+        self._drain()
+        metadata = {**self.metadata, "spool_wait_s": self._wait, "spool_async_frames": self._frames}
         for channel in self.channels:
             context = FragmentContext(
                 self.context.attempt_root,
@@ -76,7 +104,8 @@ class FragmentStream:
                 sink.tables(schema),
                 str(payload),
                 schema=schema,
-                target_buffer_bytes=self.settings["sort_buffer_bytes"],
+                target_buffer_bytes=min(self.settings["batch_decoded_bytes"], self.settings["sort_buffer_bytes"]),
+                record_batch_bytes=True,
             )
             if count != sink.rows:
                 msg = "Streaming Parquet writer omitted records"
@@ -85,7 +114,7 @@ class FragmentStream:
             metadata["project_fragment_receipt" if channel == "data" else f"project_{channel}_receipt"] = str(receipt)
         return FileGroupTask(
             dataset_name=task.dataset_name,
-            data=[str(self.folders["data"] / "data.parquet")],
+            data=[str(data_path if data_path is not None else self.folders["data"] / "data.parquet")],
             _metadata=metadata,
             _stage_perf=task._stage_perf,
         )
@@ -93,6 +122,7 @@ class FragmentStream:
     def abort(self, error: BaseException) -> None:
         """Retain observed error/row evidence without issuing completion receipts."""
         self.preserve_scratch = True
+        self._drain()
         folder = self.context.attempt_root / "incomplete" / new_id("task")
         folder.mkdir(parents=True)
         report = {
@@ -118,7 +148,7 @@ class FragmentStream:
                     target_buffer_bytes=self.settings["sort_buffer_bytes"],
                 )
                 report["channels"][channel] = {"observed_rows": count, "coverage": "observed_prefix_only"}
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 complete = False
                 report["channels"][channel] = {"retention_error_type": type(exc).__name__}
         report["retained_internal_spool"] = None if complete else str(self.scratch)
@@ -126,6 +156,9 @@ class FragmentStream:
         self.preserve_scratch = not complete
 
     def close(self) -> None:
+        if self._pool is not None:
+            self._pool.shutdown(wait=True)
+        self._drain()
         for sink in self.sinks.values():
             sink.close()
         if not self.preserve_scratch:
@@ -151,8 +184,7 @@ def write_native_fragment(
     types.update({name: pa.bool_() for name in table.column_names if name.startswith("trace_rule_pass_")})
     for name in set(table.column_names) & set(types):
         if (
-            table.num_rows == 0
-            or pa.types.is_null(table[name].type)
+            pa.types.is_null(table[name].type)
             or name.startswith("trace_rule_")
             or name in SUBLABEL_FIELDS
             or name in {"text", "source_payload_json"}

@@ -1,13 +1,19 @@
 # 来源子标签：原厂元数据与 CPU 规则
 
+> **[第七版双入口](PIPELINES.md)**　[单域 Test](curator_pretrain/orchestration/domain_test/README.md) · [全局 Product](curator_pretrain/orchestration/product/README.md) · [验收](STREAMING_MATRIX.md)
+
+**继承已有标签**　上游已交付的 sublabels 与证据随出现项传播。不得因选择 Test 或改后端再次补标。多值子标签与唯一 primary_domain 分开。历史 web 兼容为 general，保留原来源键。下文补标方法仅用于授权的上游或旧输入流程。
+
+下文标为「旧图」的内容仅供历史回放。新任务按第七版模板执行。
+
 内容子标签仍可多选。`processing_domain` 只决定一个已验证的处理路线，不由某个子标签或路径隐藏决定；歧义要显式选择。六域配方不更改原厂标签、unknown 或来源证据的含义。[Domain 路由](DOMAIN_RECIPES.md)。
 
 本次原生Dedup和GPU去污不改变sublabel定义；属性随稳定记录ID和逐文件标签传递。算法内部整数ID不能替代业务/来源ID，筛选后保留完整排除证据。
 
 
-子标签在 **L0→L1** 时提取，与 `data_types`、自然语言 `language` 和后续二十个语义 `domain_id` 分开。默认仅提取原厂字符串标签、统一名称，并在缺失时用路径或代码块规则补标；不调用模型、不增加质量门槛、不删除记录。L2 保留这些来源标签，仍然未评分、未聚类。
+主线按原始记录身份读取下载端已验收的标签及证据。禁止用路径、文件名或代码块重推主域。标签问题交下载端修订。下文的提取规则只供历史复核。
 
-## 贡献者从哪里配置
+## 历史参考链路的标签配置
 
 建议值集中在 [sublabel-profiles.json](configs/labels/sublabel-profiles.json)。运行配置的 `sublabel_profiles` 可指定一份复制到仓库外的政策文件；省略/null 使用仓库默认文件。`sources[].sublabel_profile` 可选择具名 profile，例如 `"sublabel_profile": "code_metadata_and_rules"`。无需修改算法或按文件名增加数据集分支。
 
@@ -66,4 +72,4 @@ Nemotron 各 split 的字段含义见 [NVIDIA 官方说明](https://huggingface.
 
 先静态检查配置、别名冲突、字段路径及来源配方绑定；随后在可用运行环境审计同一冻结样本上的原始标签、标准值、unknown/多标签比例和规则误标。NeMo 集成还需检查 bare/drop_fields、排除记录、混合来源及空分片的 Parquet schema、文件旁表与后续保留关系。吞吐验收对比开启前后的 CPU、RSS 与读写量，避免把标签计算另做成全量正文扫描。
 
-已完成静态检查、本地 CPU 行为/Parquet 往返与逐文件旁表校验；6ce0b43 的 [Linux CI](https://github.com/neuralands/Curator/actions/runs/47200705386)通过真实 NeMo Normalize/Clean、P=2 含空分片、逐文件标签及跨 run 复用。回归明确断言 `target_satisfied` 后再检查标签保留，不把失败目标的上游产物当结果。该输入是合成 Code 配方样例，源内 exact 按该来源政策关闭；真实来源、GPU 与规模验收继续单独记录。标签提取本身不调用质量模型，也不据此宣称来源已通过 Proxy/CPT 或训练准入。
+**旧图**　已完成静态检查、本地 CPU 行为/Parquet 往返与逐文件旁表校验；6ce0b43 的 [Linux CI](https://github.com/neuralands/Curator/actions/runs/47200705386)通过真实 NeMo Normalize/Clean、P=2 含空分片、逐文件标签及跨 run 复用。回归明确断言 `target_satisfied` 后再检查标签保留，不把失败目标的上游产物当结果。该输入是合成 Code 配方样例，源内 exact 按该来源政策关闭；真实来源、GPU 与规模验收继续单独记录。标签提取本身不调用质量模型，也不据此宣称来源已通过 Proxy/CPT 或训练准入。

@@ -1,5 +1,15 @@
 # Marin 等价 GPU 去污：实现、接入和验收
 
+> **[第七版双入口](PIPELINES.md)**　[单域 Test](curator_pretrain/orchestration/domain_test/README.md) · [全局 Product](curator_pretrain/orchestration/product/README.md) · [验收](STREAMING_MATRIX.md)
+
+**仅 Product 调用**　普通 Mark 只等适用 Index、Bloom、Source DF、Global DF 与清洗正文。联合保护需 Exact 确定成员范围。同特征每文档至多一次。D0 为原独立视图，D1 从清洗后抽样并独立算键，D2 只在口径相同且键已经就绪时借用。每来源局部取最多 5000 篇，阈值 max(5, floor(0.005 × 实际篇数))。全局每来源最多贡献 1000000 篇，至少 50 篇且 3 个来源。局部公共特征仍按政策贡献全局计数。Mark 不受 DF 入样或重复标记限制。
+
+**C1 初筛与最终 Mark**　逻辑 L1 v2 的 C1 只记录正文是否能产生匹配特征，直接从清洗结果读取。它不读取可能恰好就绪的 Bloom，因而同一份输入重跑不会因调度而改变初筛证据。C1 为真不等于污染。正式匹配由 Mark 在对应的 Eval、Bloom 和 DF 就绪后完成，联合范围必须重算。旧 C1 缓存不能用于 v2 恢复。
+
+下文标为「旧图」的内容仅供历史回放。新任务按第七版模板执行。
+
+> 独立诊断对完整候选执行 Mark，DF 样本来自排序基线。分开核对 GPU DF 与 Mark。读写在内的阶段耗时不可当作内核时间。 [接入与验收](L0_L2.md)
+
 本模块属于 L1→L2 的去污步骤。**NeMo 原生 Dedup 与 Marin 等价 Decontam 是两项不同政策。** Exact 使用原生 MD5；Fuzzy 使用原生 GPU MinHash/LSH/CC。去污固定参考 Marin `e19b29901a8da95c5898d38973448ecf61509fa2`，不因此改变特征或阈值。
 
 当前状态：GPU 模块和主线接线已实现，默认 `backend=cpu` 保留现有路线。代码 `a443940` 已通过真实 H100/NVRTC/cuDF/NeMo 合成集成验收，具体范围见下方记录；生产 L2、完整 CLI 和规模仍需独立证据。主机 C++ 对照继续作为辅助检查。
@@ -25,6 +35,8 @@
 这不是完整生产 L0→L2 CLI、真实 Eval 联合清单、所有来源、TB规模、多节点或安装后wheel执行的验收；不授予任何生产数据L2资格。默认后端仍由配置显式选择，真实性能对比另测。
 
 ## 入口和复用边界
+
+**旧图**　默认 `exact_first` 对去重筛选后的记录执行去污。[三分支诊断](POOL_EVAL.md#单独生成-exactfuzzy-和去污属性) 对清洗后的全部候选生成标记，单独定位冻结 DF 基线。两条路线的标记输入量可能不同，比较 GPU 实现时须固定同一策略、候选、DF 与 Eval。
 
 在[阶段②配置](configs/stages/02-clean-dedup-decontam.json)选择 `decontamination.backend`：`cpu` 使用现有 CPU oracle；`cuda` 使用新后端。参数定义集中在[阶段②参数](parameters/02-clean-dedup-decontam.md)，不要复制第二套默认值。首版 CUDA 支持 word 13-gram、stride=0、精确双换行分段；未支持的模式报错，不静默改参数或回落 CPU。
 
@@ -71,6 +83,8 @@ Bloom 必须兼容 Marin 的小端 k 头、原位数组长度及 128 位 LCG。�
 
 ## Eval 与层级验收
 
+输入按实际记录的保护域结合 Common 与专项清单。一条跨域记录使用完整依赖域的参考并集；固定全来源基线为 DF 提供同一批抽样位置。[分域验收](POOL_EVAL.md)。
+
 保留项目联合清单及完整范围，不缩减成 Marin 示例。required/best-effort 与 self-match 是不同维度：固定 LMH reference 使用加载/leaf 门槛；规定套件使用逐记录特征/self-match。具体政策由 reference 身份推导，不能由贡献者手填布尔值绕过。原件、参考表和覆盖校验见 [EVAL_BENCH](EVAL_BENCH.md)。
 
 缺真实材料或覆盖证据可以继续合成组件实验，但不发布真实 L2。L2 仍无质量评分、无聚类、未训练分词，也不表示数学正确性或代码执行已经验证。
@@ -84,3 +98,9 @@ Bloom 必须兼容 Marin 的小端 k 头、原位数组长度及 128 位 LCG。�
 Bloom 每 worker 常驻，多个 actor 副本分别计显存。文本和特征预算触界报错，不截断记录。长记录保持完整窗口/段落/fallback 状态。原生 Shuffle 构造会覆盖专用输出目录且不支持完整 checkpoint；使用独立 attempt 路径及项目已有恢复机制。失败不能发布部分 L2。
 
 临时测试、编译缓存和报告在仓库外、个人 shared 下。仅实际热读需求才用 fastshared；team/Data 不因运行本组件而获得写授权。安装后需从 wheel 验证 CUDA 资源包含和 NVRTC 编译，不能只验源码目录。版权见 [NOTICE](NOTICE.md)。
+
+### DF 和 Mark 的实验开关
+
+`decontamination.gpu.df_reduction` 控制每个完整文档内相同哈希如何合并。`linear` 顺序归并各块，`tree` 成对归并，各层只留一个部分结果。两者均在文档内去重后才计入来源或全局 DF。`decontamination.gpu.mark_reduction` 控制应用每条记录的来源 drop 集后怎样统计。`source` 逐来源聚合，`mixed` 按记录位置还原各来源的保留掩码，再将整块一起聚合。Mark 保留每次特征出现。默认使用 `linear` 和 `source`，实验显式选取候选，沿用同一索引、DF 样本和设备预算。在真实 NeMo Stage 与完整提交上分别对照后，才能把局部收益计入整条管线。
+
+`mark_reduction=bloom_first` 是低命中率候选。第一遍在 GPU 上查 Bloom，记录整篇正文是否有任一原始命中。全篇无命中的记录可直接给出零分。其余记录将全部特征重新交给原有的来源 DF、段落分母、fallback 和因果哈希计算。高命中率时额外遍历会产生开销。自检按记录有独立索引，沿用逐记录的成员判断。三个模式均须返回相同的逐 ID 分数和证据。

@@ -1,6 +1,14 @@
 # Eval 目录、实际材料与 verifier
 
-六域统一保护完整 sealed Eval；Domain 分流不自动缩成专项 benchmark。当前 Bloom/DF 在各任务内独立冻结，未来共享必须匹配 Eval、特征、完整归一化来源、样本和代码身份。参考加载覆盖与规定的逐记录 self-match 不是同一道门槛。
+> **[第七版双入口](PIPELINES.md)**　[单域 Test](curator_pretrain/orchestration/domain_test/README.md) · [全局 Product](curator_pretrain/orchestration/product/README.md) · [验收](STREAMING_MATRIX.md)
+
+**接入范围**　Test 无需评测资源。Product 必须区分目录、已物化保护正文、partial 和 sealed。原件保留原格式，参考表用 Parquet，独立于训练池。按域绑定后逐项检查版本、split、逻辑记录和校验和。partial 仅支持获准诊断。
+
+下文标为「旧图」的内容仅供历史回放。新任务按第七版模板执行。
+
+新运行使用[域级 Manifest 2.3 的封存步骤](POOL_EVAL.md#各域怎样封存-eval)。公共与专项按规范 ID 合并，域负责人提供文件及覆盖报告，验收读取实际 Parquet。总目录的原件与准备好的参考表可由各域共同引用。
+
+域清单继承公共必选项。单路线消费本域的公共及专项集合，跨域代表按实际成员合并保护。共享资产需匹配 Eval、特征、固定 DF 来源和代码身份。
 
 CPU/CUDA去污使用相同保护范围与reference验证政策，不因后端变化缩减清单。GPU索引仍保留每个(hash,eval_id)，required self-match不能用全体eval的并集替代逐记录自己的特征。Eval、覆盖报告和Bloom/DF作为reference资产封存，不进入训练采样池。实现与反例见[GPU去污](GPU_DECONTAMINATION.md)。
 
@@ -56,7 +64,7 @@ CPU/CUDA去污使用相同保护范围与reference验证政策，不因后端变
 
 所有模型评测还需冻结共同 Base checkpoint、有效 loss token 预算、seed、prompt、verifier 配置与报告指标。`validation_protocol` 中的阈值具有明确方向、单位和受验数据引用；实际训练/评测执行器尚未接通，不能因为有 verifier 名称或手填数字就宣称模型验收通过。
 
-## 封存顺序
+## 旧版 2.2 全集封存和重放
 
 1. 下载或提交每项真实材料，固定 revision、split 和记录 ID；记录许可证/访问条件，不编造自建或受限数据。
 2. 核对每项用户指定的完整范围，生成 Parquet，并检查重复 ID、行数、提取字段和自匹配。保留完整原件及提取版本。

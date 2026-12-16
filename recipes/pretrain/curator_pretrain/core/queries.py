@@ -122,6 +122,23 @@ def trace_record(store: ArtifactStore, artifact_id: str, record_id: str) -> dict
                 if metadata.get("file_label_schema_version") == FILE_LABEL_SCHEMA
                 else None,
             }
+            if binding := metadata.get("upstream_binding"):
+                from curator_pretrain.registry.l0_annotations import cached_store, file_identity, record_identity
+
+                subject = file_identity(metadata, metadata, entry)
+                annotations = cached_store(binding)
+                accepted = annotations.require_file(subject)
+                inherited = "inheritance" in accepted
+                export = ({"path": accepted["certificate"]["labels_path"],
+                           "sha256": accepted["certificate"]["labels_sha256"]}
+                          if inherited else accepted["manifest"]["exports"]["labels"])
+                raw_origin.update(
+                    source_file_label=str(annotations.local(export["path"])),
+                    labels_sha256=export["sha256"],
+                    certificate_sha256=accepted["certificate_sha256"],
+                    trace_l0_record_id=None if inherited else record_identity(subject, position),
+                    label_scope="file" if inherited else "record",
+                )
         parent_results = [walk(parents[edge["input_artifact_id"]], edge["input_record_id"], locator) for edge in edges]
         if not edges and not any(records.values()):
             parent_results = [walk(parent, identity, locator) for parent in parents.values()]

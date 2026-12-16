@@ -1,0 +1,17 @@
+{
+  "schema_version": "1",
+  "owner": "long_context",
+  "version": "2026-12-draft1",
+  "status": "draft",
+  "targets": [
+    "helmet-hotpotqa",
+    "longbench-multifieldqa",
+    "longppl",
+    "nolima",
+    "ruler",
+    "natural-long-holdout",
+    "repo-code-holdout"
+  ],
+  "additions": [],
+  "removals": {}
+}

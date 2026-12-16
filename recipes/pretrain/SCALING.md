@@ -1,26 +1,56 @@
 # NeMo 原生 L0–L2：资源、分片与规模验收
 
+> **[第七版双入口](PIPELINES.md)**　[单域 Test](curator_pretrain/orchestration/domain_test/README.md) · [全局 Product](curator_pretrain/orchestration/product/README.md) · [验收](STREAMING_MATRIX.md)
+
+**当前预算仍生效**　按行数、构造后 UTF-8 字节、单条峰值、行组、边和特征展开限流。保留有界缓存、按需溢写与重放。单卡 h02 和 c02 可选，详见[候选实现](curator_pretrain/streaming/candidates.py)。多卡或超出候选窗口回原生路径，须核对 fallback 事件。未做 40 TB 外推。
+
+下文标为「旧图」的内容仅供历史回放。新任务按第七版模板执行。
+
+> 主模板启用分片、受限预取和阶段级资源排队。分片版和兼容版必须分开计时。一次运行中分别核对分支等待、计算、写入与审计。 [接入与验收](L0_L2.md)
+
 当前以原生 NeMo 执行器、GPU MD5/MinHash/LSH/CC 为主；CPU 负责读取/来源构造/规则、追踪、紧凑 ID 索引及提交。Fuzzy 不再搬到 CPU 做 Marin 签名/containment。GPU 直读冻结 Parquet 的 text＋业务ID，关联紧凑数字ID后直接运行原生算子；不把整篇正文装进 SQLite JSON 再重写签名输入。
+
+## 容量上限怎样选择
+
+运行 `curator-pretrain scale-plan --config run.json --profile-rows-per-file -1`。0 仅读 Parquet 页脚，正整数表示每文件前 N 行，−1 为已支持格式的全量扫描。查看每个来源原始单条字节、直接映射正文字节与字符数、物理文件和 row group 的分位数与最大值。前缀样本不能证明长尾上限。题答、代码仓库和轨迹还要在构造正文后测 L1 的 UTF-8 长度。
+
+`--corpus-bytes` 指目标原始字节，默认 40 万亿。单条记录需同时满足 Reader 的 `max_record_bytes` 与工作批预算，整文件解码上限由 `max_decoded_bytes` 控制。行过大时单独审核来源预算，保留文档和特征边界。原文件大、单条小时优先拆 row group。预留运行时和队列后，填写 `--host-bytes`、同时读的 `--workers` 和实测峰值/解码字节倍数 `--host-peak-factor`。GPU 侧使用 `--device-free-bytes`（扣除常驻 Bloom、DF 和其他流后）与 `--device-peak-factor`。缺实测倍数时容量保持未知。
+
+`raw_task_bytes` 控制同一原件相邻 row group 合批预算。`compact_work_bytes` 是小 CPU 任务复用本地 NeMo Stage 生命周期的阈值。两者单位为字节。改变实际工作窗口后核对稳定记录 ID、逻辑来源、分片布局和 DF 顺序。提高 `batch_bytes`、`feature_chunk_rows` 或并发时同时测单卡峰值显存、共享盘吞吐、等待时间及完整决定摘要。
+
+实验参数 `execution.compact_gpu_work_bytes` 的单位是同一批输入分片的物理字节，默认 `0`。设正值时，小于或等于阈值且显式声明支持的共享 MD5 变换可使用 Ray GPU worker，内部执行相同的 NeMo Stage 和逐文件提交。每个 worker 请求一张完整 GPU，一张卡独自完成每个分片。开启前用同一原件比较 MD5、代表、标签、边界和整链耗时。去污的 UTF-8 与显存预算另行设置。
 
 ## 粒度与预算
 
-逻辑来源、原始文件、读取批、GPU任务、Normalize布局分区和产物分片是不同粒度。源内 Exact 覆盖完整来源，Global Exact 覆盖冻结候选＋参考的全部域，重分片不能缩成文件内比较。Normalize 最终按内容ID/trace排序；DF 固定该布局的文件顺序与前缀行。
+**旧图**　逻辑来源、原始文件、读取批、GPU任务、Normalize布局分区和产物分片是不同粒度。源内 Exact 覆盖完整来源，Global Exact 覆盖冻结候选＋参考的全部域，重分片不能缩成文件内比较。Normalize 最终按内容ID/trace排序；DF 固定该布局的文件顺序与前缀行。
 
 `execution.data_mode=bounded` 保留明确总记录/字节上限；`partitioned` 允许显式取消总准入配额，但不取消每批/每记录/磁盘配额。`parquet_batch_rows` 是每读批行数；`batch_decoded_bytes` 是解码/投影批预算；`partition_shard_rows` 是跟踪表目标行数。Native输入额外按投影 Parquet footer 估算分任务，实际 GPU 内存投影超预算明确失败，估算不构成显存保证；长记录必须单独核验，不截断。
 
 `sort_buffer_bytes`、`sort_merge_fan_in` 和 `spill_quota_bytes` 分别限定外部排序内存、归并同时打开流数和 scratch磁盘字节。GPU去污的 `batch_bytes`、`feature_chunk_rows`、`max_batch_features`、`max_evidence_hashes` 分别限制文本批、特征处理块、全批特征数和因果证据行数；不是删除阈值。定义与默认来源见 [阶段②参数](parameters/02-clean-dedup-decontam.md)。
 
+`execution.native_shuffle_pool_bytes` 设定每个 NeMo shuffle worker 的 RMM 初始池字节数。`0` 保留 NeMo 的自动估算，正整数按 256 字节对齐。多个作业共享 GPU 时要为其他 Actor 和 CUDA 上下文预留显存。LSH、代表选择、分布式 Exact 和两次去污 DF 聚合使用同一设置。自动预算在共享卡上碰到 CUDA 初始显存分配失败时，会以 512 MiB 重试一次，显式预算保持原值。RMM 分配仍可增长，整体显存峰值需另测。
+
 ## 六域协调与调度
 
-六域共用现有 DAG、Ray/Xenna 和任务恢复，不另建每域队列。`automation.max_ready_nodes` 控制同时就绪的协调节点，不等于 stage worker数量；单worker资源仍由原生 Stage/Workflow申明。默认1避免并行 GPU Workflow争抢。选 pool 共享一次兼容比较；选 domain 则独立 Fuzzy/Decontam，仍必须先完成全局 Exact。当前默认重用 NeMo native Shuffle与GPU显存管理，热键/大连通分量、spill和多GPU通信须用真实分布单独验收。
+**旧图**　六域共用 DAG、Ray/Xenna 和任务恢复。`automation.max_ready_nodes` 控制协调器同时执行的就绪节点数，分片版为 3，有界版为 1。每个 worker 请求的资源由原生 Stage 或 Workflow 指定。`exact_first` 使用全局 Exact 的选择结果。实验政策 `independent` 在 Domain 清洗后分别求全局 Exact、源内 Exact 后的域内 Fuzzy、以及独立去污属性。域内 Fuzzy 的输入是正式 L1，三路属性在最终决定时汇合。调度时仍受原生工作流与显存资源约束。跨域代表、保护范围、热键、大连通分量、spill 与卡间通信分别验收。
 
-固定完整Normalize祖先构建DF；同一域不等于同一DF身份，不能独立取样后拼结果或把重分片当无语义影响的提速。当前不同任务不共享Bloom/DF构建，后续缓存要联合验证政策、Eval、样本/来源与内核身份。多域共用一张卡时由现有调度排队，不为每条记录申请设备。
+DF 采样绑定完整的 Normalize 祖先、原有逻辑分片顺序和各片前缀。重分片后需重新比较样本与判定。`automation.gpu_eval_material` 在有界版为 separate，分片版为 same_run。实验值 `same_run` 允许同次运行中使用相同实际 Eval 文件、参考验证政策、去污政策、读取批行数和有序 DF 来源的保护组复用已核验的 Bloom 与 DF 资产。每个域仍须提供自身封存授权，独立提交标签、决定和验收证据。多域共享一张卡时按现有资源调度排队。
 
 ## 数据与恢复
 
 数据、缓存、日志、scratch与报告默认个人shared；fastshared只放有高频热读依据的具体任务数据。team/Data默认只读。每文件写临时片段、完整通道回执与哈希，正式发布仍校验业务ID、来源定位、保留/排除决定及lineage；GPU内部ID不能替代trace ID。已封存L0通过固定引用复用。
 
 共享盘上的SQLite是单生产者的磁盘索引，非worker共享数据库；CPU协调成本和共享盘读写仍可能是瓶颈。当前不能承诺几十T已达到最佳吞吐。记录各阶段 wall time、输入/输出字节和行数、GPU忙时、峰值显存/RSS、shuffle/spill、索引/哈希I/O，先用真实分布小规模到多节点递增，再比较优化结果的完整选择集合和来源关系。
+
+## 单卡与双卡怎样验收
+
+固定同一份 L0、来源优先级、逻辑分片、DF 样本和 Eval 摘要。先在同一双卡节点交替执行单卡与双卡，再单列两个作业同时运行的表现。记录卡号、每卡实际处理的行数和 UTF-8 字节、最后完成时间差、CPU 配额及同节点其他负载。分别计驻留 GPU 算子、构建 DF、从 L0 到提交的墙钟和分配 GPU·小时。驱动核秒和设备流时间各自单列。
+
+小样本先核对逐 ID 决定、父引用和逐文件标签。测吞吐时按来源划分开发集与独立留出集，在每个规模同时记录原文件数、物理字节、构造后长度分布和可分给各卡的逻辑任务数。使用同一快照交错重复，分别记录冷启动、主入口墙钟及等待。单次配对只支持该批观察值。在双卡开发机仅启用一张卡的测试中，平台仍为整台作业保留两张卡。
+
+独立诊断图中的 Fuzzy 与去污可分别就绪。当前原生执行器在每次分布式调用返回时断开该进程的 Ray，会话锁会串行化同一驱动的这些调用。一个阶段仍可分配两张卡。判断是否值得独立驱动或动态领取时，需对照串行、固定分卡和有界动态分配，逐 ID 核对签名或 DF、保留与排除、代表、标签及血缘。
+
+长期运行若出现 GPU 空闲与 CPU 压力同时升高，按对应作业和 Ray 会话对照活动 actor、进程存活、线程数、结束原因及队列等待。另用隔离的短作业检查正常结束、空分支和故障恢复。Build 合流只读取判定所需的路线以及排序和身份键，原生 ID 映射保持 `(file,row)` 唯一。扩大数据规模前同时测映射临时空间、最大分区和相同父产物的实测读取量。
 
 ## Infra 贡献与验收
 
@@ -47,7 +77,7 @@ L3/CLIMB后续仍复用 `infra/proxy_dispatch.py`：trial独立资源、排队�
 
 | 粒度 | 定义、用途与当前实现 |
 | --- | --- |
-| Marin 逻辑分区 | 同一来源的 normalize 输出布局。固定版本按原始文件总体积计算 `max(1, total_bytes // target_partition_bytes)`，其中默认 `target_partition_bytes=268435456` 字节；按内容 ID 分组、排序并执行来源内 exact。它影响后续 DF 的 shard/row 前缀采样，不能为了多占 CPU 改变。 |
+| **旧图** Marin 逻辑分区 | 同一来源的 normalize 输出布局。固定版本按原始文件总体积计算 `max(1, total_bytes // target_partition_bytes)`，其中默认 `target_partition_bytes=268435456` 字节；按内容 ID 分组、排序并执行来源内 exact。它影响后续 DF 的 shard/row 前缀采样，不能为了多占 CPU 改变。 |
 | 执行任务 | bounded 按完整文件；partitioned 将原始 Parquet row group 交给 NeMo 子任务，保留原 file/group/row locator。压缩或容器输入仍按完整原件顺序消费，不为每批反复解压。按工作量从大到小提交，输出按预声明顺序采纳；任务完成先后不决定 DF 布局。 |
 | 读批与 frame | 原生 `ParquetReaderStage.iter_file_batches` 控制行批，frame 另查解码字节预算。worker 内部串联既有 Modify/Score/Filter 等组件；一个任务所有 frame 成功并写齐必需 channel 后才有完整 receipt。frame 不单独进入 NeMo 调度器。 |
 
@@ -60,7 +90,7 @@ Parquet footer 的 `total_uncompressed_size` 是列编码未压缩字节数，�
 
 | 环节 | 原生复用与项目补充 | 当前边界 |
 | --- | --- | --- |
-| 来源接入/正文构造 | NeMo Reader、Modify 多输入、Score、Filter、Writer；具名来源函数和 profile 定义 Marin 分支。原字段定位先于转换，正文构造先于非空/内容 ID/源内 exact。 | 不支持的来源继续列在[来源对照](MARIN_SOURCE_INVENTORY.md)；仅支持一个开关不等于完整来源政策通过。 |
+| **旧图** 来源接入/正文构造 | NeMo Reader、Modify 多输入、Score、Filter、Writer；具名来源函数和 profile 定义 Marin 分支。原字段定位先于转换，正文构造先于非空/内容 ID/源内 exact。 | 不支持的来源继续列在[来源对照](MARIN_SOURCE_INVENTORY.md)；仅支持一个开关不等于完整来源政策通过。 |
 | 分区与排序 | NeMo 文件任务、原生 Arrow reader/writer；缺少的稳定 iterator 由外部 run/多轮 merge 薄层提供。P 和 router 逐字对照固定 Marin 的 `shard_keys`。正文与原始 JSON 使用 Arrow `large_string`。 | 当前每来源一个排序 worker，支持多 P；merge 依据实际最大行宽和同时打开的 run 数控制读批，避免把整个 row group 当单行宽度退化为逐行读取。未实现分布式 shuffle sort；不能把有界内存实现当作 TB 吞吐结论。原生内存中排序与新外部排序是两条明确路线。 |
 | Exact | 原生 `ExactDeduplicationWorkflow` 的预计算 XXH3/排名接口。partitioned 仅传键和排名；occurrence → 来源/正文分片的映射留在 attempt 的磁盘索引。 | 两次 Exact 范围不同；全局优先级是来源、normalized shard/row。源内 trace tie 是项目确定性补充，上游同 ID tie 未承诺全环境一致。 |
 | Fuzzy | 复用原生 NeMo MinHash/LSH 生命周期、shuffle 与 connected components，实际特征内核为 pinned dupekit；按完整簇调用 Marin containment。 | 超出已支持簇上限仍失败，不当 singleton；原生 shuffle/显存配置仍由 NeMo 管理，GPU/大簇需实测。 |
@@ -72,7 +102,7 @@ NeMo 已有读取、执行、过滤、写出和去重分组框架，没有另造
 
 [阶段①文件](configs/stages/01-normalize-partitioned.json)保存 data_mode、frame/sort 字节、merge fan-in、scratch 预算与任务窗口；逐项定义、范围、默认及影响见[参数页](parameters/01-normalize.md)。这不修改 Marin 256MiB 逻辑分区、128 空白、MinHash/containment 或 DF 阈值。压缩及容器输入仍按原件执行累计解码预算；普通 Parquet 的 row-group 任务仍需完整重放 locator 并通过发布校验。partitioned 的正文/证据验收批数再受 frame 字节与已声明 max_record_bytes 推导的行批约束；提高单原件总解码预算不会顺带放大验证批。压缩 Parquet 为读取 footer 始终使用可寻址磁盘暂存，不在无缓存路径时回退到整文件 BytesIO。
 
-`scale-plan` 报告所选 data_mode、原件体积、原 row-group 数、逻辑 P 和工程设置；它不启动作业或授予规模资格。`verification_io` 记录 SHA payload 读取量/耗时，不是设备实际吞吐。任务 scratch 不等于全运行磁盘配额，原生 GPU shuffle 临时文件仍须单独预算。不要关闭 SHA、排除表或逐文件标签换取速度。
+`scale-plan` 报告所选 data_mode、原件体积、原 row-group 数、逻辑 P 和工程设置；它不启动作业或授予规模资格。`verification_io` 分列实际哈希字节、跨操作复用字节及强制复核次数。评估性能时，用相同输入、资源和准入条件计时到最后一次清单提交；缓存命中率与端到端加速分别报告。任务 scratch 不等于全运行磁盘配额，原生 GPU shuffle 临时文件仍须单独预算。不要关闭 SHA、排除表或逐文件标签换取速度。
 
 ## Normalize 的兼容性修正
 
@@ -151,3 +181,9 @@ Actor 失败/超时单独记录，有限重建空闲 slot，不自动把失败 t
 真实 Megatron/评测命令尚未接入此 API。外部进程必须有独立进程组、终止/检查点监督和孤儿进程清理证据后才能接入；仅杀 Ray actor 不是外部 GPU 进程已经释放的证明。验收需覆盖快慢 trial 独立完成、排队超时、进程失败、持久化失败和 coordinator 恢复，再做真实单卡/多节点验证。CPU callback 检查不能代替训练调度验收。
 
 </details>
+
+## 单卡的小来源合批
+
+使用主模板时，只有 compact_gpu_safe 的原生变换可合并派发，目前是共享 MD5。按 Stage 类型、内部组件类型、CPU 申请及字节上限分组。每批最多 8 个请求，累计输入不超过 compact_gpu_work_bytes，等候伙伴最多 3 ms。前两项限制在途对象与输入体积，短超时确保单个来源和尾批也能推进。计时不包括后续排队。在 native_compact_group 事件核对实际请求数和收集时间。
+
+各请求各自执行 Stage、写入分片并独立提交。合并的是任务派发，不能据此宣称多个来源只用了一次 CUDA kernel。CPU 解码、文件写出和设备资源分别排队。CPU 侧大流水线采用独立子进程，驱动连接与 Actor 组由调用方按运行范围管理。实际吞吐和并发度以同一输入的 trace 为准。

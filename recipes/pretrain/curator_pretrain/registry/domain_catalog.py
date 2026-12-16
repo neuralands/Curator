@@ -16,8 +16,8 @@ from curator_pretrain.shared.paths import RECIPE_DIR
 if TYPE_CHECKING:
     from curator_pretrain.orchestration.pipeline import MainPipeline
 
-DOMAIN_KEYS = frozenset({"web", "math", "code", "agentic", "reasoning", "long_context"})
-STEPS = frozenset({"ingest", "normalize", "source_exact", "clean", "dedup", "decontam"})
+DOMAIN_KEYS = frozenset({"general", "math", "code", "agentic", "reasoning", "long_context"})
+STEPS = frozenset({"ingest", "normalize", "source_exact", "dedup", "decontam"})
 ROOT = Path(__file__).resolve().parents[1] / "domain_recipes"
 
 
@@ -141,7 +141,7 @@ def _parameters(folder: Path, filename: str) -> tuple[Path, dict]:
     if any(not isinstance(v, str) or not v.strip() for v in parameters["definitions"].values()):
         msg = "Domain parameter definitions cannot be blank"
         raise ContractError(msg)
-    if set(parameters["overrides"]) - {"normalize", "dedup", "decontamination", "reader", "execution", "extensions"}:
+    if set(parameters["overrides"]) - {"normalize", "dedup", "decontamination", "reader", "execution", "extensions", "verification"}:
         msg = "Unknown Domain override section"
         raise ContractError(msg)
     return parameter_file, parameters
@@ -169,6 +169,9 @@ def load_recipe(name: str, version: str = "1") -> dict:
             "allowed_run_overrides",
         },
     )
+    if "clean" in blob["steps"]:
+        msg = f"{name}: migrate steps.clean into extensions.cleaner, after_clean or rules in the L1 recipe"
+        raise ContractError(msg)
     if blob["name"] != name or blob["version"] != version or set(blob["steps"]) - STEPS:
         msg = "Domain recipe identity/version or step names disagree"
         raise ContractError(msg)
@@ -183,6 +186,11 @@ def load_recipe(name: str, version: str = "1") -> dict:
             raise ContractError(msg)
         parent = load_recipe("default", "1")
     parameter_file, parameters = _parameters(folder, blob["parameters"])
+    # Verification never participates in text preparation. Freeze it separately in
+    # resolve_hooks(), so a threshold change does not renumber cleaned occurrences.
+    verify=parameters["overrides"].pop("verification",None)
+    if verify is not None:
+        parameters["definitions"]={k:v for k,v in parameters["definitions"].items() if not k.startswith("verification.")}
     environment_file, environment, requirements, lock = _environment(folder, blob["environment"])
     acceptance_file = _resource(folder, blob["acceptance"])
     acceptance = _read(
@@ -205,6 +213,12 @@ def load_recipe(name: str, version: str = "1") -> dict:
         str(p.relative_to(ROOT)): file_sha256(p)
         for p in (path, parameter_file, environment_file, requirements, acceptance_file)
     }
+    if verify is not None:
+        # Use the canonical projection in the processing identity only. The complete
+        # file SHA is bound to the verifier and to the immutable run inventory.
+        import hashlib
+        import json as json_projection
+        files[str(parameter_file.relative_to(ROOT))]=hashlib.sha256((json_projection.dumps(parameters,indent=2,ensure_ascii=False)+"\n").encode()).hexdigest()
     files.update({str(p.relative_to(ROOT)): file_sha256(p) for p in folder.glob("l*/*_parameters.json")})
     if lock:
         files[str(lock.relative_to(ROOT))] = file_sha256(lock)
@@ -234,12 +248,11 @@ def load_recipe(name: str, version: str = "1") -> dict:
 
 def bind_domain(source: dict) -> dict:
     route = source.get("processing_domain")
-    if route is None:
-        choices = set(source.get("data_types", [])) & DOMAIN_KEYS
-        if len(choices) != 1:
-            msg = "Ambiguous/unknown processing_domain: select one of six routes explicitly; content labels remain multi-valued"
-            raise ContractError(msg)
-        route = next(iter(choices))
+    if source.get("annotation_routes"):
+        # This is only the source-level reader binding. Every document uses its certified route.
+        route = route or (source.get("domain_recipe") or {}).get("name") or source["annotation_routes"][0]
+        if route not in source["annotation_routes"]:
+            raise ContractError("Source-level reader recipe is not in the certified route set")
     if route not in DOMAIN_KEYS:
         msg = "processing_domain must select one of the six supported routes, never Default/_template"
         raise ContractError(msg)
@@ -267,8 +280,50 @@ def execute_step(pipeline: MainPipeline, recipe: dict, step: str, **kwargs: obje
     if not isinstance(result, ArtifactRef):
         msg = "Domain step must return a published ArtifactRef through the shared transaction"
         raise ContractError(msg)
-    metadata = pipeline.store.verify(result)["metadata"]
+    manifest = pipeline.store.verify(result)
+    metadata = manifest["metadata"]
+    if step == "source_exact" and kwargs.get("mark_only"):
+        if (
+            metadata.get("processing_role") != "exact_detection"
+            or metadata.get("selection_status") != "pending"
+            or manifest["inputs"] != [kwargs["parent"].to_dict()]
+            or metadata.get("level") != "L1"
+        ):
+            raise ContractError("Fused selection expects an unselected Exact result bound to the source")
+        return result
+    if step == "normalize" and kwargs.get("phase") == "prepare":
+        if (
+            metadata.get("level") != "L1"
+            or metadata.get("normalization_order_status") != "pending"
+            or metadata.get("raw_parent_artifact_id") != kwargs["parent"].artifact_id
+            or metadata.get("eligible_for_training") is not False
+        ):
+            raise ContractError("Prepared source must bind its raw parent and await Source Exact and ordering")
+        return result
+    if (step == "dedup" and kwargs.get("fuzzy_only")) or (step == "decontam" and kwargs.get("attributes_only")):
+        role = "dedup_detection" if step == "dedup" else "decontamination_detection"
+        if (
+            metadata.get("level") != "L1"
+            or metadata.get("processing_role") != role
+            or metadata.get("selection_status") != "pending"
+            or metadata.get("eligible_for_training") is not False
+            or manifest["counts"]["data"] != pipeline.store.verify(kwargs["parent"])["counts"]["data"]
+        ):
+            message = "Independent detector must cover its entire unselected input"
+            raise ContractError(message)
+        return result
+    if step == "normalize":
+        from curator_pretrain.registry.l1_plan import require_ordered_source
+
+        require_ordered_source(
+            manifest, pipeline.config["resolved_domain_plan"]["source_l1"][kwargs["source"]["source_id"]]
+        )
     expected = "L0" if step == "ingest" else "L2" if step == "decontam" else "L1"
+    if step == "decontam" and getattr(pipeline, "scoped_evaluation", {}).get("status") == "partial":
+        expected = "L1"
+        if not metadata.get("diagnostic_only"):
+            msg = "Partial Eval can only return a diagnostic artifact"
+            raise ContractError(msg)
     if metadata.get("level") != expected or (
         step == "dedup"
         and (

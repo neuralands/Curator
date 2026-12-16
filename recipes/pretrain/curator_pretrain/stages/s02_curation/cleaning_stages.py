@@ -6,25 +6,13 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from nemo_curator.stages.base import ProcessingStage
-from nemo_curator.stages.text.modifiers.doc_modifier import DocumentModifier
 from nemo_curator.tasks import DocumentBatch
 
-from curator_pretrain.core.contracts import ContractError
 from curator_pretrain.core.labels import KEEP_FIELD
 from curator_pretrain.shared.arrow import _physical_table
-from curator_pretrain.stages.s01_normalize.source_adapter import limit_whitespace
+from curator_pretrain.stages.s01_normalize.cleaning import MarinWhitespaceModifier
 
-
-class MarinWhitespaceModifier(DocumentModifier):
-    def __init__(self, cap: int = 128):
-        super().__init__()
-        if not isinstance(cap, int) or isinstance(cap, bool) or cap < 1:
-            msg = "Whitespace cap must be a positive integer"
-            raise ContractError(msg)
-        self.cap = cap
-
-    def modify_document(self, text: str) -> str:
-        return limit_whitespace(text, self.cap)
+__all__ = ["ClearRuleSignals", "MarinWhitespaceModifier"]
 
 
 @dataclass

@@ -56,10 +56,10 @@ def _handoff_parsers(commands: argparse._SubParsersAction) -> None:
     execute = commands.add_parser("run-update", help="Execute the frozen current source set using verified step reuse")
     execute.add_argument("--config", type=Path, required=True)
     execute.add_argument("--previous-plan", type=Path)
-    execute.add_argument("--until", choices=["ingest", "normalize", "clean", "dedup", "decontam"], default="clean")
+    execute.add_argument("--until", choices=["ingest", "normalize", "clean", "dedup", "decontam"], default="normalize")
 
 
-def _parser() -> argparse.ArgumentParser:  # noqa: PLR0915
+def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="curator-pretrain")
     commands = parser.add_subparsers(dest="command", required=True)
     _handoff_parsers(commands)
@@ -72,6 +72,18 @@ def _parser() -> argparse.ArgumentParser:  # noqa: PLR0915
     )
     scale.add_argument("--config", type=Path, required=True)
     scale.add_argument(
+        "--profile-rows-per-file",
+        type=int,
+        default=0,
+        help="0 for footers, -1 for a census, N for the first N records/file",
+    )
+    scale.add_argument("--corpus-bytes", type=int, default=40_000_000_000_000)
+    scale.add_argument("--host-bytes", type=int, default=0)
+    scale.add_argument("--workers", type=int, default=1)
+    scale.add_argument("--host-peak-factor", type=float, default=0)
+    scale.add_argument("--device-free-bytes", type=int, default=0)
+    scale.add_argument("--device-peak-factor", type=float, default=0)
+    scale.add_argument(
         "--footer-workers", type=int, default=4, help="Concurrent footer reads, from 1 to 32; default 4"
     )
     scale.add_argument(
@@ -82,7 +94,9 @@ def _parser() -> argparse.ArgumentParser:  # noqa: PLR0915
         help="Check actual input files, schema, limits, policies and runtime requirements without launching jobs",
     )
     precheck.add_argument("--config", type=Path, required=True)
-    precheck.add_argument("--until", choices=["ingest", "normalize", "clean", "dedup", "decontam"], default="clean")
+    precheck.add_argument(
+        "--until", choices=["ingest", "normalize", "clean", "dedup", "decontam"], default=None, help="Defaults to dedup for Domain Test, decontam for Product, normalize for legacy"
+    )
     precheck.add_argument("--from-l0", action="append", default=[])
     precheck.add_argument("--from-l1", action="append", default=[])
     precheck.add_argument(
@@ -106,12 +120,15 @@ def _parser() -> argparse.ArgumentParser:  # noqa: PLR0915
     )
     run = commands.add_parser("run", help="Execute the NeMo-native L0/L1/dedup/decontam composition on Linux")
     run.add_argument("--config", type=Path, required=True)
-    run.add_argument("--until", choices=["ingest", "normalize", "clean", "dedup", "decontam"], default="clean")
+    run.add_argument("--until", choices=["ingest", "normalize", "clean", "dedup", "decontam"], default=None, help="Defaults to dedup for Domain Test, decontam for Product, normalize for legacy")
     run.add_argument("--from-l0", action="append", default=[], help="Normalize an existing raw L0 in a new run")
     run.add_argument("--resume-run-id")
     run.add_argument("--cache-mode", choices=["verified", "refresh", "off"])
     run.add_argument(
-        "--from-l1", action="append", default=[], help="Start cleaning from a sealed normalized L1 artifact ID"
+        "--from-l1",
+        action="append",
+        default=[],
+        help="Start deduplication and decontamination from a sealed domain-cleaned L1 artifact ID",
     )
     reference = commands.add_parser(
         "run-reference", help="Run the bounded CPU golden reference, not the main pipeline"
@@ -162,7 +179,12 @@ def _eval_parsers(commands: argparse._SubParsersAction) -> None:
     template.add_argument("--output", type=Path, required=True)
     check = commands.add_parser("eval-check", help="Check full union scope, actual Parquet bytes and counts")
     check.add_argument("--catalog", type=Path, default=DEFAULT_CATALOG)
-    check.add_argument("--manifest", required=True)
+    check.add_argument("--manifest")
+    from curator_pretrain.registry.domain_catalog import DOMAIN_KEYS
+
+    for command in (check, template):
+        command.add_argument("--config", type=Path, help="Resolved project config for domain Eval")
+        command.add_argument("--domain", choices=sorted(DOMAIN_KEYS))
 
 
 def _write_eval_template(args: argparse.Namespace) -> dict:
@@ -172,13 +194,40 @@ def _write_eval_template(args: argparse.Namespace) -> dict:
     if output.is_relative_to(REPOSITORY):
         msg = "Evaluation manifests and actual data belong outside the source repository"
         raise ValueError(msg)
+    from curator_pretrain.registry.domain_eval import preview
+
+    if args.domain and not args.config:
+        msg = "--domain needs --config with frozen evaluation policies"
+        raise ValueError(msg)
+    value = (
+        preview(load_config(args.config, check_files=False), args.domain)
+        if args.domain
+        else manifest_template(args.catalog)
+    )
     with output.open("x", encoding="utf-8") as stream:
-        json.dump(manifest_template(args.catalog), stream, ensure_ascii=False, indent=2)
+        json.dump(value, stream, ensure_ascii=False, indent=2)
         stream.write("\n")
     return {"path": str(output), "status": "draft_unmaterialized", "promotion_allowed": False}
 
 
 def _eval_check(args: argparse.Namespace) -> dict:
+    if args.domain:
+        from curator_pretrain.registry.domain_eval import resolve
+
+        if not args.config or args.manifest:
+            msg = "--domain needs --config with domain_manifests under asset_root"
+            raise ValueError(msg)
+        config = load_config(args.config, check_files=False)
+        checked = resolve(config, (args.domain,))
+        return {
+            "status": checked["status"],
+            "domain": args.domain,
+            "manifest_sha256": checked["manifest_sha256"],
+            "expected_targets": sorted(checked["origins"][args.domain]),
+            "loaded_targets": sorted({f["target_id"] for f in checked["files"]}),
+            "missing_targets": checked["missing_targets"],
+            "eligible_for_training": False,
+        }
     checked = check_eval_manifest(args.manifest, args.catalog)
     return {
         "status": "sealed_materials_checked",
@@ -197,6 +246,13 @@ def _pipeline_command(args: argparse.Namespace) -> dict:
     config = load_config(
         args.config, check_files=args.command != "plan" and not (fixed_l1 or fixed_l0), require_sources=not fixed_l1
     )
+    if config.get("pipeline_mode"):
+        from .plans import describe, target
+        if fixed_l1 or args.command=="run-reference":
+            raise ValueError("New plans accept certified L0 through plan, preflight and run")
+        if args.command=="plan":
+            return describe(config)
+        args.until=target(config,args.until)
     if args.command == "plan":
         return main_pipeline_plan(config, input_artifacts=fixed_l1, raw_artifacts=fixed_l0)
     if args.cache_mode is not None:
@@ -214,9 +270,10 @@ def _preflight_command(args: argparse.Namespace) -> dict:
     from curator_pretrain.orchestration.preflight import preflight
 
     config = load_config(args.config, check_files=not (args.from_l0 or args.from_l1), require_sources=not args.from_l1)
+    from .plans import target
     return preflight(
         config,
-        until=args.until,
+        until=target(config,args.until),
         raw_artifacts=args.from_l0,
         input_artifacts=args.from_l1,
         static_only=args.static_only,
@@ -251,16 +308,25 @@ def _command(args: argparse.Namespace) -> dict:
             args.scope,
             args.resume_run_id,
         ).run("ingest")
+    from curator_pretrain.registry.domain_eval import scope_report
+
     readers = {
-        "domain-plan": lambda: load_config(args.config, check_files=False, require_sources=False)[
-            "resolved_domain_plan"
-        ],
+        "domain-plan": lambda: scope_report(load_config(args.config, check_files=False, require_sources=False)),
         "environment-report": lambda: _environment_report(args),
         "model-defaults": lambda: model_choices(load_config(args.config, check_files=False, require_sources=False)),
         "status": lambda: ExecutionJournal.status(args.root, args.run_id),
         "cache-explain": lambda: explain_node(args.root, args.run_id, args.node_id),
         "scale-plan": lambda: scale_plan(
-            load_config(args.config), footer_workers=args.footer_workers, file_details=args.file_details
+            load_config(args.config),
+            footer_workers=args.footer_workers,
+            file_details=args.file_details,
+            rows_per_file=args.profile_rows_per_file,
+            corpus_bytes=args.corpus_bytes,
+            host_bytes=args.host_bytes,
+            workers=args.workers,
+            peak_factor=args.host_peak_factor,
+            device_bytes=args.device_free_bytes,
+            device_factor=args.device_peak_factor,
         ),
         "preflight": lambda: _preflight_command(args),
         "eval-catalog": lambda: catalog_status(args.catalog),

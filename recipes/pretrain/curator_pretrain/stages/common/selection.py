@@ -111,8 +111,16 @@ class TrackedSelectionStage(ProcessingStage[DocumentBatch, FileGroupTask]):
         batch = CleaningDecisionTap(context=decisions, reason_field=self.reason_field).process(batch)
         receipts = {}
         for channel, level_fn in (("data", self.retained_level_fn), ("rejected", self.rejected_level_fn)):
-            selected = Filter(filter_fn=bool, filter_field=KEEP_FIELD, invert=channel == "rejected").process(batch)
-            selected = Modify(modifier_fn=level_fn, input_fields="level").process(selected)
+            selected = Filter(
+                filter_fn=bool, filter_field=KEEP_FIELD, invert=channel == "rejected", preserve_arrow=True
+            ).process(batch)
+            # Modify the level alone. Physical source columns can themselves contain Pandas index names.
+            table = _physical_table(selected)
+            levels = DocumentBatch(data=table.select(["level"]), dataset_name=batch.dataset_name)
+            levels = Modify(modifier_fn=level_fn, input_fields="level").process(levels).to_pyarrow()["level"]
+            selected.data = table.set_column(
+                table.schema.get_field_index("level"), "level", levels.cast(table.schema.field("level").type)
+            )
             output_context = FragmentContext(
                 context.attempt_root, context.application_id, context.attempt_id, context.input_artifact_id, channel
             )
@@ -145,16 +153,22 @@ class CleaningDecisionTap(ProcessingStage[DocumentBatch, DocumentBatch]):
         return ["data"], []
 
     def process(self, batch: DocumentBatch) -> DocumentBatch:
+        table = _physical_table(batch)
+        fields = {*BASE_LABEL_FIELDS, KEEP_FIELD}
+        if self.reason_field:
+            fields.add(self.reason_field)
+        projection = table.select([key for key in table.column_names if key in fields])
+        parent = ArtifactRef(self.context.input_artifact_id, "", self.context.input_manifest_sha256)
         rows = [
             decision_record(
                 row,
-                ArtifactRef(self.context.input_artifact_id, "", self.context.input_manifest_sha256),
+                parent,
                 "keep" if row[KEEP_FIELD] else "reject",
                 row[self.reason_field]
                 if self.reason_field
                 else ("nonempty_text" if row[KEEP_FIELD] else "empty_text"),
             )
-            for row in _physical_table(batch).to_pylist()
+            for row in projection.to_pylist()
         ]
         receipt = write_native_fragment(
             self.context,

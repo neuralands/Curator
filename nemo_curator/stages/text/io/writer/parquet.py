@@ -45,6 +45,7 @@ class ParquetWriter(BaseWriter):
         schema: pa.Schema,
         row_group_size: int = 65536,
         target_buffer_bytes: int = 67108864,
+        record_batch_bytes: bool = False,
     ) -> int:
         """Consume bounded Arrow batches into one file, including empty streams.
 
@@ -66,7 +67,7 @@ class ParquetWriter(BaseWriter):
         if self.fields is not None:
             schema = pa.schema([schema.field(name) for name in self.fields], metadata=schema.metadata)
         _, fs_path = split_protocol(file_path)
-        count = 0
+        count = peak = 0
         with pq.ParquetWriter(fs_path, schema, filesystem=self.fs, **options) as writer:
             buffered, size = [], 0
             for value in batches:
@@ -81,8 +82,11 @@ class ParquetWriter(BaseWriter):
                 buffered.append(table)
                 size += table.nbytes
                 count += table.num_rows
+                peak = max(peak, size)
             if buffered:
                 writer.write_table(pa.concat_tables(buffered), row_group_size=row_group_size)
+            if record_batch_bytes:
+                writer.add_key_value_metadata({"nemo.max_written_batch_bytes": str(peak)})
         return count
 
     def write_data(self, task: DocumentBatch, file_path: str) -> None:

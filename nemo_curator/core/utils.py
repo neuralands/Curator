@@ -176,9 +176,9 @@ def init_cluster(  # noqa: PLR0913
                 '{"local_fs_capacity_threshold": 0.95, "object_spilling_config": "{ "type": "filesystem", "params": {"directory_path": "/tmp/ray_spill", "buffer_size": 1000000 } }"}',
             ]
         )
-    if num_gpus:
+    if num_gpus is not None:
         ray_command.extend(["--num-gpus", str(num_gpus)])
-    if num_cpus:
+    if num_cpus is not None:
         ray_command.extend(["--num-cpus", str(num_cpus)])
     if block:
         ray_command.extend(["--block"])

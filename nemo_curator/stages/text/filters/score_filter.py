@@ -17,6 +17,8 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 import pandas as pd
+import pyarrow as pa
+import pyarrow.compute as pc
 from loguru import logger
 
 from nemo_curator.backends.base import NodeInfo, WorkerMetadata
@@ -137,6 +139,7 @@ class Filter(ProcessingStage[DocumentBatch, DocumentBatch]):
         filter_field (str | list[str]): The field (or list of fields) to be passed into the filter function.
         invert (bool | list[bool]): Whether to invert the filter condition.
         verbose (bool): Log input and retained row counts for each non-empty batch.
+        preserve_arrow (bool): Filter complete boolean columns in Arrow, preserving all physical fields and types.
 
     """
 
@@ -145,6 +148,7 @@ class Filter(ProcessingStage[DocumentBatch, DocumentBatch]):
     invert: bool | list[bool] = False
     name: str = "filter_fn"
     verbose: bool = False
+    preserve_arrow: bool = False
 
     def __post_init__(self):
         self.name, self.filter_fn, self.filter_field, self.invert, _ = _validate_and_normalize_filters(
@@ -194,6 +198,25 @@ class Filter(ProcessingStage[DocumentBatch, DocumentBatch]):
             DocumentBatch: A batch with entries removed according to the filter
 
         """
+        if self.preserve_arrow:
+            table = batch.to_pyarrow()
+            if not len(table):
+                return batch
+            mask = None
+            for fn, field, invert in zip(self.filter_fn, self.filter_field, self.invert, strict=True):
+                column = table[field]
+                if fn is not bool or not pa.types.is_boolean(column.type) or column.null_count:
+                    msg = "Arrow mask filtering requires complete boolean fields and bool predicates"
+                    raise ValueError(msg)
+                selected = pc.invert(column) if invert else column
+                mask = selected if mask is None else pc.and_(mask, selected)
+            result = table.filter(mask)
+            if self.verbose:
+                logger.info("{} batch {} retained {}/{} rows", self.name, batch.task_id, len(result), len(table))
+            return DocumentBatch(
+                dataset_name=batch.dataset_name, data=result, _metadata=batch._metadata, _stage_perf=batch._stage_perf
+            )
+
         df = batch.to_pandas()
 
         if df.empty:

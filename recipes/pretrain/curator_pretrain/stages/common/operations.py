@@ -55,7 +55,7 @@ class DocumentOperations:
 
         return self._execute(name, parameters, (parent,), apply)
 
-    def _select(  # noqa: PLR0913
+    def _select(
         self,
         name: str,
         marked: ArtifactRef,
@@ -170,7 +170,7 @@ class DocumentOperations:
         )
         check()
 
-    def _merge(self, refs: tuple[ArtifactRef, ...]) -> ArtifactRef:
+    def _merge(self, refs: tuple[ArtifactRef, ...], *, comparison: dict | None = None) -> ArtifactRef:
         from nemo_curator.stages.text.modifiers.modifier import Modify
 
         def apply(snapshot: Snapshot) -> dict[str, Any]:
@@ -180,14 +180,9 @@ class DocumentOperations:
             from curator_pretrain.core.record_index import EvidenceIndex
 
             with EvidenceIndex(cache_kib=self.config["artifact_io"]["sqlite_cache_kib"]) as identities:
-                identities.add(
-                    "merged",
-                    (
-                        (row["trace_record_id"], "", None)
-                        for ref in refs
-                        for row in self.store.iter_rows(ref, columns=["trace_record_id"])
-                    ),
-                )
+                from curator_pretrain.registry.comparison_pool import occurrence_ids
+
+                identities.add("merged", occurrence_ids(self.store, refs))
             self._run_tasks(
                 snapshot,
                 self._artifact_tasks(refs),
@@ -210,7 +205,10 @@ class DocumentOperations:
 
         return self._execute(
             "nemo_merge_sources:" + digest([ref.artifact_id for ref in refs])[:16],
-            {"input_artifact_ids": [ref.artifact_id for ref in refs]},
+            {
+                "input_artifact_ids": [ref.artifact_id for ref in refs],
+                **({"comparison_pool": comparison} if comparison else {}),
+            },
             refs,
             apply,
         )

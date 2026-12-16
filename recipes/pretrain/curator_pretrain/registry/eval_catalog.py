@@ -424,6 +424,11 @@ def verify_frozen_eval(evaluation: object, proof_root: Path, frozen_files: dict[
     if not isinstance(evaluation, dict):
         msg = "L2 requires the actual evaluation configuration consumed by decontamination"
         raise ContractError(msg)
+    if evaluation.get("kind") == "domain_eval_union":
+        from curator_pretrain.registry.domain_eval import replay
+
+        replay(evaluation, proof_root, frozen_files)
+        return
     decoded = {}
     for name in ("eval_catalog", "eval_manifest"):
         frozen = frozen_files.get(name, {})

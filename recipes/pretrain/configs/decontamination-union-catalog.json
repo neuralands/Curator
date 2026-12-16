@@ -162,7 +162,7 @@
     {
       "id": "arc-challenge",
       "name": "ARC-Challenge",
-      "category": "General Text / Web",
+      "category": "General",
       "origin": [
         "Marin",
         "项目"
@@ -191,7 +191,7 @@
       ],
       "marin_reference_ids": [],
       "name": "C-Eval",
-      "category": "General Text / Web",
+      "category": "General",
       "requested_by_project": true,
       "requested_scope": "完整实际中文 eval split",
       "version_specified_by_user": null,
@@ -202,7 +202,7 @@
     {
       "id": "cmmlu",
       "name": "CMMLU",
-      "category": "General Text / Web",
+      "category": "General",
       "origin": [
         "Marin",
         "项目"
@@ -224,7 +224,7 @@
     {
       "id": "commonsenseqa",
       "name": "CommonsenseQA",
-      "category": "General Text / Web",
+      "category": "General",
       "origin": [
         "Marin",
         "项目"
@@ -246,7 +246,7 @@
     {
       "id": "gpqa-diamond",
       "name": "GPQA Diamond",
-      "category": "General Text / Web",
+      "category": "General",
       "origin": [
         "Marin",
         "项目"
@@ -277,7 +277,7 @@
       ],
       "marin_reference_ids": [],
       "name": "MMLU-Redux 2.0",
-      "category": "General Text / Web",
+      "category": "General",
       "requested_by_project": true,
       "requested_scope": "完整修订版题目；按题目与原 MMLU 对齐差异",
       "version_specified_by_user": "2.0",
@@ -288,7 +288,7 @@
     {
       "id": "triviaqa",
       "name": "TriviaQA",
-      "category": "General Text / Web",
+      "category": "General",
       "origin": [
         "Marin",
         "项目"
@@ -312,7 +312,7 @@
     {
       "id": "mmlu-pro",
       "name": "MMLU-Pro",
-      "category": "General Text / Web / Data Mix",
+      "category": "General / Data Mix",
       "origin": [
         "Marin",
         "项目"
@@ -344,7 +344,7 @@
       ],
       "marin_reference_ids": [],
       "name": "SuperGPQA",
-      "category": "General Text / Web / Data Mix",
+      "category": "General / Data Mix",
       "requested_by_project": true,
       "requested_scope": "完整实际 eval split；与 GPQA Diamond 分开登记",
       "version_specified_by_user": null,

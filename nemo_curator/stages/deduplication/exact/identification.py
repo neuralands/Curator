@@ -80,7 +80,7 @@ class ExactDuplicateIdentification(DeduplicationIO, ShuffleStage):
 
     name = "ExactDuplicateIds"
 
-    def __init__(  # noqa: PLR0913
+    def __init__(
         self,
         text_field: str,
         output_path: str,
@@ -180,15 +180,14 @@ class ExactDuplicateIdentification(DeduplicationIO, ShuffleStage):
     def outputs(self) -> tuple[list[str], list[str]]:
         return (["data"], [])
 
-    def _hash_and_insert(self, df: "cudf.DataFrame") -> None:
-        """Hash the text field and insert into the shuffle actor.
+    def hash_frame(self, df: "cudf.DataFrame") -> "cudf.DataFrame":
+        """Project the ordered IDs and exact keys for a local or shuffled group.
 
         Parameters
         ----------
         df
             DataFrame containing the id_field and text_field columns.
         """
-        self._check_actor_obj()
         hashed_df = df[list(dict.fromkeys([self.id_field, *self.order_fields]))].copy()
         if self.precomputed_hash_field is not None:
             if df[self.precomputed_hash_field].isna().any():
@@ -200,6 +199,11 @@ class ExactDuplicateIdentification(DeduplicationIO, ShuffleStage):
             if self.normalize_text:
                 text_for_hash = normalize_text(text_for_hash)
             hashed_df[EXACT_DUPLICATE_GROUP_FIELD] = text_for_hash.hash_values(method="md5")
+        return hashed_df
+
+    def _hash_and_insert(self, df: "cudf.DataFrame") -> None:
+        self._check_actor_obj()
+        hashed_df = self.hash_frame(df)
         self.output_columns = list(hashed_df.columns)
         self._actor_obj.insert_chunk(hashed_df, self.output_columns)
 
