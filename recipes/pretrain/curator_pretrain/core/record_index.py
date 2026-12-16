@@ -8,8 +8,6 @@ used; artifact publication remains the only transaction boundary.
 from __future__ import annotations
 
 import sqlite3
-import tempfile
-from pathlib import Path
 from typing import TYPE_CHECKING, Self
 
 from curator_pretrain.core.contracts import ContractError
@@ -23,20 +21,26 @@ class EvidenceIndex:
         self.cache_kib = cache_kib
 
     def __enter__(self) -> Self:
-        self.temporary = tempfile.TemporaryDirectory(prefix="curator-evidence-")
-        self.connection = sqlite3.connect(Path(self.temporary.name) / "index.sqlite")
-        for statement in (
-            "PRAGMA journal_mode=OFF",
-            "PRAGMA synchronous=OFF",
-            "PRAGMA temp_store=FILE",
-            "PRAGMA mmap_size=0",
-        ):
-            self.connection.execute(statement)
-        self.connection.execute(f"PRAGMA cache_size=-{int(self.cache_kib)}")
-        self.connection.execute(
-            "CREATE TABLE records (cohort TEXT, identity TEXT, row_hash TEXT, flag INTEGER, "
-            "PRIMARY KEY(cohort, identity)) WITHOUT ROWID"
-        )
+        # An empty filename creates a private, spillable SQLite database that
+        # SQLite itself disposes of on close. A caller-managed directory can
+        # still contain a deferred NFS unlink when the evidence check returns.
+        self.connection = sqlite3.connect("")
+        try:
+            for statement in (
+                "PRAGMA journal_mode=OFF",
+                "PRAGMA synchronous=OFF",
+                "PRAGMA temp_store=FILE",
+                "PRAGMA mmap_size=0",
+            ):
+                self.connection.execute(statement)
+            self.connection.execute(f"PRAGMA cache_size=-{int(self.cache_kib)}")
+            self.connection.execute(
+                "CREATE TABLE records (cohort TEXT, identity TEXT, row_hash TEXT, flag INTEGER, "
+                "PRIMARY KEY(cohort, identity)) WITHOUT ROWID"
+            )
+        except BaseException:
+            self.connection.close()
+            raise
         return self
 
     def add(self, cohort: str, records: Iterable[tuple[str, str, int | None]]) -> None:
@@ -83,4 +87,3 @@ class EvidenceIndex:
 
     def __exit__(self, *_: object) -> None:
         self.connection.close()
-        self.temporary.cleanup()

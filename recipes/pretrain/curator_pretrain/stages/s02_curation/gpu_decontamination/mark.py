@@ -74,11 +74,17 @@ def mark_batch(
     settings: GPUSettings,
     bloom: DeviceBloom | DeviceSelfMembership,
     drops: Callable[[str], cudf.Series],
+    *,
+    upload=None,
+    observation=None,
+    span_window=0,
 ) -> list[dict]:
     import cupy as cp
     import pyarrow as pa
 
-    features = DeviceFeatures(table["text"], settings)
+    features = DeviceFeatures(table["text"], settings, upload=upload, span_window=span_window)
+    if observation is not None:
+        observation["expanded_features"] += features.total
     if settings.mark_reduction != "bloom_first" or isinstance(bloom, DeviceSelfMembership):
         return _aggregate(table, policy, settings, bloom, drops, features)
 
@@ -94,7 +100,10 @@ def mark_batch(
     output = _clean(features.records)
     if len(positions):
         candidates = table.take(pa.array(positions, type=pa.int64()))
-        marked = _aggregate(candidates, policy, settings, bloom, drops, DeviceFeatures(candidates["text"], settings))
+        candidate_features = DeviceFeatures(candidates["text"], settings, upload=upload, span_window=span_window)
+        if observation is not None:
+            observation["expanded_features"] += candidate_features.total
+        marked = _aggregate(candidates, policy, settings, bloom, drops, candidate_features)
         for i, answer in zip(positions, marked, strict=True):
             output[i] = answer
     return output

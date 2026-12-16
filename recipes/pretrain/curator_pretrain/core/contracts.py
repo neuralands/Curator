@@ -29,7 +29,7 @@ LEVEL_REQUIRED_STATUSES = {
 }
 L3_ATTRIBUTE_COLUMNS = frozenset({"quality_score", "quality_bucket", "domain_id", "cluster_id", "embedding"})
 L3_REPRESENTATIONS = frozenset({"text", "tokenized"})
-DATA_TYPES = frozenset({"web", "code", "math", "synthetic", "long_context", "reasoning", "agentic", "other"})
+DATA_TYPES = frozenset({"general", "code", "math", "synthetic", "long_context", "reasoning", "agentic", "other"})
 PROTECTED_COLUMNS = frozenset(
     {
         "trace_record_id",
@@ -87,6 +87,22 @@ class ArtifactRef:
 
     def to_dict(self) -> dict[str, str]:
         return asdict(self)
+
+
+def canonical_label(value: str) -> str:
+    """Normalize the former domain spelling only at label boundaries, never in raw evidence."""
+    return "general" if isinstance(value, str) and value.casefold() in {"web", "general"} else value
+
+
+def canonical_data_types(values: list[str]) -> list[str]:
+    if not isinstance(values, list) or not all(isinstance(v, str) for v in values):
+        raise ContractError("Expected a data_types list of strings")
+    result = []
+    for value in values:
+        label = canonical_label(value)
+        if label != "general" or label not in result:
+            result.append(label)
+    return result
 
 
 def assert_level(level: str, data_types: list[str]) -> None:

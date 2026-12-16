@@ -95,7 +95,7 @@ def _parser() -> argparse.ArgumentParser:
     )
     precheck.add_argument("--config", type=Path, required=True)
     precheck.add_argument(
-        "--until", choices=["ingest", "normalize", "clean", "dedup", "decontam"], default="normalize"
+        "--until", choices=["ingest", "normalize", "clean", "dedup", "decontam"], default=None, help="Defaults to dedup for Domain Test, decontam for Product, normalize for legacy"
     )
     precheck.add_argument("--from-l0", action="append", default=[])
     precheck.add_argument("--from-l1", action="append", default=[])
@@ -120,7 +120,7 @@ def _parser() -> argparse.ArgumentParser:
     )
     run = commands.add_parser("run", help="Execute the NeMo-native L0/L1/dedup/decontam composition on Linux")
     run.add_argument("--config", type=Path, required=True)
-    run.add_argument("--until", choices=["ingest", "normalize", "clean", "dedup", "decontam"], default="normalize")
+    run.add_argument("--until", choices=["ingest", "normalize", "clean", "dedup", "decontam"], default=None, help="Defaults to dedup for Domain Test, decontam for Product, normalize for legacy")
     run.add_argument("--from-l0", action="append", default=[], help="Normalize an existing raw L0 in a new run")
     run.add_argument("--resume-run-id")
     run.add_argument("--cache-mode", choices=["verified", "refresh", "off"])
@@ -246,6 +246,13 @@ def _pipeline_command(args: argparse.Namespace) -> dict:
     config = load_config(
         args.config, check_files=args.command != "plan" and not (fixed_l1 or fixed_l0), require_sources=not fixed_l1
     )
+    if config.get("pipeline_mode"):
+        from .plans import describe, target
+        if fixed_l1 or args.command=="run-reference":
+            raise ValueError("New plans accept certified L0 through plan, preflight and run")
+        if args.command=="plan":
+            return describe(config)
+        args.until=target(config,args.until)
     if args.command == "plan":
         return main_pipeline_plan(config, input_artifacts=fixed_l1, raw_artifacts=fixed_l0)
     if args.cache_mode is not None:
@@ -263,9 +270,10 @@ def _preflight_command(args: argparse.Namespace) -> dict:
     from curator_pretrain.orchestration.preflight import preflight
 
     config = load_config(args.config, check_files=not (args.from_l0 or args.from_l1), require_sources=not args.from_l1)
+    from .plans import target
     return preflight(
         config,
-        until=args.until,
+        until=target(config,args.until),
         raw_artifacts=args.from_l0,
         input_artifacts=args.from_l1,
         static_only=args.static_only,

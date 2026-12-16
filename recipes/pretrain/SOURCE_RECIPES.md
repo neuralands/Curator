@@ -1,12 +1,18 @@
 # 来源配方：从 L0 构造正文，再进入 L1
 
+> **[第七版双入口](PIPELINES.md)**　[单域 Test](curator_pretrain/orchestration/domain_test/README.md) · [全局 Product](curator_pretrain/orchestration/product/README.md) · [验收](STREAMING_MATRIX.md)
+
+**先选来源契约**　源特有的字段检查、题答构造、仓库排序和消息渲染在来源层完成。通用域规则只读原始字段并处理派生正文。Test 先按上游主域圈定参选集合，两个入口都以最终正文重新建立内容指纹。无需再增加 Source Exact 过滤节点。
+
+下文标为「旧图」的内容仅供历史回放。新任务按第七版模板执行。
+
 > 新增适配器负责正文与来源有效性。已验收的标签随原记录继承，适配器无权修改主域。 [接入与验收](L0_L2.md)
 
 来源适配先决定如何构造正文；[Domain 配方](DOMAIN_RECIPES.md) 决定整条 L0–L2 方法。`data_types` 不是已执行某条来源/Domain 政策的证明；六域继承 Default，不改变现有来源例外的绑定范围。
 
 本轮执行范围是 **L0 → L2**，参考 Marin `e19b29901a8da95c5898d38973448ecf61509fa2` 的注册表实际调用分支。不下载示例数据，不把源码示例自动并入 Pool。来源标签采用项目规则；来源转换保留固定参考，公共 Dedup 使用 NeMo 原生、Decontam 保持固定 Marin 语义，新增适配明确记为项目扩展。
 
-**操作顺序：L0原件 → 原字段与位置 → 来源过滤/正文构造 → Marin normalize/内容ID/源内exact → 后续清洗 → 跨源Dedup → Eval去污 → L2。** 构造正文发生在正文非空检查和源内exact之前。相同题目、不同解法先分别形成完整正文，不能先按题目合并。
+**旧图**　**操作顺序：L0原件 → 原字段与位置 → 来源过滤/正文构造 → Marin normalize/内容ID/源内exact → 后续清洗 → 跨源Dedup → Eval去污 → L2。** 构造正文发生在正文非空检查和源内exact之前。相同题目、不同解法先分别形成完整正文，不能先按题目合并。
 
 先查[逐来源对照表](MARIN_SOURCE_INVENTORY.md)和[可加载配方](configs/sources/source-recipes.json)。表覆盖注册表全部292个来源，逐项给出实际factory/分支、参数位置、NeMo复用与缺口。**已配置、已接线、合成样本验证、真实语料/GPU验收是不同状态。** 配方文件中的wired只表示执行接线；不授予训练准入。
 
@@ -19,12 +25,12 @@
 | 新来源只有question/solution | 显式选择tagged_qa，或在仓库外复制catalog并发布修改字段/角色的新配方。它不要求Numina的有效性字段，也不自称该来源已经对应Marin注册项。 |
 | NuminaMath-1.5原始结构 | 绑定numina_math_transcript；要求problem/solution非空字符串，problem_is_valid和solution_is_valid都等于字符串Yes；按实际transcript分支构造并保留其辅助字段。不是重新证明数学正确性。 |
 | NuminaMath-TIR原始messages | 绑定numina_tir_transcript，检查角色和非空content并顺序渲染，保留正文中的代码/output。此分支不解析Python工具调用，也不要求每条assistant包含执行块；这些属于另一个chat分支。 |
-| Nemotron Code v1/v2 content | 自动组合content、sha1_git、bare=true、dedup_mode=none。只关闭源内exact，跨源exact和去污继续执行。 |
+| **旧图** Nemotron Code v1/v2 content | 自动组合content、sha1_git、bare=true、dedup_mode=none。只关闭源内exact，跨源exact和去污继续执行。 |
 | Stack v3仓库记录 | 绑定stack_repository；保留一仓库一文档，文件按(file_path,content_id)去重、目录块DFS排序，再拼Repository/File标题。不能直接str(files)，也不拆成独立文件样本。 |
 | 已支持的Agentic轨迹 | 按实际来源绑定terminal、SWE-ZERO、OpenHands、CoderForge、AgentTrove或Penfever配方。各自采用原分支的角色/工具/结果规则，不能按agentic大类互换。 |
 | 登记但unsupported的来源 | 可以封存L0；normalize会停止。先补相应的通用能力和配方，并取得验证证据，不能改名或改后缀绕过。跨记录拼页/拆分/合并须扩展父子关系契约。 |
 
-最短配置步骤：复制main.json到仓库外 → 填来源与原文件 → 选source_recipe/input_root → `components --config ...`检查展开的source_recipes → `preflight --config ... --until normalize` → `run --config ... --until normalize`。后续固定原Pool再运行dedup，完整实际eval封存后才运行decontam。命令、标签与检查入口见[主贡献指南](README.md)。
+**旧图**　最短配置步骤：复制main.json到仓库外 → 填来源与原文件 → 选source_recipe/input_root → `components --config ...`检查展开的source_recipes → `preflight --config ... --until normalize` → `run --config ... --until normalize`。后续固定原Pool再运行dedup，完整实际eval封存后才运行decontam。命令、标签与检查入口见[主贡献指南](README.md)。
 
 例如Numina原文件为`/personal/numina/data/train-00000.parquet`时，input_root填写`/personal/numina`；配方匹配的是`data/train-*.parquet`。input_root不是输出目录，不能把不相干文件改名成该模式来宣称来源正确。原件的实际来源、revision与SHA仍须交付。
 
@@ -42,7 +48,7 @@
 | `file_selection.include / exclude` | 大小写敏感glob列表；只接受匹配include且不匹配exclude的声明输入。不匹配时整次停止，不悄悄忽略文件。glob中的星号可跨目录，必须按给定upstream布局理解。 |
 | `file_selection.root_required / sources[].input_root` | 是否必须保留相对上游根目录，以及该根目录的绝对路径。封存清单保存relative_name；后续从固定L0执行也按封存名称验证，不能靠当前外部路径重新推断。 |
 
-公共 Dedup 使用 NeMo 原生24字符/20×13签名与 keep-one，Exact 为 MD5；去污保留 Marin 13-word/overlap0.5 及完整例外。有效参数从[阶段②](configs/stages/02-clean-dedup-decontam.json)加载，来源构造不会强制恢复旧 Marin 公共去重算法。L0→L2不做Qwen训练分词。
+第七版使用 NeMo 原生 24 字符、20×13 签名与域核验，Exact 为 MD5；去污保留 Marin 13-word/overlap0.5 及完整例外。有效参数从[阶段②](configs/stages/02-clean-dedup-decontam-cuda.json)加载，来源构造不会强制恢复旧 Marin 公共去重算法。L0→L2不做Qwen训练分词。
 
 ## 记录函数的参数和语义
 
@@ -77,7 +83,7 @@
 2. 优先复用Reader/BaseFileReader、NeMo多输入Modify、Score/Filter、ParquetWriter和已有提取组件。此处只是原记录到PreparedSourceRecord的薄函数及提交适配，不重建读取、调度或过滤框架。
 3. 新纯转换可注册source_prepare的ComponentSpec：具名factory返回NeMo Stage列表，参数均有定义；在extensions.modules显式导入跟踪目录内的注册模块。来源catalog引用该组件。全局extensions.source_prepare被拒绝，避免抹掉逐来源政策。
 4. 输入列trace_raw_payload、trace_raw_issue、trace_raw_locator保留原记录与位置；输出trace_source_prepared为PreparedSourceRecord(original,payload,issue)。Reader 冻结原始 cohort 的数量、顺序、定位、payload 和解析状态，Finalizer 重新核验；不能删行、重排、替换 original 或清除原解析错误。来源政策拒绝时给RecordIssue原因，主线保留完整证据。拆分/合并需先实现关系契约，不能伪装一对一。
-5. 同一冻结输入与Marin实际分支逐条比较正文、保留/排除和辅助字段，再跑实际NeMo Reader→Modify→Finalize→Score→Writer及追踪。Code还验证bare/源内exact例外；Math覆盖同题多解、短式/公式；Agentic覆盖多轮、tool参数与结果前缀。异常、空输入、未知字段和错误配置必须有明确结果。
+5. **旧图** 同一冻结输入与Marin实际分支逐条比较正文、保留/排除和辅助字段，再跑实际NeMo Reader→Modify→Finalize→Score→Writer及追踪。Code还验证bare/源内exact例外；Math覆盖同题多解、短式/公式；Agentic覆盖多轮、tool参数与结果前缀。异常、空输入、未知字段和错误配置必须有明确结果。
 6. 另取得默认CUDA exact/fuzzy、固定Pool/eval去污和必要规模证据。效果变化涉及的方法继续做配对Proxy/CPT；缺eval时等待。不额外把逐题证明、编译或任务回放设为所有L2的门槛。
 
 `inspect`查看完整配方、有效profile、Reader政策、文件SHA及输入依赖；`trace`按业务ID回到L0位置。rejected/errors/decisions/lineage均为Parquet。单纯出现_SUCCESS不等于已完成真实语料或训练准入验收。

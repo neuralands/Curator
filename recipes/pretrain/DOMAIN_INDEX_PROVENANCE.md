@@ -1,5 +1,11 @@
 # 域与索引的逐文档溯源接口
 
+> **[第七版双入口](PIPELINES.md)**　[单域 Test](curator_pretrain/orchestration/domain_test/README.md) · [全局 Product](curator_pretrain/orchestration/product/README.md) · [验收](STREAMING_MATRIX.md)
+
+**身份边界**　按永久 trace_record_id 与正文版本关联。trace_l0_record_id 是上游身份，trace_source_record_id 是原业务号。分区前缀分配的 int64 仅在绑定范围内有效。逻辑 L1 仍保留重复成员。正式 L2 是未评分、未聚类、未分词的 Parquet。
+
+下文标为「旧图」的内容仅供历史回放。新任务按第七版模板执行。
+
 本说明的domain/评分/tokenized属于L3及以后。L0–L2原生Dedup/GPU去污不提前生成这些属性，去污DF也不等于语义domain或quality。
 
 

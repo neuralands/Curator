@@ -1,5 +1,13 @@
 # DEFAULT L0–L2 配方
 
+## 第七版域贡献入口
+
+[单域 Test](../../orchestration/domain_test/README.md) · [Product](../../orchestration/product/README.md) · [共享接口](../../../DOMAIN_RECIPES.md)
+
+Default 提供共同参数。域负责人维护正文 Normalize、规则清洗和 Fuzzy 核验三处。域内不得覆盖 MinHash，规则变更附真重复、应保护、证据缺失各一例。Test 报告与 Product 诊断分开提交。
+
+若需新增函数，在本目录放置带 VERSION 的 `rules.py`，按需实现 normalize、clean、verify。域策略只裁定候选对，不能直接删除。以下旧配方中的源内筛选及域内建图仅用于历史入口。
+
 > 从已签发的 L0 记录读取唯一主域，辅助标签可多选。使用分片参数时按实际配方、输入版本与保护范围核对结果。 [接入与验收](../../../L0_L2.md)
 
 版本 `1`。基础模板不是第七个路由；共享算法只在 stages/ 与 NeMo 内实现。

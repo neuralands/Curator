@@ -1,5 +1,11 @@
 # NeMo 原生 L0–L2：资源、分片与规模验收
 
+> **[第七版双入口](PIPELINES.md)**　[单域 Test](curator_pretrain/orchestration/domain_test/README.md) · [全局 Product](curator_pretrain/orchestration/product/README.md) · [验收](STREAMING_MATRIX.md)
+
+**当前预算仍生效**　按行数、构造后 UTF-8 字节、单条峰值、行组、边和特征展开限流。保留有界缓存、按需溢写与重放。单卡 h02 和 c02 可选，详见[候选实现](curator_pretrain/streaming/candidates.py)。多卡或超出候选窗口回原生路径，须核对 fallback 事件。未做 40 TB 外推。
+
+下文标为「旧图」的内容仅供历史回放。新任务按第七版模板执行。
+
 > 主模板启用分片、受限预取和阶段级资源排队。分片版和兼容版必须分开计时。一次运行中分别核对分支等待、计算、写入与审计。 [接入与验收](L0_L2.md)
 
 当前以原生 NeMo 执行器、GPU MD5/MinHash/LSH/CC 为主；CPU 负责读取/来源构造/规则、追踪、紧凑 ID 索引及提交。Fuzzy 不再搬到 CPU 做 Marin 签名/containment。GPU 直读冻结 Parquet 的 text＋业务ID，关联紧凑数字ID后直接运行原生算子；不把整篇正文装进 SQLite JSON 再重写签名输入。
@@ -16,7 +22,7 @@
 
 ## 粒度与预算
 
-逻辑来源、原始文件、读取批、GPU任务、Normalize布局分区和产物分片是不同粒度。源内 Exact 覆盖完整来源，Global Exact 覆盖冻结候选＋参考的全部域，重分片不能缩成文件内比较。Normalize 最终按内容ID/trace排序；DF 固定该布局的文件顺序与前缀行。
+**旧图**　逻辑来源、原始文件、读取批、GPU任务、Normalize布局分区和产物分片是不同粒度。源内 Exact 覆盖完整来源，Global Exact 覆盖冻结候选＋参考的全部域，重分片不能缩成文件内比较。Normalize 最终按内容ID/trace排序；DF 固定该布局的文件顺序与前缀行。
 
 `execution.data_mode=bounded` 保留明确总记录/字节上限；`partitioned` 允许显式取消总准入配额，但不取消每批/每记录/磁盘配额。`parquet_batch_rows` 是每读批行数；`batch_decoded_bytes` 是解码/投影批预算；`partition_shard_rows` 是跟踪表目标行数。Native输入额外按投影 Parquet footer 估算分任务，实际 GPU 内存投影超预算明确失败，估算不构成显存保证；长记录必须单独核验，不截断。
 
@@ -26,7 +32,7 @@
 
 ## 六域协调与调度
 
-六域共用 DAG、Ray/Xenna 和任务恢复。`automation.max_ready_nodes` 控制协调器同时执行的就绪节点数，分片版为 3，有界版为 1。每个 worker 请求的资源由原生 Stage 或 Workflow 指定。`exact_first` 使用全局 Exact 的选择结果。实验政策 `independent` 在 Domain 清洗后分别求全局 Exact、源内 Exact 后的域内 Fuzzy、以及独立去污属性。域内 Fuzzy 的输入是正式 L1，三路属性在最终决定时汇合。调度时仍受原生工作流与显存资源约束。跨域代表、保护范围、热键、大连通分量、spill 与卡间通信分别验收。
+**旧图**　六域共用 DAG、Ray/Xenna 和任务恢复。`automation.max_ready_nodes` 控制协调器同时执行的就绪节点数，分片版为 3，有界版为 1。每个 worker 请求的资源由原生 Stage 或 Workflow 指定。`exact_first` 使用全局 Exact 的选择结果。实验政策 `independent` 在 Domain 清洗后分别求全局 Exact、源内 Exact 后的域内 Fuzzy、以及独立去污属性。域内 Fuzzy 的输入是正式 L1，三路属性在最终决定时汇合。调度时仍受原生工作流与显存资源约束。跨域代表、保护范围、热键、大连通分量、spill 与卡间通信分别验收。
 
 DF 采样绑定完整的 Normalize 祖先、原有逻辑分片顺序和各片前缀。重分片后需重新比较样本与判定。`automation.gpu_eval_material` 在有界版为 separate，分片版为 same_run。实验值 `same_run` 允许同次运行中使用相同实际 Eval 文件、参考验证政策、去污政策、读取批行数和有序 DF 来源的保护组复用已核验的 Bloom 与 DF 资产。每个域仍须提供自身封存授权，独立提交标签、决定和验收证据。多域共享一张卡时按现有资源调度排队。
 
@@ -71,7 +77,7 @@ L3/CLIMB后续仍复用 `infra/proxy_dispatch.py`：trial独立资源、排队�
 
 | 粒度 | 定义、用途与当前实现 |
 | --- | --- |
-| Marin 逻辑分区 | 同一来源的 normalize 输出布局。固定版本按原始文件总体积计算 `max(1, total_bytes // target_partition_bytes)`，其中默认 `target_partition_bytes=268435456` 字节；按内容 ID 分组、排序并执行来源内 exact。它影响后续 DF 的 shard/row 前缀采样，不能为了多占 CPU 改变。 |
+| **旧图** Marin 逻辑分区 | 同一来源的 normalize 输出布局。固定版本按原始文件总体积计算 `max(1, total_bytes // target_partition_bytes)`，其中默认 `target_partition_bytes=268435456` 字节；按内容 ID 分组、排序并执行来源内 exact。它影响后续 DF 的 shard/row 前缀采样，不能为了多占 CPU 改变。 |
 | 执行任务 | bounded 按完整文件；partitioned 将原始 Parquet row group 交给 NeMo 子任务，保留原 file/group/row locator。压缩或容器输入仍按完整原件顺序消费，不为每批反复解压。按工作量从大到小提交，输出按预声明顺序采纳；任务完成先后不决定 DF 布局。 |
 | 读批与 frame | 原生 `ParquetReaderStage.iter_file_batches` 控制行批，frame 另查解码字节预算。worker 内部串联既有 Modify/Score/Filter 等组件；一个任务所有 frame 成功并写齐必需 channel 后才有完整 receipt。frame 不单独进入 NeMo 调度器。 |
 
@@ -84,7 +90,7 @@ Parquet footer 的 `total_uncompressed_size` 是列编码未压缩字节数，�
 
 | 环节 | 原生复用与项目补充 | 当前边界 |
 | --- | --- | --- |
-| 来源接入/正文构造 | NeMo Reader、Modify 多输入、Score、Filter、Writer；具名来源函数和 profile 定义 Marin 分支。原字段定位先于转换，正文构造先于非空/内容 ID/源内 exact。 | 不支持的来源继续列在[来源对照](MARIN_SOURCE_INVENTORY.md)；仅支持一个开关不等于完整来源政策通过。 |
+| **旧图** 来源接入/正文构造 | NeMo Reader、Modify 多输入、Score、Filter、Writer；具名来源函数和 profile 定义 Marin 分支。原字段定位先于转换，正文构造先于非空/内容 ID/源内 exact。 | 不支持的来源继续列在[来源对照](MARIN_SOURCE_INVENTORY.md)；仅支持一个开关不等于完整来源政策通过。 |
 | 分区与排序 | NeMo 文件任务、原生 Arrow reader/writer；缺少的稳定 iterator 由外部 run/多轮 merge 薄层提供。P 和 router 逐字对照固定 Marin 的 `shard_keys`。正文与原始 JSON 使用 Arrow `large_string`。 | 当前每来源一个排序 worker，支持多 P；merge 依据实际最大行宽和同时打开的 run 数控制读批，避免把整个 row group 当单行宽度退化为逐行读取。未实现分布式 shuffle sort；不能把有界内存实现当作 TB 吞吐结论。原生内存中排序与新外部排序是两条明确路线。 |
 | Exact | 原生 `ExactDeduplicationWorkflow` 的预计算 XXH3/排名接口。partitioned 仅传键和排名；occurrence → 来源/正文分片的映射留在 attempt 的磁盘索引。 | 两次 Exact 范围不同；全局优先级是来源、normalized shard/row。源内 trace tie 是项目确定性补充，上游同 ID tie 未承诺全环境一致。 |
 | Fuzzy | 复用原生 NeMo MinHash/LSH 生命周期、shuffle 与 connected components，实际特征内核为 pinned dupekit；按完整簇调用 Marin containment。 | 超出已支持簇上限仍失败，不当 singleton；原生 shuffle/显存配置仍由 NeMo 管理，GPU/大簇需实测。 |

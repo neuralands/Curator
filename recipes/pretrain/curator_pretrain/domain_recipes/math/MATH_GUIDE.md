@@ -1,5 +1,15 @@
 # MATH L0–L2 配方
 
+## 第七版域贡献入口
+
+[单域 Test](../../orchestration/domain_test/README.md) · [Product](../../orchestration/product/README.md) · [共享接口](../../../DOMAIN_RECIPES.md)
+
+1. **Normalize 和清洗**　检查题答分列、短题、公式和 LaTeX 边界。Numina 的有效性字段仅对登记来源启用。作用域选 `test_domain=math`。先按同一 L0 复核正文和标签，再看域内 Exact 和 Fuzzy。
+2. **核验**　[参数](math_parameters.json) 中 `verification.compare_if_present` 默认比较 `problem`、`question`、`solution`、`answer`。两侧都缺失时此项不适用，单侧缺失须复核，值不同则拒绝本对。若业务必须有该证据，配置 `protect_fields`，同时补充定义。纯正文无法保证识别语义差异。
+3. **正反例**　相同题解，与 tan(60°) 和 tan(93°)、同题不同解。保留原 problem、solution 字段。分别记录召回、拟删方向、保留理由和证据缺失。到 Product 验证加入其他域时的变化。
+
+若需新增函数，在本目录放置带 VERSION 的 `rules.py`，按需实现 normalize、clean、verify。域策略只裁定候选对，不能直接删除。以下旧配方中的源内筛选及域内建图仅用于历史入口。
+
 > 从已签发的 L0 记录读取唯一主域，辅助标签可多选。使用分片参数时按实际配方、输入版本与保护范围核对结果。 [接入与验收](../../../L0_L2.md)
 
 版本 `1`。题答与公式仅按选定来源适配处理；Numina 的有效性字段不能套给其他来源。

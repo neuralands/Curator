@@ -1,5 +1,11 @@
 # Eval 目录、实际材料与 verifier
 
+> **[第七版双入口](PIPELINES.md)**　[单域 Test](curator_pretrain/orchestration/domain_test/README.md) · [全局 Product](curator_pretrain/orchestration/product/README.md) · [验收](STREAMING_MATRIX.md)
+
+**接入范围**　Test 无需评测资源。Product 必须区分目录、已物化保护正文、partial 和 sealed。原件保留原格式，参考表用 Parquet，独立于训练池。按域绑定后逐项检查版本、split、逻辑记录和校验和。partial 仅支持获准诊断。
+
+下文标为「旧图」的内容仅供历史回放。新任务按第七版模板执行。
+
 新运行使用[域级 Manifest 2.3 的封存步骤](POOL_EVAL.md#各域怎样封存-eval)。公共与专项按规范 ID 合并，域负责人提供文件及覆盖报告，验收读取实际 Parquet。总目录的原件与准备好的参考表可由各域共同引用。
 
 域清单继承公共必选项。单路线消费本域的公共及专项集合，跨域代表按实际成员合并保护。共享资产需匹配 Eval、特征、固定 DF 来源和代码身份。

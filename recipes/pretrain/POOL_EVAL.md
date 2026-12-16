@@ -1,15 +1,25 @@
 # 从封存 L0 到分域 L2
 
+> **[第七版双入口](PIPELINES.md)**　[单域 Test](curator_pretrain/orchestration/domain_test/README.md) · [全局 Product](curator_pretrain/orchestration/product/README.md) · [验收](STREAMING_MATRIX.md)
+
+**授权范围**　Test 只读选定 L0，不建 Pool，不加载 Eval。Product 冻结候选与已有参考，跨域一次 Exact 和一次 Fuzzy。全局去污按公共及各适用专项独立验收，不能用一域阴性代替联合保护。旧参考只能在能还原原 DF 贡献时复用，参考不重复发布。
+
+下文标为「旧图」的内容仅供历史回放。新任务按第七版模板执行。
+
 数据贡献者先运行 `curator-pretrain domain-plan --config run.json`。核对来源、L0 标签版本、每条路线的清洗配方、比较成员和各域预期 Eval。计划里的 `declared_files_for` 表示文件已登记。读取并校验实际材料用 `eval-check`。
+
+## General 域的 Eval 封存
+
+新清单使用 `domain="general"`，在 `evaluation.domain_manifests.general` 填写版本化相对路径。[General 配方](curator_pretrain/domain_recipes/general/general_eval.json) 保留原有评测目标及草案状态。修改标签后，[联合目录](configs/decontamination-union-catalog.json) 的文件摘要也会改变。使用新版目录的所有域都要重新核对目录和目标摘要并封存。已有快照保留原始凭证，不可仅修改文件名或摘要跳过校验。
 
 ## 从 L0 确定路线
 
-已有 L0 使用 `run --config run.json --from-l0 <id> --until normalize`。每个原件保留上游字节、SHA-256、单独标签文件及其总目录。v2 输入在来源配置的 `l0_labels` 中填写 `annotation_root`、`policy_sha256`、`declaration_profile_sha256`、`label_revision` 和 `certificates`。每个证书给出相对路径 `path` 和 SHA-256，分别绑定原件的来源、revision、快照、相对名、字节数和摘要。执行时按原记录定位查询实际标签。旧 v1 来源声明仅供历史复核，不能进入当前主线。
+**旧图**　已有 L0 使用 `run --config run.json --from-l0 <id> --until normalize`。每个原件保留上游字节、SHA-256、单独标签文件及其总目录。v2 输入在来源配置的 `l0_labels` 中填写 `annotation_root`、`policy_sha256`、`declaration_profile_sha256`、`label_revision` 和 `certificates`。每个证书给出相对路径 `path` 和 SHA-256，分别绑定原件的来源、revision、快照、相对名、字节数和摘要。执行时按原记录定位查询实际标签。旧 v1 来源声明仅供历史复核，不能进入当前主线。
 
 | 已验收的原始记录 | 处理与追溯 |
 | --- | --- |
 | `primary_domain=["math"]`，同时有多个 `data_types` | 用 Math 配方。辅助类型和元数据随原记录标签保留。 |
-| 同一文件的部分记录为 Code，其他为 Web | 使用各行自己的标签。来源构造、源内去重和 DF 仍按逻辑来源组织。 |
+| **旧图** 同一文件的部分记录为 Code，其他为 General | 使用各行自己的标签。来源构造、源内去重和 DF 仍按逻辑来源组织。 |
 | 主域超过一个或主域未知 | 停在输入验证并报告位置，由下载端修订。跨域 Exact 的保护范围按不同记录合并。 |
 | 空域或无法关联证书 | 查看原定位、证书版本及缺口。正文需要审定。元数据的 `not_applicable` 在证据中登记。 |
 
@@ -25,7 +35,7 @@
 | `domain_routing.fuzzy_scope` | `pool` 在本次兼容域间比较，`domain` 在每域比较。Global Exact 始终覆盖冻结的候选及历史成员。来源级 Fuzzy 保留继续接受 Exact 和去污。 |
 | `domain_routing.exact_protection` | 默认 `pending_review`。代表继承其他域的保护要求时等待专项政策决定。显式选择 `union` 后按全部成员的域并集匹配。生产采用前须审定；诊断可比较两种策略。 |
 
-比较清单记录每个成员的角色、顺序、完整 ArtifactRef、来源/版本、行数、配方和去重参数，绑定 Global Exact 的真实输入。正文可在各域独立保存。已发布的历史版本保留原引用。
+**旧图**　比较清单记录每个成员的角色、顺序、完整 ArtifactRef、来源/版本、行数、配方和去重参数，绑定 Global Exact 的真实输入。正文可在各域独立保存。已发布的历史版本保留原引用。
 
 ## 各域怎样封存 Eval
 
@@ -38,11 +48,11 @@
 
 ## 单独生成 Exact、Fuzzy 和去污属性
 
-默认 `exact_first` 从各来源已排序的正式 L1 开始，先按冻结的比较池筛选全局 Exact 代表，再做 Fuzzy 筛选和分组去污。要评估先做筛选带来的差异，请从同一份封存 L0 启动三分支诊断。在已有运行配置中逐项修改以下字段，保留原有来源、历史成员和各域 Eval 清单。
+**旧图**　默认 `exact_first` 从各来源已排序的正式 L1 开始，先按冻结的比较池筛选全局 Exact 代表，再做 Fuzzy 筛选和分组去污。要评估先做筛选带来的差异，请从同一份封存 L0 启动三分支诊断。在已有运行配置中逐项修改以下字段，保留原有来源、历史成员和各域 Eval 清单。
 
 | 字段 | 默认模板 | 三分支对照 |
 | --- | --- | --- |
-| `domain_routing.decision_order` | `exact_first` | `independent` 分别计算三类属性，最后合流 |
+| **旧图** `domain_routing.decision_order` | `exact_first` | `independent` 分别计算三类属性，最后合流 |
 | `domain_routing.fuzzy_scope` | `pool` | `domain` 每个域消费自己的来源 L1 和历史成员 |
 | `evaluation.mode` | `release` | `diagnostic` 只生成诊断结果 |
 
@@ -80,7 +90,7 @@ flowchart TD
     join --> out["L1 诊断分片、排除原因、代表、逐文件标签与血缘"]
 ```
 
-全局 Exact 和源内 Exact 共用最终正文的 MD5。域内 Fuzzy 不等全局 Exact 筛选。去污等待 `prepared.merge` 提供候选和历史正文，也等待 `merge` 定位正式 L1 的冻结 DF 基线。跨域保护可能触发额外的联合匹配。
+**旧图**　全局 Exact 和源内 Exact 共用最终正文的 MD5。域内 Fuzzy 不等全局 Exact 筛选。去污等待 `prepared.merge` 提供候选和历史正文，也等待 `merge` 定位正式 L1 的冻结 DF 基线。跨域保护可能触发额外的联合匹配。
 
 来源内禁用 Exact 的配方沿用其保留策略。跨域 Exact 代表携带组内保护域，默认 `exact_protection=pending_review`。受影响域缺材料、跨分支代表失效或多路线结论不同，查看决定表的 `trace_decision_status`、`trace_decision_reasons` 和 `trace_resolved_representative`。正式 L2 继续使用已批准的链路和全部封存材料。图中箭头表示数据依赖。同一驱动内的原生分布式调用共用 Ray 会话锁，各阶段可使用已分配的多张卡。双卡同阶段与不同阶段的对照方法见[规模验收](SCALING.md#单卡与双卡怎样验收)。
 
@@ -88,4 +98,4 @@ flowchart TD
 
 先检查运行结果的 `domain_results`、`protection_groups`、`nodes`，再核对每个视图的 Manifest、逐文件标签、`decisions`、`rejected` 和 `lineage`。一个域的材料缺失时，已完成的无依赖域仍返回可复核的引用。跨域 Exact 代表按记录需要的全部域匹配；依赖域未就绪时保留其等待状态。只有所有目标都完成才能将整次发布报告为完成。
 
-固定源和分片布局后，DF 使用规范化参考视图。改变 Domain 正文清洗时，DF 另取同一 L0、源内 Exact 和固定排序下的基线视图。变更某域专项材料时，复用可验证的 L1 和比较证据，重新计算依赖该域的保护组。变更公共材料时重验全部依赖域。重新发布产生新引用，正式 L2 保持无评分、无聚类、未做训练分词。
+**旧图**　固定源和分片布局后，DF 使用规范化参考视图。改变 Domain 正文清洗时，DF 另取同一 L0、源内 Exact 和固定排序下的基线视图。变更某域专项材料时，复用可验证的 L1 和比较证据，重新计算依赖该域的保护组。变更公共材料时重验全部依赖域。重新发布产生新引用，正式 L2 保持无评分、无聚类、未做训练分词。

@@ -1,12 +1,12 @@
 # 从 L0 开始：先读这一页
 
-> **主线必填 input_root 和 l0_labels。** 先准备上游原件及证书。来源声明和旧标签表都不能单独完成接入。 [接入与验收](L0_L2.md)
+> **[第七版双入口](PIPELINES.md)**　[单域 Test](curator_pretrain/orchestration/domain_test/README.md) · [全局 Product](curator_pretrain/orchestration/product/README.md) · [验收](STREAMING_MATRIX.md)
 
-先按[从 L0 到分域 L2](POOL_EVAL.md)核对原件、记录标签、比较范围和 Eval，再选[域配方](DOMAIN_RECIPES.md)与[正文构造](SOURCE_RECIPES.md)。已有 L0 可直接 `--from-l0`。
+**第一次使用**　复制 [Test 模板](configs/pipelines/domain_test.json)，填写来源、revision、原件根目录、文件和 L0 证书，选择唯一 test_domain。先执行 `curator-pretrain plan --config run.json`，再用相同配置执行 `preflight` 和 `run`。需要跨域比较时改用独立的 [Product 模板](configs/pipelines/product.json)。两套配置不要共用恢复目录。
 
-**先确认这次走哪条路线。** 运行 `curator-pretrain plan --config run.json`，查看 `decision_order`、`fuzzy_scope` 和 `eval_mode`。正式发布走默认 `exact_first`。[三分支诊断](POOL_EVAL.md#单独生成-exactfuzzy-和去污属性) 使用 `independent`、`domain`、`diagnostic`，运行至 `decontam` 也只生成 L1 诊断结果。
+新入口直接使用配置决定终点。Test 不提供 Eval，Product 诊断也保留正式图的保护检查。复制模板后先核对 [L0 文件与标签](FILE_LABELS.md)。
 
-当前 L0–L2 使用 NeMo 原生去重，Marin 来源转换参考与等价去污，项目负责标签/追溯。**已有封存 L0 直接引用，跳过重复封存**；源内 Exact 留在 L1，完整去重去污后才是 L2。
+下文标为「旧图」的内容仅供历史回放。新任务按第七版模板执行。
 
 准备修改配置或代码时，先查 [贡献入口与现有文件](README.md#contribution-locations)；已落地的目录职责与维护位置见 [仓库设计说明](REPOSITORY_DESIGN.md)。数据、组件和 Infra 贡献各有路线，登记组件不等于主线已经执行。
 
@@ -20,40 +20,23 @@ Infra 支撑各阶段的工程执行；业务步骤由 orchestration 编排，�
 
 ## 先判断输入是否在当前支持范围
 
-| 项目 | 当前要求 | 不满足时怎么做 |
-| --- | --- | --- |
-| 原始格式 | L0 原样保留 JSONL、WARC、Parquet、压缩包等上游格式与字节，附来源、版本和 SHA-256 | `--until ingest` 不解析记录、不解压、不要求正文列；不能把提取正文或 Parquet binary 包装当作上游原件。 |
-| 归一化格式 | 支持Parquet、JSONL/NDJSON、JSON、HTML/text、WARC/ARC，含gzip/bz2/xz/zstd及ZIP/TAR，归一化为Parquet L1 | 使用所需NeMo可选依赖与[Reader边界](parameters/01-normalize.md)；PDF/OCR、未知格式先封存L0，不能改后缀绕过。 |
-| 输入正文 | 先按[来源配方](SOURCE_RECIPES.md)选择现成正文、题答、消息或仓库构造；原 ID 可缺失，位置追踪必须存在 | 构造在非空、内容 ID 和源内 exact 之前；现成标量正文按 Marin 转换。不要把结构化列表直接 str()，也不要把 Numina 专有有效性字段套到所有 Math 数据。 |
-| 规模 | 有界版 bounded：5000 条/64MiB 总量，记录最多100000；大输入工程候选选择 partitioned 阶段①文件 | partitioned 已接线原 row-group 任务、有界 frame、多 P、磁盘索引和逐片属性关联；单文件 Reader、frame、scratch 预算仍执行。单来源排序仍为一个 worker，真实 GPU/大簇及目标规模未验收；先查 SCALING，不能只放宽旧总量或独立去重后拼接。 |
-| 环境 | 正式运行需要 Linux、同一 fork 的 NeMo 和 recipe；默认源内 exact 需要 CUDA/RAPIDS | `preflight --static-only` 可在其他平台查文件/配置，但不替代正式运行。不要改平台检测或换 CPU 引擎冒充主线。 |
-| 数据位置 | 原件、配置、tracking_root、报告和模型均在源码仓库外；默认输出到个人持久盘 | `team/Data` 及其后代/别名默认只读；写入具体团队产物须有当前持续任务中的明确授权，不能用试写探测权限。个人目录不覆盖旧产物。 |
-| Eval | `evaluation.mode` 为 `release` 或 `diagnostic`；`eval-check --config run.json --domain math` 验证实际数据 | 缺专项时检查关联域和共享代表；其他无依赖域可完成。 |
+新任务使用已获准的 L0 证书。文件级继承只适用于已证明同质的文件。混域文件按获准的映射或记录证据处理。证书必须精确覆盖原件，保留相对路径、版本、大小和 SHA-256。每条有效记录只有一个主域。没有证书或标签冲突时先让下载端修正，不能从目录名推断。详见[标签与拒绝](FILE_LABELS.md)。
+
+L0 保留原件。按[Reader 契约](parameters/01-normalize.md)和[来源配方](SOURCE_RECIPES.md)核对格式、字段与记录边界。先构造正文，再按域做归一化和规则清洗。不要把列表直接转成字符串。清洗后的逻辑 L1 保留全部有效出现，仅提交窄索引和血缘，正式 L1 正文和标签读写应为零。原件读取、临时溢写和恢复重读另计。
 
 ## 用已有环境执行五步
 
-1. 按[统一环境指南](ENVIRONMENT.md)使用同一 fork 的 Linux 环境和冻结锁；完整去重选择 cuda13，CPU去污保留cpu_reference。不安装Jupyter、不追加all/vLLM。先检查 environment-report，再按实际停止点 preflight；CUDA后端已有H100合成集成证据，运行范围及剩余门槛见[GPU去污说明](GPU_DECONTAMINATION.md)。
-2. 将 [configs/main.json](configs/main.json) 复制到仓库外，如 `/absolute/path/my-run.json`。填写 `tracking_root` 和每个来源的 `source_id/revision/files/text_field/id_field/language/data_types/processing_profile`；定义与例子见[参数说明](PARAMETERS.md#配置选择与来源差异)。`files` 使用实际上游原文件路径，不能照抄占位路径；只封存时不要求这些文件已经是 Parquet。
-3. 查看[四阶段参数文件及定义](PARAMETERS.md#每个阶段从哪个文件开始)，按需复制到仓库外并在stage_parameters选择。每阶段参数都须审查；来源差异用profile/reader覆盖，不能在算法中按路径特判。选择版本化处理政策。首次接入使用默认具名 profile（当前名称 marin_default@3，算法已为 NeMo 原生；名称保留来源配置兼容）；它不会自动启用下面的启发式过滤。需要额外规则时，在 `extensions.rules` 选择已登记组件，并明确适用语种和类型。
-4. 先查参数与真实输入，再运行：
+1. 核对[统一环境](ENVIRONMENT.md)、NeMo、Ray 和 CUDA，选择可用的 GPU。服务端运行目录和临时文件都放个人空间。
+2. 复制一个模板，填写[来源与证书](L0_L2.md)。选择单域 Test 时只设一个 `test_domain`，不填 Eval。Product 先选诊断，填写真实参考列表和 Eval 范围。两套模板都固定 `logical-l1-v2`。
+3. 在安装好本仓库入口的环境执行以下命令，检查计划、证书与预算。静态检查可另加 `--static-only`，它不启动 Ray。
 
-```bash
-python -m curator_pretrain components --config /absolute/path/my-run.json
-python -m curator_pretrain preflight --config /absolute/path/my-run.json --until normalize
-python -m curator_pretrain run --config /absolute/path/my-run.json --until normalize
+```sh
+curator-pretrain plan --config run.json
+curator-pretrain preflight --config run.json
 ```
 
-5. 从返回的 ArtifactRef 用 `inspect` 核对 manifest，用 `trace` 回溯保留/排除记录。检查全部 `data/rejected/errors/decisions/lineage`；输出都是 Parquet。确认保留数、排除数、错误数和来源范围，交付固定引用。具体命令见[结果检查](README.md#a5-检查产物与回溯记录)。
-
-下载端材料按 [接入契约](L0_L2.md) 填写。status 与 cache-explain 解释节点和复用原因。只有参数、输入和代码均未变时才可恢复。
-
-默认模型及 tokenizer 已固定在阶段③④文件；`python -m curator_pretrain model-defaults --config /absolute/path/my-run.json` 可只读查看实际选择。允许贡献者覆盖，不能直接使用浮动 main；更换 Qwen token 资产时同时修改长度计数和正式分词配置。模型文件的实际 SHA、政策、Eval 和数据路径仍须核实，不能把默认模型配置当作运行验收。
-
-上述 normalize 命令适用于已接线的文本Reader；HTML/WARC复用NeMo提取器，压缩和容器记录保留可重放的原件定位。主模板选用 partitioned；大输入工程路线选择 [partitioned 阶段①文件](configs/stages/01-normalize-partitioned.json)，先读 [SCALING](SCALING.md) 的单文件预算、单来源排序和实际 GPU/规模边界。未知格式停在 ingest，不改写或改后缀。
-
-`preflight` 在 `ingest` 只检查原文件位置和物理字节预算，不解压、不解析记录；`normalize` 起检查 Parquet metadata/正文列，JSONL、压缩和容器等按阶段① `execution.preflight_sample_records_per_file`（默认128条/文件）做前缀探测。触及上限时 `rows_exact=false`，正式 Reader 仍检查全部记录。它还检查冻结输入、参考范围、规则参数和可发现的运行依赖，不启动 Ray、不下载模型、不授予训练资格。`selected_rule_policy` 显示实际选择；`effective_rule_filters` 展开内置规则参数，自定义组件依其自身定义校验。`--static-only` 跳过运行环境要求，成功也不表示可以在本机执行主线。输出有 `errors` 时退出码为 2，禁止继续；`static_checks_passed` 只说明所列前置检查通过，不代表 GPU、NFS 或逐条内容已经验收。
-
-**已有L0优先 `--from-l0`，不要重新复制封存。** 只封存原件可用 `--until ingest`；重新 normalize 已封存原件用 `--from-l0 <artifact_id> --until normalize`，修改清洗方法也从同一 L0 重新派生 L1。同一 L0/L1 的 A/B 必须另建派生版本；旧快照不改写。`--resume-run-id` 只用于代码、依赖、全部参数及输入完全相同的恢复，换规则不能 resume 旧实验。
+4. 预检通过后执行 `curator-pretrain run --config run.json`。Test 自动停在域内报告，Product 运行至去污合流。不要传旧图的物理 L1 参数。
+5. 检查拒绝和域外记录、父清单、逐对证据、实际保护范围与未决数量。核对 `eligible_for_training` 和 `formal_l2_satisfied`。仅在输入、代码、执行计划、证书与配置均未改变时使用原运行 ID 恢复。新方案另用独立目录。
 
 ## 如何增加 rule-based 过滤
 
@@ -63,15 +46,15 @@ python -m curator_pretrain run --config /absolute/path/my-run.json --until norma
 "rules": {"name": "nemo_heuristic_rules", "version": "1", "parameters": {
   "filters": [
     {"name": "word_count", "parameters": {"min_words": 50, "max_words": 100000, "lang": "en"},
-     "apply_to": {"languages": ["en"], "data_types": ["web"]}},
+     "apply_to": {"languages": ["en"], "data_types": ["general"]}},
     {"name": "repeated_lines", "parameters": {"max_repeated_line_fraction": 0.7},
-     "apply_to": {"data_types": ["web"]}}
+     "apply_to": {"data_types": ["general"]}}
   ]}}
 ```
 
 执行顺序是 **Cleaner → 全部 after_clean 改写 → 原生规则评分 → 每条适用规则判定 → 主线统一保留/排除**。任何适用规则失败即排除，但保留全部规则分数与失败原因，不在工厂里直接丢行。未适用的规则标为 skipped；没有任何适用规则时只通过非空检查，不能称为通过了那些未执行的规则。重新清洗会清除旧的规则信号，再计算当前规则。
 
-每条规则可用 `id` 声明唯一身份，省略时使用 `name`；同类规则用于不同语种时必须填不同 `id`。`parameters` 只能使用[参数表](PARAMETERS.md#可选-rule-based-过滤原生-nemo-规则)列出的键；默认值会记录在有效配置中。`apply_to.languages` 与 `apply_to.data_types` 两个条件同时满足才应用；每个列表内部为任一匹配，未写某一条件表示不限制。多类型记录只要有一项匹配即适用，不能把 `web+math` 当成“只含 web”。语种未知时不匹配显式语种范围。
+每条规则可用 `id` 声明唯一身份，省略时使用 `name`；同类规则用于不同语种时必须填不同 `id`。`parameters` 只能使用[参数表](PARAMETERS.md#可选-rule-based-过滤原生-nemo-规则)列出的键；默认值会记录在有效配置中。`apply_to.languages` 与 `apply_to.data_types` 两个条件同时满足才应用；每个列表内部为任一匹配，未写某一条件表示不限制。多类型记录只要有一项匹配即适用，不能把 `general+math` 当成“只含 general”。语种未知时不匹配显式语种范围。
 
 逐条 `trace_rule_score_<i>` 保存第 i 条原生规则统计，`trace_rule_pass_<i>` 保存该规则阈值判断；**最终是否适用**以 `trace_rule_decision` 为准，其中保存 `keep/reason_code/failed_rules/skipped_rules/evaluated_rules`。i 从 0 开始对应本轮 `filters` 顺序。这些是清洗统计，不是 L3 quality score，不授予 L3。完整阈值、规则身份和适用范围保存于本轮配置、操作参数及 `rule_policy`。
 

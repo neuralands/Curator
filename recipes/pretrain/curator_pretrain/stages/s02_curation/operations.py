@@ -404,6 +404,7 @@ class CurationOperations:
                     snapshot.work / "eval-index",
                     policy,
                     self._executor(),
+                    session=self.native_session,
                     batch_rows=reference_batch_rows,
                 )
             samples = normalized_df_sample(self.store, df_sources, policy["common_features"]["global_sample_docs"])

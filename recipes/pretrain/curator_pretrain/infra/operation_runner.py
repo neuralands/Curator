@@ -155,10 +155,16 @@ class OperationRunner:
                 )
                 with inputs as snapshot.input_guard:
                     metadata = callback(snapshot)
+                    registration = getattr(self.run, "stream_registration", None)
+                    if registration is not None:
+                        registration.computing_done(app.operation)
                     self.journal.record(node, "validating", attempt_id=snapshot.attempt_id)
                     ref = snapshot.commit({"execution_mode": self.run.execution_mode, **metadata})
                 if app.reuse_identity is not None and metadata.get("processing_state") != "partial":
-                    self.cache.register(request, ref)
+                    if registration is None:
+                        self.cache.register(request, ref, producer=snapshot)
+                    else:
+                        registration.register(app.operation, self.cache, request, ref, snapshot)
                 self.journal.record(node, "committed", artifact=ref.to_dict(), attempt_id=snapshot.attempt_id)
             except BaseException as exc:
                 retry = (

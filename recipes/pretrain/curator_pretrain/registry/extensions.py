@@ -146,12 +146,21 @@ def resolve_component(slot: str, selection: dict[str, Any]) -> BoundComponent:
     return BoundComponent(spec, effective)
 
 
+def _component_root(recipe_dir: Path) -> Path:
+    """Installed plans read package data from resources, but execute sibling Python modules."""
+    from curator_pretrain.shared.paths import PACKAGE_DIR
+
+    if recipe_dir == PACKAGE_DIR / "resources":
+        return PACKAGE_DIR
+    return recipe_dir
+
+
 def _tracked_functions(binding: BoundComponent, recipe_dir: Path) -> None:
     for function in (binding.spec.factory, binding.spec.validate_parameters):
         if function is None:
             continue
         source = inspect.getsourcefile(function)
-        if source is None or not Path(source).resolve().is_relative_to(recipe_dir):
+        if source is None or not Path(source).resolve().is_relative_to(_component_root(recipe_dir)):
             msg = "Component factories and validators must be captured in the recipe source snapshot"
             raise ContractError(msg)
 
@@ -171,7 +180,7 @@ def resolve_extensions(
         if (
             module_spec is None
             or not module_spec.origin
-            or not Path(module_spec.origin).resolve().is_relative_to(recipe_dir)
+            or not Path(module_spec.origin).resolve().is_relative_to(_component_root(recipe_dir))
         ):
             msg = "Contribution modules must live under the tracked recipe source directory"
             raise ContractError(msg)

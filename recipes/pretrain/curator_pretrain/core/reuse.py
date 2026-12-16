@@ -67,6 +67,37 @@ def request_identity(
     reason = "full_audit_closure" if cacheable else "untracked_or_changed_producer"
     code = code_identity(run["code"])
     execution = run.get("execution")
+    mode=config.get("pipeline_mode")
+    if cacheable and mode in {"test","product"}:
+        # Full audit evidence remains in run_info. Exclude only the unselected
+        # plan package and its template from the semantic implementation closure.
+        unused="domain_test" if mode=="product" else "product"
+        source_files={k:v for k,v in code["source_files"].items() if
+            f"/orchestration/{unused}/" not in k and not k.endswith(f"/configs/pipelines/{unused}.json")}
+        if mode=="test":
+            source_files={k:v for k,v in source_files.items() if not (k.endswith("_eval.json") or "/configs/eval/" in k)}
+        code={k:v for k,v in code.items() if k not in {"commit","implementation_patch_sha256"}}
+        code["source_files"]=source_files
+        code["selected_plan"]=mode
+        if isinstance(parameters,dict) and parameters.get("material") in {"ranges","probe_ranges","baseline_ranges","baseline_source",
+            "source_selection","logical_source","fuzzy_candidates","domain_exact","global_exact","index","bloom",
+            "probes","source_df","global_df","mark","mark_partition"}:
+            # The registry validates, strips and fingerprints the non-verification
+            # projection of each *_parameters.json before admission. Retain
+            # processing digests, input seals and any custom text hook code.
+            config={k:v for k,v in config.items() if k not in {"verification_limits","release_approval"}}
+            config["domain_hooks"]={d:spec["source_sha256"] for d,spec in config["domain_hooks"].items()}
+            for domain,recipe in config["resolved_domain_plan"]["recipes"].items():
+                filename=f"{domain}/{domain}_parameters.json"
+                for path in list(source_files):
+                    if path.endswith("/domain_recipes/"+filename):
+                        source_files[path]=recipe["files"][filename]
+            # Default carries only shared verification values outside its
+            # independently bound processing contract.
+            from curator_pretrain.registry.domain_catalog import load_recipe
+            for path in list(source_files):
+                if path.endswith("/domain_recipes/default/default_parameters.json"):
+                    source_files[path]=load_recipe("default")["files"]["default/default_parameters.json"]
     if cacheable:
         from curator_pretrain.core.semantic_identity import effective_configuration, semantic_code
 
@@ -80,6 +111,13 @@ def request_identity(
                 config = selected
                 reason = "l012_import_closure"
                 execution = {key: (execution or {}).get(key) for key in ("mode", "executor_config")}
+    if cacheable and operation.startswith("stream:") and "streaming" in config:
+        # Preserve the full source closure. Only scheduling/timing fields that cannot alter
+        # occurrence membership, DF intervals or comparison order may be elided from the key.
+        runtime_only = {"coalesce_ms", "aging_ms", "gpu_timeout_s", "partition_timeout_s", "first_decon_max_bypass_batches",
+                        "gpu_low", "gpu_high", "prefetch_depth", "copy_buffers", "open_files"}
+        config = {**config, "streaming": {k: v for k, v in config["streaming"].items() if k not in runtime_only}}
+        reason = "stream_verified_dependencies"
     identity = {
         "fingerprint_schema_version": FINGERPRINT_SCHEMA,
         "operation": operation,
@@ -104,8 +142,11 @@ def request_identity(
     return ReuseRequest(identity, cacheable, reason)
 
 
-def validate_cached_artifact(store: ArtifactStore, ref: ArtifactRef, request: ReuseRequest) -> dict[str, Any]:
-    manifest = store.verify(ref)
+def validate_cached_artifact(
+    store: ArtifactStore, ref: ArtifactRef, request: ReuseRequest, producer: Snapshot | None = None,
+) -> dict[str, Any]:
+    verified = producer.consume_registration(ref) if producer and producer.store is store else None
+    manifest = verified or store.verify(ref)
     if manifest.get("reuse_identity") != request.identity or manifest.get("reuse_fingerprint") != request.fingerprint:
         msg = "Cached producer, inputs or fingerprint schema differ from the requested computation"
         raise ContractError(msg)
@@ -122,6 +163,12 @@ def validate_cached_artifact(store: ArtifactStore, ref: ArtifactRef, request: Re
     ):
         msg = "Cached artifact does not belong to its sealed producer application"
         raise ContractError(msg)
+    if verified is not None and app == producer.application:
+        store.event(app.pipeline_run_id, "registration_receipt", artifact=ref.artifact_id,
+                    reused=True, extra_producer_audit_bytes=0, attempt=producer.attempt_id)
+        return verified
+    store.event(app.pipeline_run_id, "registration_receipt", artifact=ref.artifact_id,
+                reused=False, reason="reopen_or_unreliable_identity")
     snapshot = Snapshot(store, app, manifest["attempt_id"], store.root / ref.relative_path)
     snapshot.counts = dict(manifest["counts"])
     snapshot._validate_levels(metadata)
@@ -202,10 +249,13 @@ class ReuseCache:
             "candidates": diagnostics,
         }
 
-    def register(self, request: ReuseRequest, ref: ArtifactRef) -> None:
+    def register(self, request: ReuseRequest, ref: ArtifactRef, *, producer: Snapshot | None = None) -> None:
         if not request.cacheable:
             return
-        manifest = validate_cached_artifact(self.store, ref, request)
+        manifest = validate_cached_artifact(self.store, ref, request, producer)
+        self._index(request, ref, manifest)
+
+    def _index(self, request, ref, manifest):
         previous = self._lookup(request, {ref: manifest})
         if previous["state"] == "conflict":
             raise CacheConflictError(previous["reason"])
@@ -214,7 +264,6 @@ class ReuseCache:
             if other["logical_digest"] != manifest["logical_digest"]:
                 msg = "A forced computation differs from a prior result with the same declared identity"
                 raise CacheConflictError(msg)
-        self.store.audit(ref)
         path = self._folder(request) / "entries" / f"{ref.artifact_id}.json"
         value = {
             "identity": request.identity,

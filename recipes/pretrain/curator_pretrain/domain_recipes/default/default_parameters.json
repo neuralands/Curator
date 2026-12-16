@@ -1,5 +1,13 @@
 {
   "schema_version": "1.0",
-  "overrides": {},
-  "definitions": {}
+  "overrides": {
+    "verification": {
+      "minimum_containment": 0.75,
+      "protect_fields": []
+    }
+  },
+  "definitions": {
+    "verification.minimum_containment": "Inclusive ratio in (0,1] of distinct member word trigrams covered by the representative. Marin reference 0.75. Raising it reduces deletion proposals.",
+    "verification.protect_fields": "Required top-level upstream keys. Missing on either side means pending review. Unequal values veto a pair. Empty by default for heterogeneous sources."
+  }
 }

@@ -57,6 +57,8 @@ def route_inventory(parquet: pq.ParquetFile) -> dict | None:
         "trace_active_domain_recipe_sha256",
         "trace_l0_certificate_sha256",
     }
+    if "trace_l0_file_receipt" in parquet.schema_arrow.names:
+        columns.add("trace_l0_file_receipt")
     if "trace_route_variant" in parquet.schema_arrow.names:
         return None
     if not columns.issubset(parquet.schema_arrow.names) or not parquet.metadata.num_rows:
@@ -69,7 +71,13 @@ def route_inventory(parquet: pq.ParquetFile) -> dict | None:
             row_groups=[group], columns=sorted(columns), batch_size=4096, use_threads=False
         ):
             domains = batch["processing_domain"]
-            if any(batch[key].null_count for key in columns):
+            if "trace_l0_file_receipt" in columns:
+                if pc.any(pc.equal(pc.is_valid(batch["trace_l0_certificate_sha256"]),
+                                   pc.is_valid(batch["trace_l0_file_receipt"]))).as_py():
+                    raise ContractError("Expected exactly one L0 binding per routed record")
+            elif batch["trace_l0_certificate_sha256"].null_count:
+                return None
+            if any(batch[key].null_count for key in columns - {"trace_l0_certificate_sha256","trace_l0_file_receipt"}):
                 return None
             _count_routes(batch, domains, recipes, counts)
         if sum(counts.values()) != parquet.metadata.row_group(group).num_rows:

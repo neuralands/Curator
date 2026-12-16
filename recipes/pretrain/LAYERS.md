@@ -1,15 +1,27 @@
 # L0–L4 标签、产物与验收边界
 
+> **[第七版双入口](PIPELINES.md)**　[单域 Test](curator_pretrain/orchestration/domain_test/README.md) · [全局 Product](curator_pretrain/orchestration/product/README.md) · [验收](STREAMING_MATRIX.md)
+
+**第七版层级**　L0 原件和标签只读。L1 是来源构造、域清洗后的完整出现项清单，按原位继承标签，不发布正式 L1 正文或独立标签副本。Test 的域内建议没有层级晋升效果。Product 的去重、去污染、覆盖审计及正式提交完成后才是 L2。L3、L4 保持原有边界。
+
+下文标为「旧图」的内容仅供历史回放。新任务按第七版模板执行。
+
 > L0 在下载端完成并只读接入。L1 及以后保留主域、记录 ID、版本和证书 SHA。逐文件证据与跨域代表的保护范围分开核对。 [接入与验收](L0_L2.md)
 
 `processing_domain` 是六类 L0–L2 路由；`trace_domain_recipe*` 固定归一化时的配方，派生路由使用 `trace_active_domain_recipe_sha256` 并保存冻结分配。L3 的20域 `domain_id` 独立。已有 L0 后补路由不覆盖原标签。[六域字段与发布边界](DOMAIN_RECIPES.md)。L4 本轮暂缓，历史定义保留。
 
-L0–L2当前执行采用 NeMo 原生Dedup、Marin等价CPU/CUDA去污；层级与逐文件链接契约不变。源内Exact留在L1；仅标记或仅去重仍是L1。Eval/Bloom/DF参考资产有独立文件标签且不赋予训练正文层级，详见 [GPU去污](GPU_DECONTAMINATION.md)。已有封存L0可直接复用，不必再次封存。
+**旧图**　L0–L2当前执行采用 NeMo 原生Dedup、Marin等价CPU/CUDA去污；层级与逐文件链接契约不变。源内Exact留在L1；仅标记或仅去重仍是L1。Eval/Bloom/DF参考资产有独立文件标签且不赋予训练正文层级，详见 [GPU去污](GPU_DECONTAMINATION.md)。已有封存L0可直接复用，不必再次封存。
 
 
 本文是[数据贡献路线 A2](README.md#路线-a贡献一个新数据集)的标签细则，也是组件提交接口的共同契约。四阶段流程和数据等级分别记录：**L0 → normalize → L1 → dedup＋decontam → L2 → score＋cluster → L3；专项验收通过后才可将对应 L3 发布为 L4。** 训练分词从联合 L3 开始，产生另一份 L3，不升级层级。
 
 这里的“验收”有三层意思：文件提交检查证明产物完整；方法验收证明改变清洗、评分或配方后有效；训练准入决定某个冻结 Pool/Mix 是否可以用于正式训练。`_SUCCESS` 只代表第一项。当前训练准入执行器尚未接通，所有产物的 `eligible_for_training` 必须为 `false`。
+
+## General 标签如何继承
+
+通用域显示为 **General**，配置和数据字段统一写 `general`。一条通用正文的主域为 `primary_domain=["general"]`，执行域为 `processing_domain="general"`，类型可以是 `data_types=["general","synthetic"]`。主域只能有一个。原件是网页并不自动决定主域，执行时以下载端批准的标签为准。
+
+旧名称只在输入边界兼容。程序读取文件或逐条证书后统一域名，按同一名称选取配方、规则和 Eval。原件、签发证书、`trace_l0_labels_json` 以及历史清单保留原值，审计时用相同映射核对。逻辑 L1 保留标签引用，L2 及后续派生数据沿用规范名称。更名不会改变出现 ID 或正文哈希的计算规则。新旧名称同时出现在同一条主域列表时，仍按多主域拒绝。
 
 ## 谁填写标签，标签存在哪里
 
@@ -24,7 +36,7 @@ L0–L2当前执行采用 NeMo 原生Dedup、Marin等价CPU/CUDA去污；层级�
 | `level_schema_version` | 等级语义版本，当前 `2.0`；正文与 metadata 一致。 |
 | `publication_schema_version` | 提交检查版本，当前 `1.3`，由 Snapshot 写入；检查完整输入 cohort、逐条标签、实际父 manifest、全部 lineage 和每个文件的独立标签。 |
 | `artifact_kind` | `corpus` 为分级语料，`attributes` 为记录属性，`report` 为政策/映射/验证表，`handoff` 为无层级的外部交接、curation Pool 引用或逐文档追踪清单；省略时按 `corpus`。 |
-| `data_types` | 非空类型列表：`web/code/math/synthetic/long_context/reasoning/agentic/other`，可以多选；既不是质量桶，也不是语义 domain。当前来源配置赋给该来源全部记录，混合来源需拆成可说明的配置或增加通用逐条 Adapter。 |
+| `data_types` | 可多选 `general/code/math/synthetic/long_context/reasoning/agentic/other`。获准的文件级标签可继承到各行，混合文件按已审核的映射或逐条证书读取。 |
 | `language` | 语种字符串，如 `zh/en`；未知显式为 `null`，不能猜测。当前配置不是自动语言识别，修改分类规则须版本化。 |
 | `eligible_for_training` | 正式训练准入布尔状态，当前只能为 `false`；技术等级高不代表已进入训练。 |
 | `artifact_id` / `ArtifactRef` | 产物身份；后者包含身份、相对存储位置和 manifest SHA-256。输入必须是真实可验证引用，不能只在 metadata 写名字。 |
@@ -69,11 +81,12 @@ L0 保留上游原始格式和字节：JSONL、WARC、Parquet、压缩包等均�
 
 **提交检查**：封存文件集合与 inventory 完全一致；每文件字节数和 SHA-256 一致；来源快照身份与来源、版本及清单绑定；输出位于仓库外且不可覆盖。失败停在未提交 attempt，不生成 L0。
 
-**下一步参数**：字段映射和 normalize 的全部定义见 [PARAMETERS.md](PARAMETERS.md#l0--l1normalize)。`run --until ingest` 只封存；`--from-l0 <id> --until normalize` 从同一原件生成独立 L1。
+**旧图**　**下一步参数**：字段映射和 normalize 的全部定义见 [PARAMETERS.md](PARAMETERS.md#l0--l1normalize)。`run --until ingest` 只封存；`--from-l0 <id> --until normalize` 从同一原件生成独立 L1。
 
-## L1：来源构造、Domain 清洗、源内 Exact 和排序后的正文
+<a id="l1来源构造domain-清洗源内-exact-和排序后的正文"></a>
+## 旧版物理 L1 的兼容验收
 
-**输入**：实际消费的 L0；修改 Cleaner 可以从冻结 L1 分叉。Normalize 默认包含源内 exact，源内 exact 不等于固定参考 Pool 下的跨源 dedup。
+**旧图**　**输入**：实际消费的 L0；修改 Cleaner 可以从冻结 L1 分叉。Normalize 默认包含源内 exact，源内 exact 不等于固定参考 Pool 下的跨源 dedup。
 
 **数据集标签**：`level=L1`、`normalization_status=completed`；来源、profile 名称/版本、有效参数及 SHA-256 随本次操作记录。单独运行清洗或 dedup，不得标成 L2。
 
@@ -104,9 +117,9 @@ L0 保留上游原始格式和字节：JSONL、WARC、Parquet、压缩包等均�
 
 **停留规则**：只做 normalize、正文清洗、跨源 exact/fuzzy 或 substring 后，均停在 L1。新 normalize 从同一 L0 得到 L1-A/B；新 Cleaner 从同一封存 L0 独立生成两个已排序 L1；不能用候选方法名称代替新版本。
 
-来源正文构造在非空、内容 ID 与源内 exact 前执行。L1 操作记录完整 source_recipe/name/version/SHA、实际 NeMo source_prepare 组件和有效 profile；原始 payload 不被构造结果覆盖。坏 JSON/解码、来源函数异常或缺片保留失败证据并阻止 L1，不能只发布其余成功记录。正常的来源政策排除则保存 rejected、原因及位置。
+**旧图**　来源正文构造在非空、内容 ID 与源内 exact 前执行。L1 操作记录完整 source_recipe/name/version/SHA、实际 NeMo source_prepare 组件和有效 profile；原始 payload 不被构造结果覆盖。坏 JSON/解码、来源函数异常或缺片保留失败证据并阻止 L1，不能只发布其余成功记录。正常的来源政策排除则保存 rejected、原因及位置。
 
-正文 map 的诊断快照使用 `processing_role=record_map`、`map_parent_artifact_id` 和 `selection_status=pending`：分别标识一对一变换、真实输入和待保留/排除的状态。它保留同一完整输入集合及原始定位，允许 Cleaner 暂时把正文改成空字符串，以便下一步保存完整 rejected，不能因提前提交检查而中断整批；内容 hash 仍须正确。这类快照不接受为 `--from-l1` 或参考 Pool。只有最终 selection 后的 `selection_status=completed` 结果可作为清洗贡献交付；null 正文仍是组件契约错误。它不构成新的数据层级，始终不能跳到 L2。
+**旧图**　正文 map 的诊断快照使用 `processing_role=record_map`、`map_parent_artifact_id` 和 `selection_status=pending`：分别标识一对一变换、真实输入和待保留/排除的状态。它保留同一完整输入集合及原始定位，允许 Cleaner 暂时把正文改成空字符串，以便下一步保存完整 rejected，不能因提前提交检查而中断整批；内容 hash 仍须正确。这类快照不接受为 `--from-l1` 或参考 Pool。只有最终 selection 后的 `selection_status=completed` 结果可作为清洗贡献交付；null 正文仍是组件契约错误。它不构成新的数据层级，始终不能跳到 L2。
 
 可选的逐条 `trace_rule_score_<i>/trace_rule_pass_<i>/trace_rule_decision` 是规则清洗统计与保留证据，不是 L3 模型质量评分；完整字段、scope、默认值与陷阱见[首次贡献指南](START_HERE.md)及[参数表](PARAMETERS.md#可选-rule-based-过滤原生-nemo-规则)。原始来源自带 `trace_*` 不作为项目可信字段提升，原值保留在 payload 和 L0。
 
@@ -213,10 +226,10 @@ Tokenized metadata 的 `text_parent_artifact_id` 必须指向实际消费且通�
 | L4 | 对应 cohort/protocol/result 的专项升级检查 | 专项实际实验、定量标准及通过报告 |
 | Pool/Mix 准入 | 明确关闭手动 `eligible_for_training=true` | CLIMB 训练/评测/Predictor 接线、实际入池决策和训练包发布 |
 
-旧产物不可覆盖或补写 `_SUCCESS`。Normalize 最终结果另以 `processing_role=normalization_order`、`normalization_parent_artifact_id` 标识排序父版本；提交器核对同一完整记录集合和单片 ID 顺序。`normalization_order_status=pending/completed` 区分未完成与已完成排序；只有 completed 才是主线最终 normalize 输出。Exact/fuzzy/decontam 检测后尚未选择的诊断快照使用 `selection_status=pending`；这些中间状态均不能从 `--from-l1` 或参考 Pool 接入。
+**旧图**　旧产物不可覆盖或补写 `_SUCCESS`。Normalize 最终结果另以 `processing_role=normalization_order`、`normalization_parent_artifact_id` 标识排序父版本；提交器核对同一完整记录集合和单片 ID 顺序。`normalization_order_status=pending/completed` 区分未完成与已完成排序；只有 completed 才是主线最终 normalize 输出。Exact/fuzzy/decontam 检测后尚未选择的诊断快照使用 `selection_status=pending`；这些中间状态均不能从 `--from-l1` 或参考 Pool 接入。
 
 L0 标签的读取可按文件、行位置连续预取。同一位置的唯一性和来源核对仍逐条执行。L2 的发布检查可复用同一份不可变投影内已经核实的身份顺序，带历史参考、字段不同或包含被排除记录时继续核对相应映射。独立 `audit` 会重新读取文件和标签字节。[逐文件标签与核验](FILE_LABELS.md)
 
-当前 `publication_schema_version=1.3` 独立于层级语义 `2.0`。L0–L2 采用分批/磁盘索引完成全量身份、标签、保留/排除、decision 与 lineage 检查；所有层级还检查每个文件的独立标签。这不是抽样验收。旧 L0 原件仍可只读引用；缺少当前发布检查的旧 L1/L2 不得直接充当固定输入。保留旧版本，显式重跑或完成可审查迁移后发布新产物，不改写旧 manifest。
+**旧图**　当前 `publication_schema_version=1.3` 独立于层级语义 `2.0`。L0–L2 采用分批/磁盘索引完成全量身份、标签、保留/排除、decision 与 lineage 检查；所有层级还检查每个文件的独立标签。这不是抽样验收。旧 L0 原件仍可只读引用；缺少当前发布检查的旧 L1/L2 不得直接充当固定输入。保留旧版本，显式重跑或完成可审查迁移后发布新产物，不改写旧 manifest。
 
 实现位置：[contracts.py](curator_pretrain/core/contracts.py) 定义状态及引用字段，[artifacts.py](curator_pretrain/core/artifacts.py) 负责提交，[boundaries.py](curator_pretrain/core/boundaries.py) 核对真实依赖与逐条结果，[reports.py](curator_pretrain/core/reports.py) 核对政策/映射/协议/结果，[eval_catalog.py](curator_pretrain/registry/eval_catalog.py) 核对完整 eval 覆盖。所有检查都是输入明确的通用接口，不按数据集文件名增加算法分支。

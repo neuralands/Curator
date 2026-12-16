@@ -24,10 +24,8 @@ extern "C" __global__ void document_edges(const I64 *offsets, I64 docs, unsigned
         flags[offsets[d+1]-1] |= 8;
     }
 }
-extern "C" __global__ void boundaries(const unsigned char *s, const unsigned char *flags,
-    I64 size, unsigned char *out) {
-    I64 i = (I64)blockIdx.x * blockDim.x + threadIdx.x;
-    if (i >= size) return;
+__device__ __forceinline__ unsigned char boundary_code(const unsigned char *s,
+    const unsigned char *flags, I64 i) {
     bool first = flags[i] & 4, last = flags[i] & 8;
     bool word = flags[i] & 1;
     bool start = word && (first || !(flags[i-1] & 1));
@@ -40,7 +38,32 @@ extern "C" __global__ void boundaries(const unsigned char *s, const unsigned cha
         while (!(flags[j] & 4) && s[j-1] == 10) --j;
         paragraph = (i - j + 1) % 2 != 0;
     }
-    out[i] = start | (end << 1) | (paragraph << 2);
+    return start | (end << 1) | (paragraph << 2);
+}
+extern "C" __global__ void boundaries(const unsigned char *s, const unsigned char *flags,
+    I64 size, unsigned char *out) {
+    I64 i = (I64)blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < size) out[i] = boundary_code(s, flags, i);
+}
+// Window edges are NOT document edges. Read neighbours and trailing LF runs from
+// the original flag array, including when a window begins inside a UTF-8 sequence.
+extern "C" __global__ void boundary_window(const unsigned char *s, const unsigned char *flags,
+    I64 base, I64 count, unsigned char *out) {
+    I64 i = (I64)blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < count) out[i] = boundary_code(s, flags, base + i);
+}
+// One warp per complete token. Avoid an integer prefix array per input byte.
+extern "C" __global__ void token_has_letter(const unsigned char *flags,
+    const I64 *starts, const I64 *ends, I64 count, unsigned char *out) {
+    I64 token = ((I64)blockIdx.x * blockDim.x + threadIdx.x) >> 5;
+    if (token >= count) return;
+    unsigned int lane = threadIdx.x & 31;
+    bool hit = false;
+    for (I64 i = starts[token] + lane; i < ends[token]; i += 32) {
+        if (flags[i] & 2) { hit = true; break; }
+    }
+    bool any = __any_sync(0xffffffffu, hit);
+    if (lane == 0) out[token] = any;
 }
 extern "C" __global__ void paragraph_plan(I64 paras,int n,const I64 *first,const I64 *end,
     const I64 *doc,const unsigned char *alpha,I64 *counts,U64 *docngrams){

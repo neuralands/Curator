@@ -1,5 +1,13 @@
 # Marin 等价 GPU 去污：实现、接入和验收
 
+> **[第七版双入口](PIPELINES.md)**　[单域 Test](curator_pretrain/orchestration/domain_test/README.md) · [全局 Product](curator_pretrain/orchestration/product/README.md) · [验收](STREAMING_MATRIX.md)
+
+**仅 Product 调用**　普通 Mark 只等适用 Index、Bloom、Source DF、Global DF 与清洗正文。联合保护需 Exact 确定成员范围。同特征每文档至多一次。D0 为原独立视图，D1 从清洗后抽样并独立算键，D2 只在口径相同且键已经就绪时借用。每来源局部取最多 5000 篇，阈值 max(5, floor(0.005 × 实际篇数))。全局每来源最多贡献 1000000 篇，至少 50 篇且 3 个来源。局部公共特征仍按政策贡献全局计数。Mark 不受 DF 入样或重复标记限制。
+
+**C1 初筛与最终 Mark**　逻辑 L1 v2 的 C1 只记录正文是否能产生匹配特征，直接从清洗结果读取。它不读取可能恰好就绪的 Bloom，因而同一份输入重跑不会因调度而改变初筛证据。C1 为真不等于污染。正式匹配由 Mark 在对应的 Eval、Bloom 和 DF 就绪后完成，联合范围必须重算。旧 C1 缓存不能用于 v2 恢复。
+
+下文标为「旧图」的内容仅供历史回放。新任务按第七版模板执行。
+
 > 独立诊断对完整候选执行 Mark，DF 样本来自排序基线。分开核对 GPU DF 与 Mark。读写在内的阶段耗时不可当作内核时间。 [接入与验收](L0_L2.md)
 
 本模块属于 L1→L2 的去污步骤。**NeMo 原生 Dedup 与 Marin 等价 Decontam 是两项不同政策。** Exact 使用原生 MD5；Fuzzy 使用原生 GPU MinHash/LSH/CC。去污固定参考 Marin `e19b29901a8da95c5898d38973448ecf61509fa2`，不因此改变特征或阈值。
@@ -28,7 +36,7 @@
 
 ## 入口和复用边界
 
-默认 `exact_first` 对去重筛选后的记录执行去污。[三分支诊断](POOL_EVAL.md#单独生成-exactfuzzy-和去污属性) 对清洗后的全部候选生成标记，单独定位冻结 DF 基线。两条路线的标记输入量可能不同，比较 GPU 实现时须固定同一策略、候选、DF 与 Eval。
+**旧图**　默认 `exact_first` 对去重筛选后的记录执行去污。[三分支诊断](POOL_EVAL.md#单独生成-exactfuzzy-和去污属性) 对清洗后的全部候选生成标记，单独定位冻结 DF 基线。两条路线的标记输入量可能不同，比较 GPU 实现时须固定同一策略、候选、DF 与 Eval。
 
 在[阶段②配置](configs/stages/02-clean-dedup-decontam.json)选择 `decontamination.backend`：`cpu` 使用现有 CPU oracle；`cuda` 使用新后端。参数定义集中在[阶段②参数](parameters/02-clean-dedup-decontam.md)，不要复制第二套默认值。首版 CUDA 支持 word 13-gram、stride=0、精确双换行分段；未支持的模式报错，不静默改参数或回落 CPU。
 

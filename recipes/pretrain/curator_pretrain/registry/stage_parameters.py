@@ -34,6 +34,8 @@ def _stage_path(stage: str, filename: str, selection: dict[str, str], folder: Pa
     if not isinstance(value, str) or not value:
         msg = f"Parameter file for {stage} must be a nonempty path"
         raise ContractError(msg)
+    if value == "@stages/02-clean-dedup-decontam-cuda.json" and stage == "clean":
+        return (DEFAULT_STAGE_DIR / "02-clean-dedup-decontam-cuda.json").resolve(strict=True)
     if value == "@stages/01-normalize-partitioned.json" and stage == "normalize":
         return (DEFAULT_STAGE_DIR / "01-normalize-partitioned.json").resolve(strict=True)
     return ((folder or Path.cwd()) / Path(value).expanduser()).resolve(strict=True)

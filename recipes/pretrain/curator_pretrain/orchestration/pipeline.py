@@ -107,9 +107,13 @@ class MainPipeline(NativePipelineIO, NormalizeOperations, CurationOperations, Do
             config, execution_mode=f"nemo_{self.backend}", resume_run_id=resume_run_id, execution_context=context
         )
 
-    def run(self, until: str = "normalize") -> dict[str, Any]:
+    def run(self, until: str | None = None) -> dict[str, Any]:
+        from .plans import target
+        until=target(self.config,until)
+        import time
         from curator_pretrain.orchestration.preflight import preflight
 
+        self.stream_start = (time.monotonic(), time.process_time())
         if until == "clean":
             import warnings
 
@@ -118,13 +122,15 @@ class MainPipeline(NativePipelineIO, NormalizeOperations, CurationOperations, Do
                 FutureWarning,
                 stacklevel=2,
             )
+        # Only the legacy pipeline defers Pool and Eval checks until after normalization.
+        deferred = not self.config.get("pipeline_mode") and until in {"dedup", "decontam"}
         report = preflight(
             self.config,
-            until="normalize" if until in {"dedup", "decontam"} else until,
+            until="normalize" if deferred else until,
             input_artifacts=[ref.artifact_id for ref in self.l1_refs],
             raw_artifacts=[ref.artifact_id for ref in self.l0_refs],
         )
-        if until in {"dedup", "decontam"}:
+        if deferred:
             from curator_pretrain.orchestration.preflight import _runtime
 
             report["errors"].extend(
@@ -140,6 +146,17 @@ class MainPipeline(NativePipelineIO, NormalizeOperations, CurationOperations, Do
                     ),
                 )
             )
+        if "streaming" in self.config:
+            from importlib.util import find_spec
+
+            if find_spec("duckdb") is None or find_spec("threadpoolctl") is None:
+                report["errors"].append("Install curator-pretrain[streaming] for logical L1")
+            if self.config.get("pipeline_mode")!="test" and any(p["decontamination"].get("backend") != "cuda"
+                   for p in self.config["resolved_domain_plan"]["policies"].values()):
+                report["errors"].append("Logical L1 requires CUDA decontamination for every active domain")
+            self.store.event(self.run_id, "execution_settings", scheduler="streaming",
+                             implementation=self.config.get("pipeline_mode","streaming.graph.Engine"), settings=self.config["streaming"],
+                             execution=self.config["execution"])
         self.store.event(self.run_id, "preflight_checked", report=report)
         if report["errors"]:
             msg = "Preflight blocked before execution: " + "; ".join(report["errors"])
@@ -199,6 +216,8 @@ class MainPipeline(NativePipelineIO, NormalizeOperations, CurationOperations, Do
         if self.l1_refs and until == "ingest":
             msg = "Fixed L1 inputs are already normalized; use normalize or clean, not the L0 ingest boundary"
             raise ContractError(msg)
+        if "streaming" in self.config and (until != ("dedup" if self.config.get("pipeline_mode")=="test" else "decontam") or self.l1_refs):
+            raise ContractError("Logical L1 accepts only L0 through decontam. Use the physical compatibility config for old exports.")
         if until == "ingest":
             return MainGraph(self, until).execute()
         from curator_pretrain.infra.runtime import prepare_ray_state
@@ -228,11 +247,19 @@ class MainPipeline(NativePipelineIO, NormalizeOperations, CurationOperations, Do
                 except RayStateApiException as exc:
                     msg = "resource_unavailable: Xenna needs a live dashboard State API with limit >=40000; configure the existing Ray cluster before execution"
                     raise ExecutionBlockedError(msg) from exc
-            result = MainGraph(self, until).execute()
+            if "streaming" in self.config:
+                if self.config.get("pipeline_mode"):
+                    from .plans import execute
+                else:
+                    from curator_pretrain.streaming.graph import execute
+
+                result = execute(self)
+            else:
+                result = MainGraph(self, until).execute()
         return {
             **result,
             "eligible_for_training": False,
-            "next_stage": {
+            "next_stage": None if result.get("diagnostic_only") else {
                 "normalize": "dedup",
                 "clean": "dedup",
                 "dedup": "decontam",

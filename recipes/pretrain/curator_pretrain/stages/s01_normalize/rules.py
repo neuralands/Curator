@@ -10,7 +10,7 @@ from copy import deepcopy
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from curator_pretrain.core.contracts import DATA_TYPES, ContractError, validate_id
+from curator_pretrain.core.contracts import DATA_TYPES, ContractError, canonical_label, validate_id
 
 if TYPE_CHECKING:
     from nemo_curator.stages.base import ProcessingStage
@@ -117,6 +117,7 @@ def _scope(value: object) -> dict[str, list[str]]:
         isinstance(value, dict) and not set(value) - {"languages", "data_types"},
         "Rule apply_to supports languages and data_types",
     )
+    normalized = deepcopy(value)
     for key, items in value.items():
         _require(
             isinstance(items, list)
@@ -126,8 +127,11 @@ def _scope(value: object) -> dict[str, list[str]]:
             "Rule applicability needs nonempty, distinct string lists",
         )
         if key == "data_types":
-            _require(set(items) <= DATA_TYPES, "Unknown rule applicability data type")
-    return deepcopy(value)
+            labels = [canonical_label(item) for item in items]
+            _require(len(set(labels)) == len(labels), "Duplicate rule applicability data type")
+            _require(set(labels) <= DATA_TYPES, "Unknown rule applicability data type")
+            normalized[key] = labels
+    return normalized
 
 
 def resolve_rules(parameters: dict[str, Any]) -> list[dict[str, Any]]:

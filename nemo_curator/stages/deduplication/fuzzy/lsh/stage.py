@@ -92,6 +92,7 @@ class LSHStage(ProcessingStage[FileGroupTask, FileGroupTask]):
     bands_per_iteration: int = 5  # number of bands to process in each iteration
     total_nparts: int | None = None
     use_async_memory: bool = True
+    flat_buckets: bool = False
 
     def __post_init__(self):
         super().__init__()
@@ -102,6 +103,7 @@ class LSHStage(ProcessingStage[FileGroupTask, FileGroupTask]):
 
         self.actor_kwargs = {
             "num_bands": self.num_bands,
+            "flat_buckets": self.flat_buckets,
             "minhashes_per_band": self.minhashes_per_band,
             "id_field": self.id_field,
             "minhash_field": self.minhash_field,

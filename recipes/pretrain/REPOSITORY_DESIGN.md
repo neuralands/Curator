@@ -1,5 +1,11 @@
 # 仓库设计与贡献代码位置
 
+> **[第七版双入口](PIPELINES.md)**　[单域 Test](curator_pretrain/orchestration/domain_test/README.md) · [全局 Product](curator_pretrain/orchestration/product/README.md) · [验收](STREAMING_MATRIX.md)
+
+**执行入口**　[Domain Test](curator_pretrain/orchestration/domain_test/) 和 [Product](curator_pretrain/orchestration/product/) 各自维护计划、验收和说明。共用 [入口分派](curator_pretrain/orchestration/plans.py)、[域规则注册](curator_pretrain/registry/domain_hooks.py)、[流式执行](curator_pretrain/streaming/occurrences.py) 和 [直接核验](curator_pretrain/streaming/verification.py)。infra 管资源，core 管契约与缓存，streaming 管共享算子，stages 保留 NeMo 接口。
+
+下文标为「旧图」的内容仅供历史回放。新任务按第七版模板执行。
+
 > registry/l0_annotations.py 管理只读绑定。infra/route_index.py 为域视图登记行组。orchestration/independent_graph.py 管理属性依赖。生产准入仍由发布校验决定。 [接入与验收](L0_L2.md)
 
 [比较清单](curator_pretrain/registry/comparison_pool.py)冻结候选和历史成员。[评测策略](curator_pretrain/registry/domain_eval.py)解析公共与各域清单。[保护组](curator_pretrain/orchestration/protection_groups.py)按实际记录分组，返回各域产物与等待状态。[执行示例](POOL_EVAL.md)。
@@ -8,7 +14,7 @@
 
 `curator_pretrain/domain_recipes/` 是已落地的配置包：`default/l0`、`default/l1`、`default/l2` 定义六个组合步骤，六域 manifest 固定继承；各域分别维护参数、环境、验收和 GUIDE。[_template](curator_pretrain/domain_recipes/_template/DOMAIN_CONTRIBUTOR_TEMPLATE.md) 不可路由。[domain_catalog.py](curator_pretrain/registry/domain_catalog.py) 解析继承/源码身份，[domain_dispatch.py](curator_pretrain/orchestration/domain_dispatch.py) 解析比较政策与有效配置，[pipeline_graph.py](curator_pretrain/orchestration/pipeline_graph.py) 实际调用步骤。`domain_views.py` 输出完整、未改行的派生域视图；这是分类视图，不是把其他域登记为拒绝数据。
 
-L0 → L1 包含域清洗与源内 Exact。[默认流程](curator_pretrain/orchestration/pipeline_graph.py)先选全局 Exact 代表，再做 Fuzzy 和去污。[三分支诊断](curator_pretrain/orchestration/independent_graph.py)分别生成属性，最后由 [independent_selection.py](curator_pretrain/stages/s02_curation/independent_selection.py) 核对代表和保护范围。L3 仍共享 `s03_quality_domains/`；Data Mix 统一命名为 `s03_data_mix/`（保留旧 Python 导入别名）。目录前缀是模块名称，不赋予层级；L4 本轮暂缓。共享算法仍唯一实现，不复制六份 Reader/执行器。参数单一权威位置及支持/验收边界见 [DOMAIN_RECIPES](DOMAIN_RECIPES.md)。
+**旧图**　L0 → L1 包含域清洗与源内 Exact。[默认流程](curator_pretrain/orchestration/pipeline_graph.py)先选全局 Exact 代表，再做 Fuzzy 和去污。[三分支诊断](curator_pretrain/orchestration/independent_graph.py)分别生成属性，最后由 [independent_selection.py](curator_pretrain/stages/s02_curation/independent_selection.py) 核对代表和保护范围。L3 仍共享 `s03_quality_domains/`；Data Mix 统一命名为 `s03_data_mix/`（保留旧 Python 导入别名）。目录前缀是模块名称，不赋予层级；L4 本轮暂缓。共享算法仍唯一实现，不复制六份 Reader/执行器。参数单一权威位置及支持/验收边界见 [DOMAIN_RECIPES](DOMAIN_RECIPES.md)。
 
 当前新增实现位于 stages/s02_curation/native_dedup.py、native_policy.py、domain_rules/ 和 gpu_decontamination/。NeMo维持执行框架；GPU去污仅补缺少的计算。Substring通过现有registry接入，未选择时不运行。新依赖与验收边界见[环境](ENVIRONMENT.md)、[GPU去污](GPU_DECONTAMINATION.md)。
 
@@ -76,7 +82,7 @@ recipes/pretrain/
 | `registry/` | 保存“组件名＋版本＋接入位置 → 工厂函数、参数定义、默认值”的目录，供配置选择 | 当前为 [extensions.py](curator_pretrain/registry/extensions.py)。这里称作 tool bank；它是组件登记表，不是另一套计算引擎，也不是把算法都复制进来的目录。 |
 | `shared/` | 放确实跨阶段使用、且不属于契约、工程执行或某个阶段的小型适配 | 目前包含统一路径 `paths.py` 和 Arrow 物理字段视图 `arrow.py`。I/O、资源与执行器兼容控制明确归 infra；不能因为被多处调用就全部塞进 shared。 |
 | `_vendor/` | 保存来源转换和去污的固定参考内核；旧Marin Dedup只供明确的legacy对照，默认去重由NeMo原生执行 | 已有 [marin_sources.py](curator_pretrain/_vendor/marin_sources.py)、[marin_cluster.py](curator_pretrain/_vendor/marin_cluster.py)、[marin_decon.py](curator_pretrain/_vendor/marin_decon.py)。保留来源、版本和许可信息，改变参考行为须显式版本化。 |
-| `stages/s01_normalize/` | 封存 L0、读取原字段和位置、正文构造、归一化、域清洗、内容哈希和源内 Exact，排序发布 L1 | [rules.py](curator_pretrain/stages/s01_normalize/rules.py)、[source_readers.py](curator_pretrain/stages/s01_normalize/source_readers.py)、[raw_formats.py](curator_pretrain/stages/s01_normalize/raw_formats.py)、[source_preparation.py](curator_pretrain/stages/s01_normalize/source_preparation.py)、[source_recipes.py](curator_pretrain/registry/source_recipes.py)、[source_adapter.py](curator_pretrain/stages/s01_normalize/source_adapter.py)、[l0_import.py](curator_pretrain/stages/s01_normalize/l0_import.py)。 |
+| **旧图** `stages/s01_normalize/` | 封存 L0、读取原字段和位置、正文构造、归一化、域清洗、内容哈希和源内 Exact，排序发布 L1 | [rules.py](curator_pretrain/stages/s01_normalize/rules.py)、[source_readers.py](curator_pretrain/stages/s01_normalize/source_readers.py)、[raw_formats.py](curator_pretrain/stages/s01_normalize/raw_formats.py)、[source_preparation.py](curator_pretrain/stages/s01_normalize/source_preparation.py)、[source_recipes.py](curator_pretrain/registry/source_recipes.py)、[source_adapter.py](curator_pretrain/stages/s01_normalize/source_adapter.py)、[l0_import.py](curator_pretrain/stages/s01_normalize/l0_import.py)。 |
 | `stages/s02_curation/` | 固定参考 Pool 下跨源 exact/fuzzy；固定 eval 下去污，完整通过后发布 L2 | [marin_nemo.py](curator_pretrain/stages/s02_curation/marin_nemo.py)、[dedup.py](curator_pretrain/stages/s02_curation/dedup.py)、[decontamination.py](curator_pretrain/stages/s02_curation/decontamination.py)、[evaluation_references.py](curator_pretrain/stages/s02_curation/evaluation_references.py)。来源 Stage、清洗 Stage、共享选择 Stage 和通用 I/O 分别归入对应阶段及 infra；`stages/common/native_stages.py` 仅保留旧接口导出。 |
 | `stages/s03_quality_domains/` | 从固定 L2 生成评分/分桶和聚类/域属性，再联合为 L3 正文 | 当前相关代码是 [quality.py](curator_pretrain/stages/s03_quality_domains/quality.py)、[model_configuration.py](curator_pretrain/stages/s03_quality_domains/model_configuration.py)、[_vendor/marin_cluster.py](curator_pretrain/_vendor/marin_cluster.py)，以及产物契约；正式模型和域构建执行仍需接入和验收。 |
 | `stages/s03_data_mix/` | 从 L3 正文派生 Qwen token 表；按 20 域库存提出权重；定义 Proxy 实验、评测目标、预测和选配方 | [mix.py](curator_pretrain/stages/s03_data_mix/mix.py)、[workflow_mapping.py](curator_pretrain/stages/s03_data_mix/workflow_mapping.py)、[workflow_index.py](curator_pretrain/stages/s03_data_mix/workflow_index.py)。trial 定义属于阶段④，执行队列 [proxy_dispatch.py](curator_pretrain/infra/proxy_dispatch.py) 归 infra。现有库存/溯源及调度基础不等于训练评测已接通；实际后端仍待验收。 |
@@ -105,7 +111,7 @@ Infra 贡献交付瓶颈基线、有效工程参数、性能范围、结果一�
 
 主体数据路径：
 
-1. **L0 → L1（阶段①）** 从上游原件定位记录，按来源构造正文、归一化、域清洗和非空检查，更新内容哈希，再按源内 Exact 政策筛选并排序。每个来源只发布一次正式 L1。
+1. **旧图** **L0 → L1（阶段①）** 从上游原件定位记录，按来源构造正文、归一化、域清洗和非空检查，更新内容哈希，再按源内 Exact 政策筛选并排序。每个来源只发布一次正式 L1。
 2. **L1 → L2（阶段②）** 默认在固定比较池中去重，再按保护范围去污。正式 L2 保持未评分、未聚类、未分词。[三分支诊断](POOL_EVAL.md#单独生成-exactfuzzy-和去污属性)在域清洗后分支，结果停在 L1。
 3. **L2 → L3 正文（阶段③）**：评分与 percentile 分桶、Marin 式聚类并合并到 20 域，分别保存属性，齐备后联合为 L3。单路属性不单独升级数据层级。
 4. **L3 正文 → L3 tokenized 与 Mix（阶段④）**：保留正文版，另存 Qwen tokenized Parquet；随后按 CLIMB 的候选采样 → Proxy 训练 → 评测 → Predictor/选择循环。训练需要的 `.bin/.idx` 仅是可重建派生缓存。专项 L4 另有验收，分词不会自动升级。

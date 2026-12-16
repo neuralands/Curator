@@ -1,8 +1,14 @@
 # 自动复用、依赖节点与 L0 下载接入
 
+> **[第七版双入口](PIPELINES.md)**　[单域 Test](curator_pretrain/orchestration/domain_test/README.md) · [全局 Product](curator_pretrain/orchestration/product/README.md) · [验收](STREAMING_MATRIX.md)
+
+**恢复与缓存**　v2 直接用 run 和同配置的 resume。Test 与 Product 不交换报告或恢复目录。变更规则需更新版本和证据。候选键与核验键分离，正文、候选范围、分片、DF 口径变化必须检查下游失效。诊断暂停不计入速度排名。旧 run-update 只用于经验证的旧流程。
+
+下文标为「旧图」的内容仅供历史回放。新任务按第七版模板执行。
+
 > 下载材料按证书与原件绑定。恢复须匹配单主域、版本、上游证书与输入签名。主模板和有界版的协调参数不同。 [接入与验收](L0_L2.md)
 
-`run --until clean` 合流已完成清洗的正式 L1。新清洗方法从同一 L0 启动。部分完成的运行在 `domain_results` 返回各域发布引用和等待节点。[比较范围及分域恢复](POOL_EVAL.md)
+**旧图**　`run --until clean` 合流已完成清洗的正式 L1。新清洗方法从同一 L0 启动。部分完成的运行在 `domain_results` 返回各域发布引用和等待节点。[比较范围及分域恢复](POOL_EVAL.md)
 
 Domain 继承链、步骤源码、有效参数/逐项来源、环境增量及最终锁进入执行身份。域任务使用不可变的有效配置，不修改并行节点的配置。L2 政策变更不改写已有 L0；显式 `--from-l0` 继续核验并复用原资产。共享实现变更仍可能保守失效，不能声称所有变化都能细粒度复用。
 
@@ -33,11 +39,11 @@ python -m curator_pretrain cache-explain --root /absolute/path/tracking --run-id
 
 闭包采用保守的整模块依赖集合；动态组件加载包含本地 recipe Python，原生动态加载包含本地 NeMo Python。代码变动可能使更大的集合失效，但文档或仅质量配置变动不再自动清空 L0–L2。未登记操作/无法证明闭包时回退完整审计身份；无法追溯生产函数时禁用自动缓存。旧 `conservative-v1` 索引保留，不原地修改为新协议。
 
-`plan-update` 只读比较文件范围；`run-update --config CONFIG --previous-plan PLAN --until clean` 则创建新 run，冻结当前清单，经同一 DAG 和 verified reuse 执行。实际 ingest 再核对计划中的文件字节/SHA；发生漂移报错。相同来源可以复用已验证的完整步骤；append/修改/删除改变来源 snapshot 时，重做完整来源的 ID、合流和下游判断，不拼接旧 L1，也不删除旧产物。该命令不启动下载。
+**旧图**　`plan-update` 只读比较文件范围；`run-update --config CONFIG --previous-plan PLAN --until clean` 则创建新 run，冻结当前清单，经同一 DAG 和 verified reuse 执行。实际 ingest 再核对计划中的文件字节/SHA；发生漂移报错。相同来源可以复用已验证的完整步骤；append/修改/删除改变来源 snapshot 时，重做完整来源的 ID、合流和下游判断，不拼接旧 L1，也不删除旧产物。该命令不启动下载。
 
 每次命中都执行实际 `ArtifactStore.verify`、生产 application 绑定和当前层级发布检查。partial 属性不能满足完整步骤缓存。坏候选保留并记录原因；输入仍合法时才可建立新产物重算。产物已发布、索引未登记时，使用封存的请求记录找到并验证原产物，再补登记；索引不能先于发布。运行期间配置、已记录源码或依赖漂移会阻止发布。
 
-每个来源从封存 L0 读取原件，依次完成来源转换、Normalize 与 Domain Cleaning、源内 Exact、筛选和排序，只发布一次正式 L1。`--until clean` 合流各来源已完成的 L1。下游按冻结的比较池、去重范围和分域 Eval 生产属性与决定。`exact_first` 和 `independent` 的依赖关系及准入范围见[比较池与分域 Eval](POOL_EVAL.md)。下游缺少 Pool/Eval 时，记录 `missing_input/eval_unsealed`，保留已完成的独立上游产物；依赖它的节点保持 blocked。失败不会转成成功，目标只有全部依赖完成才满足。JSON 的 `target_satisfied=false` 时，CLI 失败退出码为 2、阻塞为 3。单独 `preflight --until decontam` 仍检查整个目标；正式 run 会先预检可独立执行的上游，再在相应节点检查下游门槛。
+**旧图**　每个来源从封存 L0 读取原件，依次完成来源转换、Normalize 与 Domain Cleaning、源内 Exact、筛选和排序，只发布一次正式 L1。`--until clean` 合流各来源已完成的 L1。下游按冻结的比较池、去重范围和分域 Eval 生产属性与决定。`exact_first` 和 `independent` 的依赖关系及准入范围见[比较池与分域 Eval](POOL_EVAL.md)。下游缺少 Pool/Eval 时，记录 `missing_input/eval_unsealed`，保留已完成的独立上游产物；依赖它的节点保持 blocked。失败不会转成成功，目标只有全部依赖完成才满足。JSON 的 `target_satisfied=false` 时，CLI 失败退出码为 2、阻塞为 3。单独 `preflight --until decontam` 仍检查整个目标；正式 run 会先预检可独立执行的上游，再在相应节点检查下游门槛。
 
 L0–L4、L2 无评分/聚类、同一完整 L2 的 L3 联合属性以及训练准入规则均保持不变。没有实际封存 Eval 时不发布正式 L2。
 

@@ -91,7 +91,49 @@ def _on_device(function: Callable, *args) -> tuple[object, dict]:
     uuid = props.get("uuid")
     before = cp.cuda.runtime.memGetInfo()
     started = time.perf_counter()
-    outputs = function(*args)
+    timing = {}
+    if getattr(function, "__module__", "").endswith(".streaming.device"):
+        begin, end = cp.cuda.Event(), cp.cuda.Event()
+        begin.record()
+        outputs, telemetry = function(*args)
+        timing.update(telemetry)
+        from curator_pretrain.streaming.observations import Observations
+        timing["worker_resources"] = Observations.process_resources()
+        end.record()
+        end.synchronize()
+        timing["cuda_stream_elapsed_ms"] = cp.cuda.get_elapsed_time(begin, end)
+        # The CuPy pool is not authoritative once the allocator has switched to RMM.
+        # Leave unsupported metrics absent rather than deriving fragmentation from free bytes.
+        import rmm
+
+        resource = rmm.mr.get_current_device_resource()
+        timing["rmm_resource"] = type(resource).__name__
+        timing.update(rmm_active_bytes=None, rmm_peak_bytes=None, rmm_fragmentation_ratio=None)
+        try:
+            import rmm.statistics as statistics
+
+            stats = statistics.get_statistics()
+            if stats is not None:
+                timing.update(rmm_active_bytes=int(stats.current_bytes), rmm_peak_bytes=int(stats.peak_bytes))
+        except (ImportError, AttributeError, NotImplementedError, RuntimeError):
+            pass
+        # Only report fragmentation when the allocator exposes actual free-block sizes.
+        blocks = getattr(resource, "get_free_blocks", None)
+        if callable(blocks):
+            try:
+                sizes = [int(n) for n in blocks()]
+                if sizes and min(sizes) >= 0 and sum(sizes):
+                    timing["rmm_fragmentation_ratio"] = 1.0 - max(sizes) / sum(sizes)
+            except (TypeError, ValueError, NotImplementedError, RuntimeError):
+                pass
+        pool_size = getattr(resource, "pool_size", None)
+        if callable(pool_size):
+            try:
+                timing["rmm_pool_bytes"] = int(pool_size())
+            except (NotImplementedError, TypeError, RuntimeError):
+                timing["rmm_pool_bytes"] = None
+    else:
+        outputs = function(*args)
     pool = cp.get_default_memory_pool()
     return outputs, {
         "node": context.get_node_id(),
@@ -106,6 +148,7 @@ def _on_device(function: Callable, *args) -> tuple[object, dict]:
         "cupy_used": pool.used_bytes(),
         "cupy_reserved": pool.total_bytes(),
         "worker_wall_s": time.perf_counter() - started,
+        **timing,
     }
 
 
@@ -123,6 +166,23 @@ def _compact_sources(requests: list[tuple[ProcessingStage, list[Task]]]) -> list
     return output
 
 
+class StreamWorker:
+    """Ray owns the physical binding for the actor lifetime, including CUDA caches."""
+
+    def __init__(self, prepare=None):
+        self.warmup = None
+        if prepare is not None:
+            initialize, args = prepare
+            self.warmup = initialize(*args)
+
+    def execute(self, function, args):
+        result, info = _on_device(function, *args)
+        if self.warmup is not None:
+            info["warmup"] = self.warmup
+            self.warmup = None
+        return result, info
+
+
 class NativeSession:
     """One connection per run. Reserve complete actor groups without holding the driver mutex during work."""
 
@@ -136,6 +196,7 @@ class NativeSession:
         self._owner = False
         self._gpu = None
         self.metrics = {}
+        self._stream_workers = []
 
     def start(self, event: Callable) -> None:
         import ray
@@ -173,6 +234,8 @@ class NativeSession:
             bucket["calls"] += 1
             bucket["wait_s"] += started - requested
         try:
+            if operation != "stream_window":
+                self._release_stream_workers()
             yield
         finally:
             duration = time.perf_counter() - started
@@ -188,8 +251,94 @@ class NativeSession:
                 reserved_s=duration,
             )
 
+    def _release_stream_workers(self):
+        import ray
+
+        workers, self._stream_workers = self._stream_workers, []
+        for actor in workers:
+            ray.kill(actor, no_restart=True)
+        if workers:
+            self.event("stream_workers_released", count=len(workers))
+
+    def stream_window(self, function, first, take_ready, deliver, slots, timeout, observe=None, *, prepare=None):
+        """Lease devices until the queue empties or a native group requests the reservation."""
+        import ray
+
+        with self.reserve("stream_window"):
+            remote = ray.remote(num_gpus=1, num_cpus=1, max_restarts=0)(StreamWorker)
+            free, active = list(range(slots)), {}
+
+            def launch(slot, request, attempt=0):
+                try:
+                    # Start cold workers together. Each actor waits only on its own initialization.
+                    while len(self._stream_workers) < slots:
+                        self._stream_workers.append(remote.remote(prepare))
+                    ref = self._stream_workers[slot].execute.remote(function, request[1])
+                except BaseException as exc:
+                    if not attempt:
+                        deliver(request, None, exc)
+                    raise
+                active[ref] = slot, request, attempt, time.monotonic()
+
+            try:
+                launch(free.pop(0), first)
+                while active:
+                    while free and not self._queue and (request := take_ready()):
+                        launch(free.pop(0), request)
+                    waiting = time.monotonic()
+                    ready, _ = ray.wait(list(active), num_returns=1, timeout=0.025 if free else 1)
+                    self.event("ray_wait", holders=list(str(ref) for ref in active), ready=len(ready),
+                               wait_s=time.monotonic()-waiting, resource="stream_actor")
+                    if not ready:
+                        if any(time.monotonic() - r[3] > timeout for r in active.values()):
+                            raise ContractError("resource_unavailable: streaming GPU request deadline exceeded")
+                        continue
+                    ref = ready[0]
+                    slot, request, attempt, submitted = active[ref]
+                    try:
+                        get_started = time.monotonic()
+                        result, info = ray.get(ref)
+                        info["ray_get_s"] = time.monotonic() - get_started
+                        if warmup := info.pop("warmup", None):
+                            self.event("stream_actor_warmup", slot=slot, actor=info["actor"], **warmup)
+                        rebuild = observe(info) if observe is not None else False
+                        elapsed = time.monotonic() - submitted
+                        self.event("stream_device", slot=slot, operation=request[1][0], attempt=attempt,
+                                   round_trip_s=elapsed, non_worker_s=max(0., elapsed - info["worker_wall_s"]),
+                                   first_after_warmup=bool(warmup), **info)
+                    except ray.exceptions.RayActorError as exc:
+                        self.event("stream_actor_failure", slot=slot, operation=request[1][0],
+                                   attempt=attempt, error=type(exc).__name__, retry=not attempt)
+                        if attempt:
+                            raise
+                        self._stream_workers[slot] = remote.remote(prepare)
+                        launch(slot, request, 1)
+                        del active[ref]
+                        continue
+                    except ray.exceptions.RayTaskError as exc:
+                        self.event("stream_actor_failure", slot=slot, operation=request[1][0],
+                                   attempt=attempt, error=type(exc).__name__, retry=False)
+                        deliver(request, None, exc)
+                    else:
+                        deliver(request, result, None)
+                        if rebuild:
+                            del active[ref]
+                            ray.kill(self._stream_workers[slot], no_restart=True)
+                            self._stream_workers[slot] = remote.remote(prepare)
+                            self.event("stream_worker_rebuilt", slot=slot, reason="persistent_memory_pressure")
+                            free.append(slot)
+                            continue
+                    del active[ref]
+                    free.append(slot)
+            except BaseException as exc:
+                self._release_stream_workers()
+                for _, request, _, _ in active.values():
+                    deliver(request, None, exc)
+                raise
+
     def close(self) -> None:
         try:
+            self._release_stream_workers()
             for attr in ("_workers", "_gpu_pipeline_workers"):
                 pool = getattr(self, attr)
                 if pool is not None:
@@ -210,6 +359,29 @@ class NativeSession:
         with borrow_driver(self.reserve):
             yield
 
+    def _await_gpu_release(self, name: str, stages: list[ProcessingStage]) -> None:
+        """Wait for the Ray scheduler to reflect actor teardown before a streaming admission check."""
+        import ray
+
+        needed = max(stage.resources.gpus for stage in stages)
+        started = time.perf_counter()
+        available = ray.available_resources().get("GPU", 0.0)
+        if available >= needed:
+            return
+        while available < needed and time.perf_counter() - started < 30:
+            time.sleep(0.2)
+            available = ray.available_resources().get("GPU", 0.0)
+        self.event(
+            "native_gpu_release_wait",
+            operation=name,
+            needed=needed,
+            available=available,
+            wait_s=time.perf_counter() - started,
+        )
+        if available < needed:
+            message = f"resource_unavailable: {name} requires {needed} GPU, Ray reports {available} after 30s"
+            raise ContractError(message)
+
     def pipeline(self, name: str, stages: list[ProcessingStage], executor: object, tasks: list[Task]) -> list[Task]:
         from concurrent.futures import ProcessPoolExecutor
         from multiprocessing import get_context
@@ -228,8 +400,18 @@ class NativeSession:
             workers = getattr(self, attr)
         # A CPU-only reader never needs to reserve all accelerator slots.
         with self.reserve("native_pipeline") if gpu else nullcontext():
+            if gpu:
+                self._await_gpu_release(name, stages)
             started = time.perf_counter()
-            result = workers.submit(_isolated_pipeline, self._address, payload).result()
+            self.event("native_started", operation=name, gpu=gpu, tasks=len(tasks),
+                       payload_bytes=len(payload), started_ns=time.time_ns())
+            try:
+                result = workers.submit(_isolated_pipeline, self._address, payload).result()
+            except BaseException as exc:
+                self.event("native_failure", operation=name, error=type(exc).__name__, detail=str(exc),
+                           inputs=[dict(task=str(getattr(t, "task_id", "")), files=[str(p) for p in t.data])
+                                   for t in tasks if isinstance(getattr(t, "data", None), (list, tuple))])
+                raise
         self.event(
             "native_pipeline", operation=name, gpu=gpu, tasks=len(tasks), pipeline_wall_s=time.perf_counter() - started
         )

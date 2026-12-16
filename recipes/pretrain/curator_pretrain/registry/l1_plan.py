@@ -16,7 +16,7 @@ def whitespace(cap: int):
     )
 
 
-def describe_l1(source: dict, profile: dict, components: dict, mode: str) -> dict:
+def describe_l1(source: dict, profile: dict, components: dict, mode: str, *, pipeline_mode=None, df_view="D0") -> dict:
     recipe = source["resolved_domain_recipe"]
     normalize = profile["policy"]["normalize"]
     ordered = [source_binding(source), *components["cleaner"], *components["after_clean"], *components["rules"]]
@@ -56,6 +56,11 @@ def describe_l1(source: dict, profile: dict, components: dict, mode: str) -> dic
             name: {**binding, "components": [baseline["components"][1]]}
             for name, binding in contract["record_recipes"].items()
         }
+    if pipeline_mode:
+        contract.update(schema="logical-l1-v2", membership="all_cleaned_occurrences", mode=pipeline_mode,
+            completion=["final_content_id_and_labels","rule_decision","occurrence_inventory","order"])
+        if df_view!="D0":
+            baseline={**contract,"df_population":"cleaned","sampling_exact":normalize["dedup_mode"]}
     return {"contract": contract, "sha256": digest(contract), "df_baseline_sha256": digest(baseline)}
 
 

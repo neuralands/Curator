@@ -18,6 +18,7 @@ CONTENT = "trace_md5_content_hash"
 class NativeExactKeys(ProcessingStage[DocumentBatch, DocumentBatch]):
     name: str = "nemo_shared_exact_keys"
     resources: Resources = field(default_factory=lambda: Resources(cpus=1, gpus=1))
+    scratch: str = "."
     accepts_empty_schema = True
     compact_gpu_safe = True
 
@@ -37,7 +38,7 @@ class NativeExactKeys(ProcessingStage[DocumentBatch, DocumentBatch]):
         table = _physical_table(batch)
         if len(table):
             native = ExactDuplicateIdentification(
-                output_path=".", text_field="text", id_field="trace_record_id", assign_id=False, normalize_text=False
+                output_path=self.scratch, text_field="text", id_field="trace_record_id", assign_id=False, normalize_text=False
             )
             frame = cudf.DataFrame.from_arrow(table.select(["trace_record_id", "text"]))
             keys = native.hash_frame(frame)[EXACT_DUPLICATE_GROUP_FIELD].to_arrow().cast(pa.string())

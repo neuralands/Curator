@@ -23,7 +23,7 @@ class FeatureBudgetError(ContractError):
 
 
 class DeviceFeatures:
-    def __init__(self, texts: pa.ChunkedArray | pa.Array, settings: GPUSettings) -> None:
+    def __init__(self, texts: pa.ChunkedArray | pa.Array, settings: GPUSettings, *, upload=None, span_window=0) -> None:
         import cupy as cp
         import numpy as np
 
@@ -43,8 +43,11 @@ class DeviceFeatures:
             if last > first
             else np.zeros(0, dtype="uint8")
         )
-        self.data = cp.asarray(raw)
-        self.offsets = cp.asarray(raw_offsets - first)
+        if upload is None:
+            self.data = cp.asarray(raw)
+            self.offsets = cp.asarray(raw_offsets - first)
+        else:
+            self.data, self.offsets = upload(raw, raw_offsets - first)
         self.tc, self.pc = (cp.zeros(self.records, dtype=cp.int64) for _ in range(2))
         self.to = self.po = cp.zeros(self.records + 1, dtype=cp.int64)
         self.starts = self.ends = self.pf = self.pe = self.pd = cp.zeros(0, dtype=cp.int64)
@@ -52,7 +55,7 @@ class DeviceFeatures:
         if not self.records:
             self.paragraphs, self.total = 0, 0
             return
-        self._find_spans()
+        self._find_spans(span_window)
         self.paragraphs = len(self.pf)
         self.ng = cp.zeros(self.records, dtype=cp.uint64)
         counts = cp.zeros(self.paragraphs + self.records, dtype=cp.int64)
@@ -73,7 +76,7 @@ class DeviceFeatures:
             msg = "GPU feature expansion exceeds batch budget; lower the text batch, never truncate"
             raise FeatureBudgetError(msg)
 
-    def _find_spans(self) -> None:
+    def _find_spans(self, span_window) -> None:
         import cupy as cp
         import numpy as np
 
@@ -84,7 +87,6 @@ class DeviceFeatures:
             return
         alpha, space = device_unicode()
         flags = cp.empty(size, dtype=cp.uint8)
-        boundary = cp.empty_like(flags)
         threads = 256
         grid = ((size + threads - 1) // threads,)
         module().get_function("classify_bytes")(
@@ -97,15 +99,47 @@ class DeviceFeatures:
             (threads,),
             (self.offsets, np.int64(self.records), flags),
         )
-        module().get_function("boundaries")(grid, (threads,), (self.data, flags, np.int64(size), boundary))
-        self.starts = cp.flatnonzero(boundary & 1)
-        self.ends = cp.flatnonzero(boundary & 2) + 1
-        paragraph_starts = cp.flatnonzero(boundary & 4)
-        del boundary
-        # Unsigned prefix differences stay exact for any individual token <4 GiB.
-        letters = cp.cumsum((flags & 2) != 0, dtype=cp.uint64 if size >= 2**32 else cp.uint32)
-        before = letters[self.starts] - ((flags[self.starts] & 2) != 0)
-        self.alpha = (letters[self.ends - 1] != before).astype(cp.uint8)
+        if span_window and size > span_window:
+            # Retain document offsets and global token positions across all windows. The
+            # feature planner below sees the entirety of each paragraph and DF document.
+            starts, ends, paragraphs = [], [], []
+            boundary = cp.empty(span_window, dtype=cp.uint8)
+            for base in range(0, size, span_window):
+                count = min(span_window, size - base)
+                module().get_function("boundary_window")(
+                    ((count + threads - 1) // threads,), (threads,),
+                    (self.data, flags, np.int64(base), np.int64(count), boundary),
+                )
+                starts.append(cp.flatnonzero(boundary[:count] & 1) + base)
+                ends.append(cp.flatnonzero(boundary[:count] & 2) + base + 1)
+                paragraphs.append(cp.flatnonzero(boundary[:count] & 4) + base)
+            del boundary
+            self.starts = cp.concatenate(starts)
+            del starts
+            self.ends = cp.concatenate(ends)
+            del ends
+            paragraph_starts = cp.concatenate(paragraphs)
+            del paragraphs
+            if len(self.starts) != len(self.ends):
+                raise ContractError("Windowed token boundary count changed")
+            self.alpha = cp.empty(len(self.starts), dtype=cp.uint8)
+            if len(self.starts):
+                module().get_function("token_has_letter")(
+                    ((len(self.starts) + 7) // 8,), (threads,),
+                    (flags, self.starts, self.ends, np.int64(len(self.starts)), self.alpha),
+                )
+        else:
+            boundary = cp.empty_like(flags)
+            module().get_function("boundaries")(grid, (threads,), (self.data, flags, np.int64(size), boundary))
+            self.starts = cp.flatnonzero(boundary & 1)
+            self.ends = cp.flatnonzero(boundary & 2) + 1
+            paragraph_starts = cp.flatnonzero(boundary & 4)
+            del boundary
+            # Unsigned prefix differences stay exact for any individual token <4 GiB.
+            letters = cp.cumsum((flags & 2) != 0, dtype=cp.uint64 if size >= 2**32 else cp.uint32)
+            before = letters[self.starts] - ((flags[self.starts] & 2) != 0)
+            self.alpha = (letters[self.ends - 1] != before).astype(cp.uint8)
+        del flags
         self.to = cp.searchsorted(self.starts, self.offsets)
         self.tc = cp.diff(self.to)
         self.po = cp.searchsorted(paragraph_starts, self.offsets)

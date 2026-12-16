@@ -147,6 +147,8 @@ def normalize_records(
     policy: dict[str, Any] | None = None,
     profile: dict[str, Any] | None = None,
     transform: Callable[[list[dict]], None] | None = None,
+    baseline: list[dict] | None = None,
+    selected_domain: str | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     policy = policy or {"bare": False, "drop_fields": [], "max_whitespace_run_chars": 128}
     reader_hash = digest(reader_policy(source.get("reader")))
@@ -207,7 +209,7 @@ def normalize_records(
         if source.get("resolved_l0_labels"):
             from curator_pretrain.registry.l0_annotations import annotation, routes
 
-            base.update(annotation(source, provenance, locator, store=store))
+            base.update(annotation(source, provenance, locator, store=store, original=original))
             domains = base["primary_domain"]
             try:
                 routes(domains)
@@ -222,6 +224,9 @@ def normalize_records(
                 )
                 continue
             head = domains[0]
+            if selected_domain and head!=selected_domain:
+                errors.append({**base,"processing_domain":head,"reason_code":"out_of_scope","normalization_outcome":"outside"})
+                continue
             recipe = source["record_recipes"][head]
             base.update(
                 processing_domain=head,
@@ -314,6 +319,17 @@ def normalize_records(
             }
         )
 
+    if baseline is not None:
+        for row in rows:
+            original_text = limit_whitespace(row["text"], policy["max_whitespace_run_chars"])
+            if original_text.strip():
+                baseline.append({
+                    "trace_record_id": row["trace_record_id"],
+                    "trace_source_locator": row["trace_source_locator"],
+                    "processing_domain": row["processing_domain"],
+                    "text": original_text,
+                    "id": content_id(original_text),
+                })
     if transform is not None:
         transform(rows)
     else:

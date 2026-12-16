@@ -1,7 +1,7 @@
 {
   "schema_version": "1.0",
   "base": "shared-nemo-l012-v1",
-  "requirements": "web_requirements.in",
+  "requirements": "general_requirements.in",
   "resolved_lock": null,
   "resources": {},
   "capabilities": [

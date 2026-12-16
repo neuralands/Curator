@@ -1,0 +1,36 @@
+{
+  "execution": {
+    "backend": "xenna",
+    "executor_config": {},
+    "scheduler": "streaming",
+    "dedup_id_mode": "partitioned"
+  },
+  "extensions": {
+    "modules": [],
+    "cleaner": null,
+    "after_clean": [],
+    "substring": null
+  },
+  "dedup": {
+    "reference_commit": "e19b29901a8da95c5898d38973448ecf61509fa2",
+    "pool_mode": "initial",
+    "reference_pool_artifact_id": null
+  },
+  "processing_profiles": null,
+  "stage_parameters": {
+    "normalize": "@stages/01-normalize-partitioned.json",
+    "clean": "@stages/02-clean-dedup-decontam-cuda.json"
+  },
+  "source_recipes": null,
+  "sublabel_profiles": null,
+  "domain_overrides": {},
+  "streaming": {
+    "contract": "logical-l1-v2"
+  },
+  "candidate_backend": "native",
+  "verification_limits": {
+    "component_rows": 4096,
+    "component_bytes": 67108864,
+    "pairs": 100000
+  }
+}

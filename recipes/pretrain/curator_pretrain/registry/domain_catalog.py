@@ -16,7 +16,7 @@ from curator_pretrain.shared.paths import RECIPE_DIR
 if TYPE_CHECKING:
     from curator_pretrain.orchestration.pipeline import MainPipeline
 
-DOMAIN_KEYS = frozenset({"web", "math", "code", "agentic", "reasoning", "long_context"})
+DOMAIN_KEYS = frozenset({"general", "math", "code", "agentic", "reasoning", "long_context"})
 STEPS = frozenset({"ingest", "normalize", "source_exact", "dedup", "decontam"})
 ROOT = Path(__file__).resolve().parents[1] / "domain_recipes"
 
@@ -141,7 +141,7 @@ def _parameters(folder: Path, filename: str) -> tuple[Path, dict]:
     if any(not isinstance(v, str) or not v.strip() for v in parameters["definitions"].values()):
         msg = "Domain parameter definitions cannot be blank"
         raise ContractError(msg)
-    if set(parameters["overrides"]) - {"normalize", "dedup", "decontamination", "reader", "execution", "extensions"}:
+    if set(parameters["overrides"]) - {"normalize", "dedup", "decontamination", "reader", "execution", "extensions", "verification"}:
         msg = "Unknown Domain override section"
         raise ContractError(msg)
     return parameter_file, parameters
@@ -186,6 +186,11 @@ def load_recipe(name: str, version: str = "1") -> dict:
             raise ContractError(msg)
         parent = load_recipe("default", "1")
     parameter_file, parameters = _parameters(folder, blob["parameters"])
+    # Verification never participates in text preparation. Freeze it separately in
+    # resolve_hooks(), so a threshold change does not renumber cleaned occurrences.
+    verify=parameters["overrides"].pop("verification",None)
+    if verify is not None:
+        parameters["definitions"]={k:v for k,v in parameters["definitions"].items() if not k.startswith("verification.")}
     environment_file, environment, requirements, lock = _environment(folder, blob["environment"])
     acceptance_file = _resource(folder, blob["acceptance"])
     acceptance = _read(
@@ -208,6 +213,12 @@ def load_recipe(name: str, version: str = "1") -> dict:
         str(p.relative_to(ROOT)): file_sha256(p)
         for p in (path, parameter_file, environment_file, requirements, acceptance_file)
     }
+    if verify is not None:
+        # Use the canonical projection in the processing identity only. The complete
+        # file SHA is bound to the verifier and to the immutable run inventory.
+        import hashlib
+        import json as json_projection
+        files[str(parameter_file.relative_to(ROOT))]=hashlib.sha256((json_projection.dumps(parameters,indent=2,ensure_ascii=False)+"\n").encode()).hexdigest()
     files.update({str(p.relative_to(ROOT)): file_sha256(p) for p in folder.glob("l*/*_parameters.json")})
     if lock:
         files[str(lock.relative_to(ROOT))] = file_sha256(lock)

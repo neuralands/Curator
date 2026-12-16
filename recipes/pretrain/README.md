@@ -1,19 +1,18 @@
 # 预训练数据与组件贡献指南
 
-> **从下载端证书开始。** 每条正文只绑定一个主域。先核对原件和标签，再确认运行模式。 [接入与验收](L0_L2.md)
+> **[第七版双入口](PIPELINES.md)**　[单域 Test](curator_pretrain/orchestration/domain_test/README.md) · [全局 Product](curator_pretrain/orchestration/product/README.md) · [验收](STREAMING_MATRIX.md)
 
-**[先看主流程图](assets/main-pipeline.svg) · [三分支配置和依赖图](POOL_EVAL.md#单独生成-exactfuzzy-和去污属性) · [首次建池、增量和分域 Eval](POOL_EVAL.md)**
+**贡献入口**　[接入新数据](#data-contributors) · [维护域规则](DOMAIN_RECIPES.md) · [新增公共组件](#component-contributors) · [基础设施](#infra-contributors)。新清洗方法从同一 L0 快照派生独立版本，先比较域内报告，再走相同范围的生产诊断。
 
-每个来源在 L0 → L1 内完成正文构造、归一化、域清洗、源内 Exact 策略、筛选与排序，只发布一次正式 L1。下游可选择两条路线。
+![Test 与 Product 主流程](assets/main-pipeline.svg)
 
-| 运行目标 | 有效配置 | 完成边界 |
-| --- | --- | --- |
-| 默认正式流程 | `exact_first`、`pool`、`release` | Global Exact 筛选 → Fuzzy 筛选 → 按保护范围去污。验收通过才发布 L2。 |
-| 新版三分支对照 | `independent`、`domain`、`diagnostic` | Global Exact、域内 Fuzzy 和全候选去污分别生成属性，再按记录汇合。结果是 L1 诊断数据，不能进入训练池。 |
+[单域配置](configs/pipelines/domain_test.json) · [全局配置](configs/pipelines/product.json) · [打印版](assets/main-pipeline.pdf) · [验收判据](V7_CHECKLIST.md)
 
-运行 `curator-pretrain plan --config run.json` 核对 `decision_order`、`fuzzy_scope` 和 `eval_mode`。完整三分支需明确运行到 `--until decontam`。
+下文标为「旧图」的内容仅供历史回放。新任务按第七版模板执行。
 
-**六 Domain 贡献入口：[配方、真实步骤、参数、环境和验收](DOMAIN_RECIPES.md)**。`web / math / code / agentic / reasoning / long_context` 共用 Default 的 L0、L1、L2 模板；用 `domain-plan --config ...` 查看已解析计划。Data Mix 的实现目录统一为 `stages/s03_data_mix/`。L3 统一，L4 本轮暂缓。
+**General 通用域**　新配置统一写 `general`。参见[标签继承](LAYERS.md#general-标签如何继承)、[配方](curator_pretrain/domain_recipes/general/GENERAL_GUIDE.md)和 [Eval 封存](POOL_EVAL.md#general-域的-eval-封存)。
+
+**六 Domain 贡献入口：[配方、真实步骤、参数、环境和验收](DOMAIN_RECIPES.md)**。`general / math / code / agentic / reasoning / long_context` 共用 Default 的 L0、L1、L2 模板；用 `domain-plan --config ...` 查看已解析计划。Data Mix 的实现目录统一为 `stages/s03_data_mix/`。L3 统一，L4 本轮暂缓。
 
 **第一次使用：[从 L0 开始的操作顺序、默认规则、可选过滤与陷阱](START_HERE.md)。** 下文按数据、组件和基础设施贡献说明接口与交付要求；参数集中在 [PARAMETERS.md](PARAMETERS.md)，逐层标签集中在 [LAYERS.md](LAYERS.md)。
 
@@ -37,11 +36,11 @@
 
 **大规模处理：[分片、CPU/内存/I/O 参数与当前扩展边界](SCALING.md)**。区分小数据的 bounded 入口与 opt-in partitioned 候选；处理量、读批、原始文件和最终逻辑分区分别配置，实际规模须单独验收。
 
-**运行环境：[NeMo 原生优先的统一 CPU/GPU 环境](ENVIRONMENT.md)**。默认保留 CPU 去污对照；CUDA 去污为显式后端。当前新锁解析通过，真实 GPU/完整 L2/镜像发布分别验收。
+**运行环境：[NeMo 原生优先的统一 CPU/GPU 环境](ENVIRONMENT.md)**。Product 模板选用 CUDA 去污，Test 不执行去污。旧图保留 CPU 对照。当前新锁解析通过，真实 GPU/完整 L2/镜像发布分别验收。
 
 **当前政策：[NeMo 原生去重＋Marin 等价去污](MARIN_ALIGNMENT.md)**。来源转换保留已确认配方，标签与追溯沿用项目契约；GPU 去污细节见 [开发与验收](GPU_DECONTAMINATION.md)。
 
-**本轮实际执行范围为 L0 → L2。** 先查[来源选择指南](SOURCE_RECIPES.md)与[292 项来源对照表](MARIN_SOURCE_INVENTORY.md)，再选择完整来源配方。Math 的题答、Code 的仓库、Agentic 的消息必须先构造正文，再检查非空、计算内容 ID 和执行源内 exact；标签不等于已经执行了来源配方。后面的 L3/L4、质量与 Data Mix 是独立接口和待验收路线。
+**旧图**　**本轮实际执行范围为 L0 → L2。** 先查[来源选择指南](SOURCE_RECIPES.md)与[292 项来源对照表](MARIN_SOURCE_INVENTORY.md)，再选择完整来源配方。Math 的题答、Code 的仓库、Agentic 的消息必须先构造正文，再检查非空、计算内容 ID 和执行源内 exact；标签不等于已经执行了来源配方。后面的 L3/L4、质量与 Data Mix 是独立接口和待验收路线。
 
 本项目以 NVIDIA NeMo Curator 的组件与执行器为基础，Marin 提供去重、去污和聚类标准，CLIMB 提供 Data Mix 结构。`curator_pretrain` 是项目的配方、追踪与必要适配层；正式计算通过 NeMo Stage 编排。
 
@@ -50,6 +49,8 @@
 五项联合改造以同一提交验收：来源 sublabel、[联合环境](ENVIRONMENT.md)、[实际目录与贡献接口](REPOSITORY_DESIGN.md)、[Marin infra 与规模边界](SCALING.md)、下方细化流程图。[联合验收记录](MARIN_ALIGNMENT.md#015-五项联合验收范围候选)分别列出各项证据和缺口。有界版 bounded 保留；大输入的 partitioned 工程候选和参数入口见 [阶段①](parameters/01-normalize.md)。构建、CPU、GPU、规模和正式数据准入分别记录，不用旧版报告代替新版执行。
 
 ## 本轮联合验收状态
+
+第七版以[验收判据](V7_CHECKLIST.md)逐项核对。主入口的单卡诊断使用部分 Eval 和历史标签，不能授权正式发布。以下旧版本记录说明实现沿革。
 
 | 范围 | 当前证据 |
 | --- | --- |
@@ -63,7 +64,7 @@
 
 ![四阶段主流程、两次 Exact、L0–L4 与独立方法验证](assets/main-pipeline.svg)
 
-[打开可缩放 SVG](assets/main-pipeline.svg)。两条路线共用原生 MD5、GPU MinHash/LSH/CC 和固定 DF 基线。三分支按来源输出正式 L1，域内 Fuzzy 不读取 Global Exact 的删除结果。去污覆盖清洗后的全部候选，并从正式 L1 定位 DF 基线。[三分支输入、交汇与准入范围](POOL_EVAL.md#单独生成-exactfuzzy-和去污属性)
+**旧图**　[打开可缩放 SVG](assets/main-pipeline.svg)。两条路线共用原生 MD5、GPU MinHash/LSH/CC 和固定 DF 基线。三分支按来源输出正式 L1，域内 Fuzzy 不读取 Global Exact 的删除结果。去污覆盖清洗后的全部候选，并从正式 L1 定位 DF 基线。[三分支输入、交汇与准入范围](POOL_EVAL.md#单独生成-exactfuzzy-和去污属性)
 
 ① 接入、归一化与域清洗 → ② 跨源去重与去污 → ③ 质量评分、percentile 分桶与 20 域构建 → ④ Qwen 分词与 CLIMB Data Mix。评分与聚类属性都完成才合成 L3，之后进入配比搜索。
 
@@ -72,7 +73,7 @@
 | 数据层级 | 达到该层级的条件 | 未达到的边界 |
 | --- | --- | --- |
 | **L0 · Raw** | 封存完全原始的数据文件，保留字节、来源与 SHA-256 | 尚未 normalize |
-| **L1 · Normalized** | 完成归一化、域清洗、源内 Exact 政策、筛选与排序，保留稳定 ID 和来源定位 | 跨源去重预览或诊断结果仍在 L1 |
+| **旧图** **L1 · Normalized** | 完成归一化、域清洗、源内 Exact 政策、筛选与排序，保留稳定 ID 和来源定位 | 跨源去重预览或诊断结果仍在 L1 |
 | **L2 · Dedup + Decontam** | 按冻结成员去重，再按该记录需要的公共及专项 Eval 去污 | **无质量评分、无聚类结果** |
 | **L3 · Scored + Clustered** | 同一 L2 的质量评分和聚类均完成，联合形成带分数与域分配的语料 | 只完成其中一项不发布新的分级语料 |
 | **L4 · Specialized high quality** | 原先 L3 所指的高质量 synthetic / long-context / reasoning / agentic 数据，有独立专项验收证据 | 不是高分桶自动升级；仍须满足上游处理条件 |
@@ -89,17 +90,17 @@ Megatron-LM 训练读取边界可能需要 `.bin/.idx`；正式数据版本仍�
 
 | 操作 | 当前入口与组件 | 实现及验证边界 |
 | --- | --- | --- |
-| 封存原始 L0 | `run --until ingest` | 只封存原始文件和来源，不进行 normalize；仍要求已准备好的同一 fork Linux 环境 |
-| 接入已下载的 L0 原件 | run --config ... --until ingest | 核验原件、完整证书与标签，保存引用。 |
+| **旧图** 封存原始 L0 | `run --until ingest` | 只封存原始文件和来源，不进行 normalize；仍要求已准备好的同一 fork Linux 环境 |
+| **旧图** 接入已下载的 L0 原件 | run --config ... --until ingest | 核验原件、完整证书与标签，保存引用。 |
 | 验证复用、恢复与状态 | `--cache-mode verified/refresh/off`、`status`、`cache-explain`、`run-update` | L0–L2 的参数/导入闭包、完整分片回执恢复和来源更新已接线；不能因质量配置变化清空全部上游；无 stale owner 自动抢占 |
-| 正式接入 Parquet、归一化 | `run --until normalize`；NeMo `Pipeline`、`FilePartitioningStage`、`BaseFileReader` 扩展及 `ParquetReaderStage` | 已通过真实 Linux/NeMo/Xenna 合成 CPU 接入；覆盖 Code 的源内 exact 例外及独立 QA 契约样例。原生 GPU Exact 组件已通过，默认 Normalize CLI 与真实来源仍须分别验收 |
-| 域清洗、非空检查与逐来源发布 | `run --until normalize`，复用 NeMo `Modify`、`Score`、`Filter` 和 `ParquetWriter` | 兼容入口 `--until clean` 只合流已发布的 L1，清洗规则在源内 Exact 前执行 |
+| **旧图** 正式接入 Parquet、归一化 | `run --until normalize`；NeMo `Pipeline`、`FilePartitioningStage`、`BaseFileReader` 扩展及 `ParquetReaderStage` | 已通过真实 Linux/NeMo/Xenna 合成 CPU 接入；覆盖 Code 的源内 exact 例外及独立 QA 契约样例。原生 GPU Exact 组件已通过，默认 Normalize CLI 与真实来源仍须分别验收 |
+| **旧图** 域清洗、非空检查与逐来源发布 | `run --until normalize`，复用 NeMo `Modify`、`Score`、`Filter` 和 `ParquetWriter` | 兼容入口 `--until clean` 只合流已发布的 L1，清洗规则在源内 Exact 前执行 |
 | 声明式启发式过滤 | `extensions.rules=nemo_heuristic_rules@1`；复用 NeMo WordCount/Numbers/NonAlphaNumeric/RepeatedLines/RepeatedParagraphs | 可按语种和类型选择；完整规则分数及失败原因保留，不默认对所有数据启用；Linux/Ray 集成待验证 |
-| 运行前检查 | `preflight --config ... --until clean`，跨平台仅检查文件可加 `--static-only` | 不启动任务；检查真实 Parquet、正文列、上限、政策/范围及可发现依赖，不代替运行验收 |
-| NeMo 原生跨源去重 | `run --until dedup`；原生 MD5、GPU MinHash/LSH/CC、keep-one 和追踪筛选 | 固定参考 Pool；来源 Fuzzy 例外不豁免 Exact；未经去污仍为 L1 |
+| **旧图** 运行前检查 | `preflight --config ... --until clean`，跨平台仅检查文件可加 `--static-only` | 不启动任务；检查真实 Parquet、正文列、上限、政策/范围及可发现依赖，不代替运行验收 |
+| NeMo 原生去重 | Test 域内两路，Product 全局三路 | 独立生成 Exact 和 Fuzzy 候选。保留例外仍参与 Exact 和去污 |
 | Marin 等价去污 | `run --until decontam`；显式 CPU/CUDA 后端 | 固定实际 Eval、Bloom、完整归一化 DF 范围及验收；只标记不授予 L2 |
 | 旧 CPU 算法对照 | `run-reference` 使用匹配的旧阶段政策；保留用于 oracle | 不接收新的 NeMo 参数冒充旧 Marin；不等于正式主线或 GPU 已验收 |
-| 固定 L0 或 L1 产出新派生版本 | `run --from-l0 <id> --until normalize` 或 `--from-l1 <id> --until clean/dedup/decontam` | L0 可生成独立清洗版本；正式 L1 可用于后续去重。两边分别完成 dedup/decontam 才成为 L2-A/L2-B |
+| **旧图** 固定 L0 或 L1 产出新派生版本 | `run --from-l0 <id> --until normalize` 或 `--from-l1 <id> --until clean/dedup/decontam` | L0 可生成独立清洗版本；正式 L1 可用于后续去重。两边分别完成 dedup/decontam 才成为 L2-A/L2-B |
 | 查看并选择贡献组件 | `components --config ...`；`ComponentSpec` / `register_component` / `extensions` | `source_prepare` 按来源配方接线；`cleaner`、`after_clean`、`rules` 已接线；整条 Dedup/Decontam 通过 Domain step 绑定；未接通的 L3/训练 slot 不执行 |
 | 模型评分、域构建、L3 两种表示、训练搜索与入池发布 | 模型/训练适配尚待接入 | 接口、部分内核和提交契约已有；不因配置存在而宣称已执行或验收 |
 | 查看验证要求 | `validation-plan --kind ...` | 只生成检查计划，不执行验证、不判定通过 |
@@ -108,7 +109,7 @@ Megatron-LM 训练读取边界可能需要 `.bin/.idx`；正式数据版本仍�
 
 0.9.0 的运行证据为24项来源行为对照、8项真实 NeMo/格式集成、5项参数与 Ray 调度检查，均为合成 CPU 样例；另有5项静态配置/文档检查。实际测试代码与本地54个源码/配置文件的 SHA-256 一致。范围和剩余门槛见 [MARIN_ALIGNMENT.md](MARIN_ALIGNMENT.md#090-的实际验证范围)，不能据此给280个来源批量授予验收状态。
 
-默认 normalize 包含源内 GPU Exact，已有 L0 用 `--from-l0` 直接复用，无需重新复制封存。使用 [统一环境](ENVIRONMENT.md) 的同一 fork 及按需能力组：`cuda13` 对齐 NeMo 原生依赖，`cpu_reference` 保留 CPU 去污。CPU-only 可以运行组件和准备步骤，不能宣称已完成默认源内 Exact。
+**旧图**　默认 normalize 包含源内 GPU Exact，已有 L0 用 `--from-l0` 直接复用，无需重新复制封存。使用 [统一环境](ENVIRONMENT.md) 的同一 fork 及按需能力组：`cuda13` 对齐 NeMo 原生依赖，`cpu_reference` 保留 CPU 去污。CPU-only 可以运行组件和准备步骤，不能宣称已完成默认源内 Exact。
 
 新运行按[统一环境指南](ENVIRONMENT.md)选择已验收镜像，或显式准备新隔离环境。不要先同步根 `all` 环境再无约束安装 recipe；它会带入与 Marin 数据栈不相容的推理依赖。NeMo 与 recipe 仍从同一 editable checkout 执行，以便追踪实际实现。环境创建与同步遵守仓库 `AGENTS.md`；临时脚本、数据、缓存和输出均在仓库外。
 
@@ -149,7 +150,7 @@ recipe 已分为 `orchestration/`、`core/`、独立的 `infra/`、`registry/`�
 | 贡献操作 | 固定输入 → 输出 | 当前调用与下一道门槛 |
 | --- | --- | --- |
 | 接入 | 下载端原件和对应证书 | --until ingest 在个人空间登记引用。原件保持原格式。 |
-| 修改字段映射或 normalize profile | 同一个 L0 → 独立 L1-A/L1-B | `--from-l0 <id> --until normalize`；对照正文、内容 ID、保留/排除与来源还原 |
+| **旧图** 修改字段映射或 normalize profile | 同一个 L0 → 独立 L1-A/L1-B | `--from-l0 <id> --until normalize`；对照正文、内容 ID、保留/排除与来源还原 |
 | 修改清洗方法 | 同一个 L0 → 独立清洗并排序的 L1-A/L1-B | 路线 B；分别继续同一 dedup/decontam/quality/domain 政策 |
 | 跨源去重 | 清洗后 L1＋固定参考 Pool | `--until dedup` 在默认流程返回去重后 L1，三分支仅返回 Exact 和 Fuzzy 属性 |
 | 去污染 | 去重后数据＋完整实际 eval → 未评分/聚类 L2 | `--until decontam`；须提供已封存、可验证的实际 eval；仅目录清单不足以执行 |
@@ -189,14 +190,15 @@ L0 不要求正文列，也不因归档而删除字段或解压原件。normaliz
 
 先填 `processing_domain` 和固定 `domain_recipe`，内容多标签仍写 `data_types`。模板、未知域、多路线歧义拒绝执行。已有来源转换继续独立选择；完整配置及逐项参数来源用 `domain-plan --config ...` 查看。固定原参考 Pool 中的来源在 `domain_routing.reference_sources` 明确归属；共同比较范围不能因分流缩小。[字段、继承与比较拓扑定义](DOMAIN_RECIPES.md)。
 
-将 `recipes/pretrain/configs/main.json` 复制到仓库外的工作配置目录。填写 `tracking_root`，将 `sources` 中的条目替换为你的来源；下面只展示该条目的关键字段，不是完整配置文件：
+**旧图**　将 `recipes/pretrain/configs/main.json` 复制到仓库外的工作配置目录。填写 `tracking_root`，将 `sources` 中的条目替换为你的来源；下面只展示该条目的关键字段，不是完整配置文件：
 
 ```json
 {
   "source_id": "my_org/my_dataset", "revision": null,
   "files": ["/absolute/path/input.parquet"],
   "text_field": "body", "id_field": "id",
-  "language": "zh", "data_types": ["web"], "upstream_level": null,
+  "language": "zh", "data_types": ["general"], "upstream_level": null,
+  "processing_domain": "general", "domain_recipe": {"name": "general", "version": "1"},
   "processing_profile": "marin_default"
 }
 ```
@@ -243,19 +245,19 @@ L0 不要求正文列，也不因归档而删除字段或解压原件。normaliz
 | `level=L3` | 同一 L2 完成 quality scoring 与 clustering 后联合形成的数据集 | 必须同时具有质量分数、域分配及冻结策略引用；当前执行器待接。 |
 | `level=L4` | 有专项质量依据的高质量 synthetic、long-context、reasoning 或 agentic 数据 | 对应旧方案的 L3；必须有专项类型、报告和上游处理证据，没有自动升级 CLI。 |
 | `level_schema_version` | 项目层级语义版本，当前固定字符串 `"2.0"` | 正文记录和 artifact metadata 都保存；与 `schema_version="1.0"` 的配置/manifest 格式版本不同。 |
-| `data_types` | 内容性质，可用值为 `web`、`code`、`math`、`synthetic`、`long_context`、`reasoning`、`agentic`、`other` | 按实际内容选择，可多选；它不是质量排名，也不是 20 域聚类编号。 |
+| `data_types` | 内容性质，可用值为 `general`、`code`、`math`、`synthetic`、`long_context`、`reasoning`、`agentic`、`other` | 按实际内容选择，可多选；它不是质量排名，也不是 20 域聚类编号。 |
 | `sublabels` | 逐记录的原厂子标签及 CPU 规则标签，如 `code_language:python` | 从下载端证书关联的记录标签继承；保留原值与证据，未知为 unknown，多语言可多选。与自然语言、质量分数和二十个语义域分开，L2 不因这些标签升级为 L3。[规则与配置](SUBLABELS.md)。 |
 | 质量桶 | 固定评分策略下的 percentile 分桶结果 | 作为 L3 准备属性产生，不能手工以 L0–L4 代替。 |
 | `decontamination_status` | 去污染执行状态 | 当前相关产物为 `eval_pending`；没有正式去污证据时不能标记完成。 |
 | `eligible_for_training` | 是否具备训练准入条件的显式标记 | 当前正式归一化、清洗及参考去重预览均为 `false`。字段缺失同样不构成准入证据。 |
 
-三个例子：原始网页输入使用 `data_types=["web"]`，先封存 L0、normalize 到 L1，单纯清洗后仍是 L1；代码语料同样需完成指定范围的 dedup、decontam 后才能是 L2；外部高质量合成推理语料可登记 `data_types=["synthetic","reasoning"]` 和真实的 `upstream_level`，本地仍从 L0 开始，不自动变成 L4。
+三个例子：原始网页输入使用 `data_types=["general"]`，先封存 L0、normalize 到 L1，单纯清洗后仍是 L1；代码语料同样需完成指定范围的 dedup、decontam 后才能是 L2；外部高质量合成推理语料可登记 `data_types=["synthetic","reasoning"]` 和真实的 `upstream_level`，本地仍从 L0 开始，不自动变成 L4。
 
 `long_context` 描述长上下文数据类型。本项目尚未统一规定一个长度阈值；贡献报告必须说明本数据采用的 Qwen 有效 token 长度定义、范围及构造方式，不能自行把某个字符数写成全项目标准。
 
 L4 不自动获得模糊去重豁免。L3 的普通网页即使位于高 percentile 桶，也不会自动变成 L4。数据等级不替代方法效果验证或训练入池验收。
 
-旧快照不原地重写。旧版未标 `level_schema_version` 的 L1/L2/L3 不能按这版含义直接解释，也不能直接传给新的 `--from-l1`；应保留旧引用，按明确的新运行从原始快照重新处理。
+**旧图**　旧快照不原地重写。旧版未标 `level_schema_version` 的 L1/L2/L3 不能按这版含义直接解释，也不能直接传给新的 `--from-l1`；应保留旧引用，按明确的新运行从原始快照重新处理。
 
 #### A3. 检查计划，复用或封存 L0，再归一化到 L1
 
@@ -272,13 +274,13 @@ python -m curator_pretrain run --config /absolute/path/main.json \
   --until normalize --resume-run-id <pipeline_run_id>
 ```
 
-`--until normalize` 表示处理到归一化 L1 后停止；也可在新运行直接使用它，管线仍先独立保存 L0。
+**旧图**　`--until normalize` 表示处理到归一化 L1 后停止；也可在新运行直接使用它，管线仍先独立保存 L0。
 
 退出码为 0 只表示命令完成到其声明的边界；是否等待、是否具备训练条件仍读取输出状态。参数或配置错误通常返回 2，应先修正原因再重跑。程序调用 `MainPipeline.run` 必须检查 `target_satisfied`：失败或阻塞时 `artifacts` 仍可能列出可恢复的上游产物，不能仅凭非空列表或行数判断目标成功；CLI 对失败/阻塞目标分别返回 2/3。
 
 命令输出中的 `pipeline_run_id` 是本次逻辑运行身份；`artifacts` 列表引用各来源的归一化 L1；`status` 应为 `stopped_after_normalize`。保存这些实际身份，后续不要靠目录修改时间猜输入版本。
 
-检查输入文件数量、记录数、正文映射、原始 ID、语言和类型。缺失、`None` 或转换后为空白的正文进入 `rejected`；bytes 按 UTF-8 替换非法字节，其他非空值转为字符串。不可编码 Unicode 或解析问题进入 `errors`，均保存完整 Parquet。normalize 已压缩超过 128 字符的空白段、重算追溯用 XXH3 内容 ID，并按所选 profile 完成原生 MD5 源内 exact；重复记录另存，不静默丢弃。
+**旧图**　检查输入文件数量、记录数、正文映射、原始 ID、语言和类型。缺失、`None` 或转换后为空白的正文进入 `rejected`；bytes 按 UTF-8 替换非法字节，其他非空值转为字符串。不可编码 Unicode 或解析问题进入 `errors`，均保存完整 Parquet。normalize 已压缩超过 128 字符的空白段、重算追溯用 XXH3 内容 ID，并按所选 profile 完成原生 MD5 源内 exact；重复记录另存，不静默丢弃。
 
 修改 normalize 时，从同一个封存原件产生独立结果，不需再次下载或读取原始外部路径：
 
@@ -317,7 +319,7 @@ curator-pretrain eval-check --config run.json --domain math
 curator-pretrain run --config run.json --from-l1 <L1-id> --until decontam
 ```
 
-`--until clean` 合流已清洗的 L1。更改正文配方需从同一 L0 重新生成 L1。部分材料选 `diagnostic` 并查看覆盖缺口及命中，正式发布使用 `release`。在 `domain_results` 查看各域产物，在 `nodes` 查看等待原因。[逐项定义、封存与恢复](POOL_EVAL.md)
+**旧图**　`--until clean` 合流已清洗的 L1。更改正文配方需从同一 L0 重新生成 L1。部分材料选 `diagnostic` 并查看覆盖缺口及命中，正式发布使用 `release`。在 `domain_results` 查看各域产物，在 `nodes` 查看等待原因。[逐项定义、封存与恢复](POOL_EVAL.md)
 
 如需有界算法审计，单独运行参考入口；它不是上述正式运行的继续：
 
@@ -379,8 +381,8 @@ python -m curator_pretrain validation-plan --kind new_data
 ### 路线 B：从同一个 L0 贡献清洗方法与候选数据
 
 1. 固定同一来源的 L0 ArtifactRef、原字段映射及标签证书。记录 A、B 改变的配方、参数与预期影响。
-2. 在对应域的 `extensions.cleaner`、`after_clean` 或 `rules` 选择组件。正文构造之后执行改写和规则，更新内容哈希，再做源内 Exact 与排序。保留来源例外、规则分数和排除原因。
-3. 分别运行 `curator-pretrain run --config A.json --from-l0 <id> --until normalize` 和使用 `B.json` 的相同命令，取得 L1-A 与 L1-B。核对逐条正文差异、排除原因、两组实验的分母和完整原件追踪。
+2. **旧图** 在对应域的 `extensions.cleaner`、`after_clean` 或 `rules` 选择组件。正文构造之后执行改写和规则，更新内容哈希，再做源内 Exact 与排序。保留来源例外、规则分数和排除原因。
+3. **旧图** 分别运行 `curator-pretrain run --config A.json --from-l0 <id> --until normalize` 和使用 `B.json` 的相同命令，取得 L1-A 与 L1-B。核对逐条正文差异、排除原因、两组实验的分母和完整原件追踪。
 4. 两臂分别与同一背景成员比较，使用相同的域 Eval、DF 政策和资源预算。保留各自的分片标签、代表变动及去污结果。后续按成对 Proxy/CPT 协议验收并发布方法。
 
 #### B4. 各自完成 L2，再用相同策略构建 L3
@@ -431,7 +433,7 @@ python -m curator_pretrain validation-plan --kind cleaning
 | Adapter / Reader / Source Prepare | ① 原始格式 L0 → 来源过滤/正文构造 → Parquet L1 | `source_readers.py` 复用 NeMo WARC/HTML/Parquet；`source_preparation.py` 用多输入 `Modify` 调用版本化来源函数，见[来源配方](SOURCE_RECIPES.md)。未知格式/未支持来源停在 L0。 |
 | Cleaner / map 扩展 | ① 一对一改写或增加字段；最终保留/拒绝由主流程记录 | `extensions.py` 的 `cleaner` / `after_clean`，已接入 `pipeline.py` |
 | Rule Filter | ① 全部正文改写之后生成统计与保留判定，主线统一保存排除记录 | `extensions.rules`、`rules.py`，复用 NeMo DocumentFilter/Score/Modify/Filter，不按数据集文件名分支 |
-| Dedup | ② 检测属性、候选与代表核验；最终政策另行执行 | `native_dedup.py` / `native_inputs.py` 复用原生 MD5 / MinHash / LSH / CC / keep-one；旧 containment 仅保留为对照，Linux/GPU 新组合另验 |
+| Dedup | ② 候选、代表与直接证据 | `streaming/rank.py`、`streaming/fuzzy.py`、`streaming/verification.py`。共享候选生成，域内调整核验政策 |
 | Decontamination | ② 消费完整实际 Eval Manifest，输出命中证据和污染标记 | `decontamination.py`＋`eval_catalog.py`，经原生 Modify/Score/Filter 接入；实际材料待到位 |
 | Quality Scorer / Bucketer | ③ 评分、固定参考阈值和分桶，分别留存 | `quality.py`；模型适配待接 |
 | Domain / Tokenizer / Mix | ③ 构建并冻结 20 域；④ Qwen 库存与 CLIMB 搜索 | `mix.py`；域训练和训练评测适配待接 |
@@ -670,14 +672,14 @@ NeMo 原生 `DocumentBatch`、文本 Reader/Writer 和去重算法没有项目�
 | [artifacts.py](curator_pretrain/core/artifacts.py) | 提交时校验正文等级与记录一致、状态门槛、L2 无评分聚类列、L3 同时有分数与域、独立属性产物。 |
 | [file_labels.py](curator_pretrain/core/file_labels.py) | 所有层级/来源的逐文件 Parquet 标签与总目录；投影已有标签，校验文件 SHA、记录身份与值，不计算模型属性或授予层级。 |
 | [boundaries.py](curator_pretrain/core/boundaries.py)、[reports.py](curator_pretrain/core/reports.py) | 实际消费的去重/去污依赖、同一完整 L2 cohort、真实政策/20 域映射、协议/逐 seed 结果与 L4 对应关系；不是只核对报告 ID。 |
-| [inputs.py](curator_pretrain/orchestration/inputs.py) | `--from-l1` 校验当前语义的 L1；原始 L0 只能走 `--from-l0` normalize。参考 Pool 可为未评分 L1/L2。 |
+| **旧图** [inputs.py](curator_pretrain/orchestration/inputs.py) | `--from-l1` 校验当前语义的 L1；原始 L0 只能走 `--from-l0` normalize。参考 Pool 可为未评分 L1/L2。 |
 | [validation.py](curator_pretrain/core/validation.py)、[cli.py](curator_pretrain/orchestration/cli.py) | 计划中报告层级边界；CLI 区分 ingest/normalize/clean/dedup/decontam，并报告 eval 目录与真实材料状态。 |
 
 ### Normalize、清洗、NeMo 去重与 Marin 去污
 
-来源配方负责正文构造，NeMo Reader/Modify/Writer 执行；源内 Exact 留在 L1。Domain 清洗可以登记在 `stages/s01_normalize/domain_rules/`，复用 RuleSpec/register_rule 和原生 DocumentFilter。通过 extensions.modules 加载，再在 extensions.rules 中选择版本、参数和适用语种/类型；不适用的记录不运行该规则。每个参数必须定义单位、范围、默认依据和影响。
+**旧图**　来源配方负责正文构造，NeMo Reader/Modify/Writer 执行；源内 Exact 留在 L1。Domain 清洗可以登记在 `stages/s01_normalize/domain_rules/`，复用 RuleSpec/register_rule 和原生 DocumentFilter。通过 extensions.modules 加载，再在 extensions.rules 中选择版本、参数和适用语种/类型；不适用的记录不运行该规则。每个参数必须定义单位、范围、默认依据和影响。
 
-跨源 Exact 默认 MD5；Fuzzy 默认24字符、20 bands、每 band13分量、seed42，使用原生 GPU 算子和连通分量 keep-one。项目维护内部 ID 到稳定记录 ID 的映射、冻结来源优先级与 Fuzzy 例外，完整保存实际决定。Substring 是可选贡献接口；无组件时不执行，无实现时不能声称启用。片段改写需作为清洗方法重新通过后续流程。
+跨源 Exact 默认 MD5；Fuzzy 默认24字符、20 bands、每 band13分量、seed42，使用原生 GPU 算子生成连通分量，再按拟删除记录所属域直接核验。项目维护内部 ID 到稳定记录 ID 的映射、冻结来源优先级与 Fuzzy 例外，完整保存实际决定。Substring 是可选贡献接口；无组件时不执行，无实现时不能声称启用。片段改写需作为清洗方法重新通过后续流程。
 
 去污 CPU/CUDA 后端使用同一 Marin 特征政策。CUDA 新模块复用 NeMo Stage、原生分组和读写，保留全部短文、fallback、公共特征和因果例外；默认仍为 CPU，CUDA 实际验证单独登记。参数只从[阶段②](parameters/02-clean-dedup-decontam.md)读取，详见 [GPU Decontamination](GPU_DECONTAMINATION.md)。
 
@@ -698,7 +700,7 @@ NeMo 原生 `DocumentBatch`、文本 Reader/Writer 和去重算法没有项目�
 - 代表优先级、Fuzzy 豁免是明确的来源政策；Fuzzy 豁免继续参加检测且不免除 Exact/Decontam。
 - 调整窗口、band、位宽、匹配视图或来源政策须产生新版本；不能混用旧 Marin 签名或缓存。
 
-旧 Marin containment、截断和探针限制只描述旧对照路线，不是当前原生 keep-one 的保证。
+现行核验分母是拟删方的去重三词片段数。旧 Marin 的候选截断和探针限制只适用于历史路径。
 
 ### Marin Decontam：不能把未命中等同于没有污染
 

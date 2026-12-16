@@ -1,84 +1,141 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1800" height="1630" viewBox="0 0 1800 1630" role="img" aria-labelledby="title desc">
-<title id="title">Curator · L0 到 L2 的输入、三分支及发布条件</title>
-<desc id="desc">下载端原件和单主域标签只读。域清洗后共享 MD5。全局精确、源内精确和域内模糊、去污分别产出属性。排序基线供 DF 取样。独立诊断不能发布 L2。</desc>
-<style>text{font-family:Inter,"Noto Sans CJK SC","PingFang SC","Microsoft YaHei",sans-serif}path{stroke-linejoin:round;stroke-linecap:round}</style>
-<defs><marker id="a096953" markerUnits="userSpaceOnUse" markerWidth="15" markerHeight="14" refX="14" refY="7" orient="auto"><polygon points="0,0 15,7 0,14" fill="#096953"/></marker></defs>
-<defs><marker id="a2759a9" markerUnits="userSpaceOnUse" markerWidth="15" markerHeight="14" refX="14" refY="7" orient="auto"><polygon points="0,0 15,7 0,14" fill="#2759a9"/></marker></defs>
-<defs><marker id="a915821" markerUnits="userSpaceOnUse" markerWidth="15" markerHeight="14" refX="14" refY="7" orient="auto"><polygon points="0,0 15,7 0,14" fill="#915821"/></marker></defs>
-<rect width="1800" height="1630" fill="#fff"/>
-<rect x="32" y="28" width="1736" height="160" rx="15" fill="#102f40" stroke="#102f40" stroke-width="2"/>
-<text x="74" y="74" font-size="23" fill="#93ddca" font-weight="700" text-anchor="start">NEURALANDS   /   NeMo CURATOR      •      L0 — L2</text>
-<text x="74" y="145" font-size="55" fill="#fff" font-weight="760" text-anchor="start">From Source Records to L2</text>
-<text x="1720" y="96" font-size="31" fill="#fff" font-weight="650" text-anchor="end">单主域路由  ·  分支独立判定</text>
-<text x="1720" y="145" font-size="24" fill="#badddf" font-weight="450" text-anchor="end">原件只读    /    正文、标签与证据表使用 Parquet</text>
-<rect x="60" y="220" width="1680" height="124" rx="15" fill="#f1f7f9" stroke="#d5e5ee" stroke-width="2"/>
-<text x="92" y="265" font-size="32" fill="#102f40" font-weight="730" text-anchor="start">L0    下载端交付</text>
-<text x="92" y="311" font-size="25" fill="#415c6d" font-weight="450" text-anchor="start">原件  +  文件与记录标签  +  证书</text>
-<text x="685" y="265" font-size="28" fill="#096953" font-weight="680" text-anchor="start">每条正文只有一个 primary_domain，同文件可以混域</text>
-<text x="685" y="311" font-size="25" fill="#415c6d" font-weight="450" text-anchor="start">核对来源、版本、定位与 SHA-256。冲突或缺证交回下载端。</text>
-<path d="M900 344 V388" stroke="#096953" stroke-width="4" fill="none" marker-end="url(#a096953)"/>
-<rect x="60" y="390" width="1680" height="137" rx="15" fill="#e6f6ef" stroke="#acd9cd" stroke-width="2"/>
-<text x="96" y="444" font-size="35" fill="#102f40" font-weight="720" text-anchor="start">01    Normalize + Domain Cleaning</text>
-<text x="96" y="494" font-size="27" fill="#415c6d" font-weight="450" text-anchor="start">来源过滤和正文构造  →  归一化  →  域规则  →  固定正文版本与共享 MD5</text>
-<text x="1700" y="444" font-size="23" fill="#096953" font-weight="650" text-anchor="end">CURATOR    /    正式 L1 之前</text>
-<text x="1700" y="494" font-size="24" fill="#415c6d" font-weight="480" text-anchor="end">保留排除与定位证据</text>
-<path d="M900 527 V559 H320 V597" stroke="#2759a9" stroke-width="4" fill="none" marker-end="url(#a2759a9)"/>
-<path d="M900 527 V559 H900 V597" stroke="#2759a9" stroke-width="4" fill="none" marker-end="url(#a2759a9)"/>
-<path d="M900 527 V559 H1480 V597" stroke="#2759a9" stroke-width="4" fill="none" marker-end="url(#a2759a9)"/>
-<rect x="60" y="600" width="520" height="375" rx="15" fill="#f5f9fc" stroke="#d5e5ee" stroke-width="2"/>
-<text x="90" y="643" font-size="24" fill="#2759a9" font-weight="700" text-anchor="start">A     /     跨域精确去重</text>
-<text x="90" y="701" font-size="33" fill="#102f40" font-weight="730" text-anchor="start">Global Exact</text>
-<text x="90" y="754" font-size="24" fill="#415c6d" font-weight="450" text-anchor="start">在冻结范围内按 MD5 分组</text>
-<text x="90" y="797" font-size="24" fill="#415c6d" font-weight="450" text-anchor="start">保留代表、来源优先级与保护域</text>
-<text x="90" y="840" font-size="24" fill="#415c6d" font-weight="450" text-anchor="start">只标记，不向 B、C 传删除掩码</text>
-<text x="90" y="901" font-size="26" fill="#096953" font-weight="680" text-anchor="start">代表保护</text>
-<text x="90" y="944" font-size="23" fill="#415c6d" font-weight="450" text-anchor="start">跨域成员的保护范围单独核验</text>
-<rect x="640" y="600" width="520" height="375" rx="15" fill="#f5f9fc" stroke="#d5e5ee" stroke-width="2"/>
-<text x="670" y="643" font-size="24" fill="#2759a9" font-weight="700" text-anchor="start">B     /     逐来源筛选与发布</text>
-<text x="670" y="701" font-size="33" fill="#102f40" font-weight="730" text-anchor="start">Source Exact → L1</text>
-<text x="670" y="754" font-size="24" fill="#415c6d" font-weight="450" text-anchor="start">源内判定遵循来源政策</text>
-<text x="670" y="797" font-size="24" fill="#415c6d" font-weight="450" text-anchor="start">保留逻辑顺序、位置和排除证据</text>
-<text x="670" y="840" font-size="24" fill="#415c6d" font-weight="450" text-anchor="start">每个来源只发布一次正式 L1</text>
-<text x="670" y="901" font-size="31" fill="#102f40" font-weight="730" text-anchor="start">Domain Fuzzy</text>
-<text x="670" y="944" font-size="23" fill="#415c6d" font-weight="450" text-anchor="start">各域读取正式 L1，独立产生标记</text>
-<rect x="1220" y="600" width="520" height="375" rx="15" fill="#f5f9fc" stroke="#d5e5ee" stroke-width="2"/>
-<text x="1250" y="643" font-size="24" fill="#2759a9" font-weight="700" text-anchor="start">C     /     去污与评测保护</text>
-<text x="1250" y="701" font-size="33" fill="#102f40" font-weight="730" text-anchor="start">Global Decontamination</text>
-<text x="1250" y="754" font-size="24" fill="#415c6d" font-weight="450" text-anchor="start">使用筛选前的完整候选</text>
-<text x="1250" y="797" font-size="24" fill="#415c6d" font-weight="450" text-anchor="start">从已排序基线抽取 DF 样本</text>
-<text x="1250" y="840" font-size="24" fill="#415c6d" font-weight="450" text-anchor="start">按冻结参考集执行 Mark</text>
-<text x="1250" y="901" font-size="25" fill="#915821" font-weight="670" text-anchor="start">DF 基线来自 B</text>
-<text x="1250" y="944" font-size="23" fill="#415c6d" font-weight="450" text-anchor="start">区分公共特征、命中与排除原因</text>
-<path d="M1160 892 H1218" stroke="#915821" stroke-width="4" fill="none" marker-end="url(#a915821)" stroke-dasharray="9 8"/>
-<path d="M320 975 V1012" stroke="#096953" stroke-width="4" fill="none" marker-end="url(#a096953)"/>
-<rect x="60" y="1015" width="520" height="85" rx="15" fill="#e6f6ef" stroke="#acd9cd" stroke-width="2"/>
-<text x="320" y="1068" font-size="29" fill="#096953" font-weight="720" text-anchor="middle">Exact Attributes</text>
-<path d="M320 1100 V1143" stroke="#2759a9" stroke-width="4" fill="none" marker-end="url(#a2759a9)"/>
-<path d="M900 975 V1012" stroke="#096953" stroke-width="4" fill="none" marker-end="url(#a096953)"/>
-<rect x="640" y="1015" width="520" height="85" rx="15" fill="#e6f6ef" stroke="#acd9cd" stroke-width="2"/>
-<text x="900" y="1068" font-size="29" fill="#096953" font-weight="720" text-anchor="middle">Fuzzy Attributes</text>
-<path d="M900 1100 V1143" stroke="#2759a9" stroke-width="4" fill="none" marker-end="url(#a2759a9)"/>
-<path d="M1480 975 V1012" stroke="#096953" stroke-width="4" fill="none" marker-end="url(#a096953)"/>
-<rect x="1220" y="1015" width="520" height="85" rx="15" fill="#e6f6ef" stroke="#acd9cd" stroke-width="2"/>
-<text x="1480" y="1068" font-size="29" fill="#096953" font-weight="720" text-anchor="middle">Decontamination Attributes</text>
-<path d="M1480 1100 V1143" stroke="#2759a9" stroke-width="4" fill="none" marker-end="url(#a2759a9)"/>
-<rect x="60" y="1145" width="1680" height="117" rx="15" fill="#edf4ff" stroke="#bdcfec" stroke-width="2"/>
-<text x="95" y="1192" font-size="33" fill="#102f40" font-weight="720" text-anchor="start">02    Build L2    /    逐记录汇合</text>
-<text x="95" y="1236" font-size="26" fill="#415c6d" font-weight="450" text-anchor="start">校验出现 ID 与内容版本、代表存活、评测保护范围、逐文件标签、排除理由和父子关系</text>
-<path d="M900 1262 V1301" stroke="#096953" stroke-width="4" fill="none" marker-end="url(#a096953)"/>
-<rect x="60" y="1304" width="1680" height="120" rx="15" fill="#102f40" stroke="#102f40" stroke-width="2"/>
-<text x="95" y="1350" font-size="30" fill="#fff" font-weight="680" text-anchor="start">独立属性路径    ·    仅诊断</text>
-<text x="95" y="1396" font-size="23" fill="#a1e0ce" font-weight="600" text-anchor="start">independent  /  domain  /  diagnostic     →     accepted_l2 = false</text>
-<text x="1030" y="1350" font-size="29" fill="#fff" font-weight="650" text-anchor="start">正式发布另走 exact_first</text>
-<text x="1030" y="1396" font-size="23" fill="#cce5ee" font-weight="500" text-anchor="start">按顺序筛选，全量材料与审计通过后发布 L2</text>
-<rect x="60" y="1461" width="1680" height="125" rx="15" fill="#f5f9fc" stroke="#d5e5ee" stroke-width="2"/>
-<text x="92" y="1508" font-size="25" fill="#2759a9" font-weight="680" text-anchor="start">运行时</text>
-<text x="262" y="1508" font-size="25" fill="#415c6d" font-weight="450" text-anchor="start">CPU 有界预取    →    GPU 按资源调度    →    写出与回执    →    逐文件审计和提交</text>
-<text x="92" y="1554" font-size="24" fill="#415c6d" font-weight="680" text-anchor="start">图例</text>
-<path d="M270 1545 H340" stroke="#096953" stroke-width="4" fill="none" marker-end="url(#a096953)"/>
-<text x="360" y="1554" font-size="23" fill="#415c6d" font-weight="450" text-anchor="start">顺序依赖</text>
-<path d="M610 1545 H680" stroke="#2759a9" stroke-width="4" fill="none" marker-end="url(#a2759a9)"/>
-<text x="700" y="1554" font-size="23" fill="#415c6d" font-weight="450" text-anchor="start">分流与合流</text>
-<path d="M960 1545 H1030" stroke="#915821" stroke-width="4" fill="none" marker-end="url(#a915821)" stroke-dasharray="9 8"/>
-<text x="1050" y="1554" font-size="23" fill="#415c6d" font-weight="450" text-anchor="start">DF 取样依赖    ·    实际并行度取决于资源</text>
+<svg xmlns="http://www.w3.org/2000/svg" width="1800" height="2150" viewBox="0 0 1800 2150" role="img" aria-labelledby="title desc">
+<title id="title">Curator L0 → L2 · 单域测试与全局生产</title>
+<desc id="desc">两条独立编排直接引用同一套来源、域清洗和去重组件。测试仅域内两路。生产全局三路，Fuzzy 依据拟删除记录所属域核验，最后联合审计与发布。</desc>
+<defs><marker id="a0" viewBox="0 0 11 10" refX="10" refY="5" markerWidth="12" markerHeight="11" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0 L10 5 L0 10 Z" fill="#056E5C"/></marker><marker id="a1" viewBox="0 0 11 10" refX="10" refY="5" markerWidth="12" markerHeight="11" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0 L10 5 L0 10 Z" fill="#2657AC"/></marker><marker id="a2" viewBox="0 0 11 10" refX="10" refY="5" markerWidth="12" markerHeight="11" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0 L10 5 L0 10 Z" fill="#426076"/></marker><marker id="a3" viewBox="0 0 11 10" refX="10" refY="5" markerWidth="12" markerHeight="11" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0 L10 5 L0 10 Z" fill="#7142A0"/></marker></defs>
+<style>text{font-family:"Helvetica Neue",Arial,"PingFang SC","Noto Sans CJK SC","Microsoft YaHei",sans-serif;text-rendering:geometricPrecision} .path{stroke-width:3.4;stroke-linecap:round;stroke-linejoin:round;fill:none}</style>
+<rect x="0" y="0" width="1800" height="2150" fill="#FFFFFF" stroke="none" stroke-width="2" rx="0"/>
+<rect x="40" y="35" width="1720" height="203" fill="#112F40" stroke="none" stroke-width="2" rx="16"/>
+<text x="83" y="89" font-size="28" font-weight="730" text-anchor="start" data-limit="1704" fill="#8CDFC8">NEURALANDS  /  CURATOR     •     L0 → L2</text>
+<text x="80" y="158" font-size="58" font-weight="730" text-anchor="start" data-limit="1704" fill="#FFFFFF">单域测试与全局生产</text>
+<text x="83" y="208" font-size="27" font-weight="480" text-anchor="start" data-limit="1704" fill="#D3E6F1">两条 Pipeline 独立维护，共享同一套算法、域规则和追溯组件。</text>
+<rect x="1390" y="80" width="319" height="101" fill="#1C4356" stroke="#40657A" stroke-width="2" rx="15"/>
+<text x="1549" y="123" font-size="27" font-weight="700" text-anchor="middle" data-limit="1704" fill="#A2E3D2">目标架构  ·  交接版</text>
+<text x="1549" y="159" font-size="24" font-weight="600" text-anchor="middle" data-limit="1704" fill="#FFFFFF">2026-12-16</text>
+<rect x="40" y="266" width="1720" height="375" fill="#F9FCFD" stroke="#C4D7E4" stroke-width="2" rx="16"/>
+<text x="77" y="320" font-size="35" font-weight="720" text-anchor="start" data-limit="1704" fill="#16384A">01   共用前处理</text>
+<text x="426" y="319" font-size="25" font-weight="500" text-anchor="start" data-limit="1704" fill="#426076">两个入口直接引用相同组件，按各自的输入范围执行</text>
+<rect x="76" y="354" width="344" height="143" fill="#FFFFFF" stroke="#C4D7E4" stroke-width="2" rx="13"/>
+<text x="248" y="400.18" font-size="29" font-weight="720" text-anchor="middle" data-limit="321" fill="#16384A">L0 原件与标签</text>
+<text x="248" y="444.49" font-size="23.5" font-weight="500" text-anchor="middle" data-limit="321" fill="#426076">保留原始字节</text>
+<text x="248" y="478.8" font-size="23.5" font-weight="500" text-anchor="middle" data-limit="321" fill="#426076">逐条验证唯一主域</text>
+<rect x="462" y="354" width="355" height="143" fill="#FFFFFF" stroke="#C4D7E4" stroke-width="2" rx="13"/>
+<text x="639.5" y="400.18" font-size="29" font-weight="720" text-anchor="middle" data-limit="332" fill="#16384A">域路由与来源构造</text>
+<text x="639.5" y="444.49" font-size="23.5" font-weight="500" text-anchor="middle" data-limit="332" fill="#426076">Test 先筛一个域</text>
+<text x="639.5" y="478.8" font-size="23.5" font-weight="500" text-anchor="middle" data-limit="332" fill="#426076">Product 保留全域</text>
+<rect x="859" y="354" width="391" height="143" fill="#FAF7FF" stroke="#D8CAEC" stroke-width="2" rx="13"/>
+<text x="1054.5" y="400.18" font-size="29" font-weight="720" text-anchor="middle" data-limit="368" fill="#7142A0">Domain Normalize</text>
+<text x="1054.5" y="444.49" font-size="23.5" font-weight="500" text-anchor="middle" data-limit="368" fill="#426076">字段映射与结构保护</text>
+<text x="1054.5" y="478.8" font-size="23.5" font-weight="500" text-anchor="middle" data-limit="368" fill="#426076">保留原始定位和元数据</text>
+<rect x="1292" y="354" width="430" height="143" fill="#FAF7FF" stroke="#D8CAEC" stroke-width="2" rx="13"/>
+<text x="1507" y="400.18" font-size="29" font-weight="720" text-anchor="middle" data-limit="407" fill="#7142A0">Rule-based Clean</text>
+<text x="1507" y="444.49" font-size="23.5" font-weight="500" text-anchor="middle" data-limit="407" fill="#426076">按域修复、打标或排除</text>
+<text x="1507" y="478.8" font-size="23.5" font-weight="500" text-anchor="middle" data-limit="407" fill="#426076">完整记录原因与证据</text>
+<path class="path" d="M420 426 h42" stroke="#426076" marker-end="url(#a2)"/>
+<path class="path" d="M817 426 h42" stroke="#426076" marker-end="url(#a2)"/>
+<path class="path" d="M1250 426 h42" stroke="#426076" marker-end="url(#a2)"/>
+<rect x="76" y="525" width="1646" height="83" fill="#E6F2F5" stroke="#C5DDE4" stroke-width="2" rx="13"/>
+<text x="105" y="577" font-size="29" font-weight="730" text-anchor="start" data-limit="1704" fill="#16384A">逻辑 L1</text>
+<text x="277" y="577" font-size="24.3" font-weight="510" text-anchor="start" data-limit="1402" fill="#16384A">每批输出有效正文、主域、永久 ID 和正文指纹。批次就绪即可派发，无需等待完整 L1 落盘。</text>
+<path class="path" d="M1507 497 V525" stroke="#426076" marker-end="url(#a2)"/>
+<path class="path" d="M900 608 V663 H358 V701" stroke="#2657AC" marker-end="url(#a1)"/>
+<path class="path" d="M900 608 V663 H1230 V701" stroke="#056E5C" marker-end="url(#a0)"/>
+<circle cx="900" cy="663" r="5.5" fill="#426076"/>
+<rect x="40" y="701" width="632" height="1030" fill="#F5F8FF" stroke="#BED1F0" stroke-width="2" rx="19"/>
+<rect x="704" y="701" width="1056" height="1030" fill="#F6FBF9" stroke="#B6DED0" stroke-width="2" rx="19"/>
+<text x="73" y="758" font-size="39" font-weight="735" text-anchor="start" data-limit="1704" fill="#2657AC">02 A   Test</text>
+<text x="313" y="758" font-size="30" font-weight="660" text-anchor="start" data-limit="1704" fill="#2657AC">单域两路</text>
+<text x="736" y="758" font-size="39" font-weight="735" text-anchor="start" data-limit="1704" fill="#056E5C">02 B   Product</text>
+<text x="1060" y="758" font-size="30" font-weight="660" text-anchor="start" data-limit="1704" fill="#056E5C">全局三路</text>
+<text x="74" y="802" font-size="25" font-weight="550" text-anchor="start" data-limit="1704" fill="#426076">orchestration/domain_test/</text>
+<text x="737" y="802" font-size="25" font-weight="550" text-anchor="start" data-limit="1704" fill="#426076">orchestration/product/</text>
+<rect x="66" y="833" width="580" height="79" fill="#E4EDFF" stroke="#C4D5F6" stroke-width="2" rx="12"/>
+<text x="356" y="882" font-size="26" font-weight="630" text-anchor="middle" data-limit="1704" fill="#2657AC">选定域内的所有来源、文件和批次</text>
+<rect x="729" y="833" width="1005" height="79" fill="#DCF3E9" stroke="#BCE5D5" stroke-width="2" rx="12"/>
+<text x="1231" y="882" font-size="26" font-weight="630" text-anchor="middle" data-limit="1704" fill="#056E5C">全部获准来源与参考  ·  三路独立计算，互不读取删除掩码</text>
+<path class="path" d="M356 912 V941 H209 V972" stroke="#2657AC" marker-end="url(#a1)"/>
+<path class="path" d="M356 941 H504 V972" stroke="#2657AC" marker-end="url(#a1)"/>
+<circle cx="356" cy="941" r="5.5" fill="#2657AC"/>
+<path class="path" d="M1231 912 V941 H884 V972" stroke="#056E5C" marker-end="url(#a0)"/>
+<path class="path" d="M1231 941 H1577 V972" stroke="#056E5C" marker-end="url(#a0)"/>
+<path class="path" d="M1231 941 V972" stroke="#056E5C" marker-end="url(#a0)"/>
+<circle cx="1231" cy="941" r="5.5" fill="#056E5C"/>
+<rect x="66" y="972" width="283" height="181" fill="#FFFFFF" stroke="#C3D4F1" stroke-width="2" rx="13"/>
+<text x="207.5" y="1021.814" font-size="27" font-weight="720" text-anchor="middle" data-limit="260" fill="#2657AC">Domain Exact</text>
+<text x="207.5" y="1064.5179999999998" font-size="22.4" font-weight="500" text-anchor="middle" data-limit="260" fill="#426076">MD5 跨批归约</text>
+<text x="207.5" y="1097.2219999999998" font-size="22.4" font-weight="500" text-anchor="middle" data-limit="260" fill="#426076">源内 + 同域跨源</text>
+<text x="207.5" y="1129.926" font-size="22.4" font-weight="500" text-anchor="middle" data-limit="260" fill="#426076">一次确定代表</text>
+<rect x="364" y="972" width="282" height="181" fill="#FFFFFF" stroke="#C3D4F1" stroke-width="2" rx="13"/>
+<text x="505" y="1021.814" font-size="27" font-weight="720" text-anchor="middle" data-limit="259" fill="#2657AC">Domain Fuzzy</text>
+<text x="505" y="1064.5179999999998" font-size="22.4" font-weight="500" text-anchor="middle" data-limit="259" fill="#426076">MinHash → LSH</text>
+<text x="505" y="1097.2219999999998" font-size="22.4" font-weight="500" text-anchor="middle" data-limit="259" fill="#426076">域内连通分量</text>
+<text x="505" y="1129.926" font-size="22.4" font-weight="500" text-anchor="middle" data-limit="259" fill="#426076">生成候选簇</text>
+<rect x="729" y="972" width="310" height="181" fill="#FFFFFF" stroke="#B6DACA" stroke-width="2" rx="13"/>
+<text x="884" y="1020.81" font-size="28" font-weight="720" text-anchor="middle" data-limit="287" fill="#056E5C">Global Exact</text>
+<text x="884" y="1064.3899999999999" font-size="23" font-weight="500" text-anchor="middle" data-limit="287" fill="#426076">MD5 分区归约</text>
+<text x="884" y="1097.97" font-size="23" font-weight="500" text-anchor="middle" data-limit="287" fill="#426076">同源、跨源与跨域</text>
+<text x="884" y="1131.55" font-size="23" font-weight="500" text-anchor="middle" data-limit="287" fill="#426076">一次确定代表</text>
+<rect x="1057" y="972" width="348" height="181" fill="#FFFFFF" stroke="#B6DACA" stroke-width="2" rx="13"/>
+<text x="1231" y="1020.81" font-size="28" font-weight="720" text-anchor="middle" data-limit="325" fill="#056E5C">Global Fuzzy</text>
+<text x="1231" y="1064.3899999999999" font-size="23" font-weight="500" text-anchor="middle" data-limit="325" fill="#426076">全域 MinHash → LSH</text>
+<text x="1231" y="1097.97" font-size="23" font-weight="500" text-anchor="middle" data-limit="325" fill="#426076">全局连通分量</text>
+<text x="1231" y="1131.55" font-size="23" font-weight="500" text-anchor="middle" data-limit="325" fill="#426076">只生成一套候选簇</text>
+<rect x="1423" y="972" width="311" height="181" fill="#FFFFFF" stroke="#B6DACA" stroke-width="2" rx="13"/>
+<text x="1578.5" y="1020.2829999999999" font-size="26.3" font-weight="720" text-anchor="middle" data-limit="288" fill="#056E5C">Global Decontam</text>
+<text x="1578.5" y="1063.8629999999998" font-size="23" font-weight="500" text-anchor="middle" data-limit="288" fill="#426076">适用 Eval + Bloom</text>
+<text x="1578.5" y="1097.443" font-size="23" font-weight="500" text-anchor="middle" data-limit="288" fill="#426076">来源 DF + 全局 DF</text>
+<text x="1578.5" y="1131.023" font-size="23" font-weight="500" text-anchor="middle" data-limit="288" fill="#426076">全量 Mark</text>
+<path class="path" d="M505 1153 V1183" stroke="#2657AC" marker-end="url(#a1)"/>
+<path class="path" d="M1231 1153 V1183" stroke="#056E5C" marker-end="url(#a0)"/>
+<rect x="364" y="1183" width="282" height="122" fill="#F5F0FF" stroke="#D3BFEA" stroke-width="2" rx="13"/>
+<text x="505" y="1220.36" font-size="25" font-weight="720" text-anchor="middle" data-limit="259" fill="#7142A0">域核验</text>
+<text x="505" y="1261.75" font-size="21.5" font-weight="500" text-anchor="middle" data-limit="259" fill="#426076">调用本域核验器</text>
+<text x="505" y="1293.1399999999999" font-size="21.5" font-weight="500" text-anchor="middle" data-limit="259" fill="#426076">保留成对证据</text>
+<rect x="1057" y="1183" width="348" height="122" fill="#F5F0FF" stroke="#D3BFEA" stroke-width="2" rx="13"/>
+<text x="1231" y="1220.36" font-size="25" font-weight="720" text-anchor="middle" data-limit="325" fill="#7142A0">按待删除方的域核验</text>
+<text x="1231" y="1261.75" font-size="21.5" font-weight="500" text-anchor="middle" data-limit="325" fill="#426076">x 的阈值与保护规则</text>
+<text x="1231" y="1293.1399999999999" font-size="21.5" font-weight="500" text-anchor="middle" data-limit="325" fill="#426076">逐对判断 x 能否由 r 替代</text>
+<path class="path" d="M208 1153 V1340" stroke="#2657AC" marker-end="url(#a1)"/>
+<path class="path" d="M505 1305 V1340" stroke="#2657AC" marker-end="url(#a1)"/>
+<path class="path" d="M884 1153 V1340" stroke="#056E5C" marker-end="url(#a0)"/>
+<path class="path" d="M1231 1305 V1340" stroke="#056E5C" marker-end="url(#a0)"/>
+<path class="path" d="M1578 1153 V1340" stroke="#056E5C" marker-end="url(#a0)"/>
+<rect x="66" y="1340" width="283" height="62" fill="#E3ECFC" stroke="none" stroke-width="2" rx="10"/>
+<text x="207.5" y="1380" font-size="23.5" font-weight="650" text-anchor="middle" data-limit="1704" fill="#2657AC">Exact 属性</text>
+<rect x="364" y="1340" width="282" height="62" fill="#E3ECFC" stroke="none" stroke-width="2" rx="10"/>
+<text x="505" y="1380" font-size="23.5" font-weight="650" text-anchor="middle" data-limit="1704" fill="#2657AC">Fuzzy 属性</text>
+<rect x="729" y="1340" width="310" height="62" fill="#DDF2E9" stroke="none" stroke-width="2" rx="10"/>
+<text x="884" y="1380" font-size="23.5" font-weight="650" text-anchor="middle" data-limit="1704" fill="#056E5C">Exact 属性</text>
+<rect x="1057" y="1340" width="348" height="62" fill="#DDF2E9" stroke="none" stroke-width="2" rx="10"/>
+<text x="1231" y="1380" font-size="23.5" font-weight="650" text-anchor="middle" data-limit="1704" fill="#056E5C">已核验 Fuzzy 属性</text>
+<rect x="1423" y="1340" width="311" height="62" fill="#DDF2E9" stroke="none" stroke-width="2" rx="10"/>
+<text x="1578.5" y="1380" font-size="23.5" font-weight="650" text-anchor="middle" data-limit="1704" fill="#056E5C">去污属性</text>
+<path class="path" d="M208 1402 V1430 H505 V1402" stroke="#2657AC"/>
+<path class="path" d="M356 1430 V1463" stroke="#2657AC" marker-end="url(#a1)"/>
+<circle cx="356" cy="1430" r="5.5" fill="#2657AC"/>
+<path class="path" d="M884 1402 V1430 H1578 V1402" stroke="#056E5C"/>
+<path class="path" d="M1231 1402 V1463" stroke="#056E5C" marker-end="url(#a0)"/>
+<circle cx="1231" cy="1430" r="5.5" fill="#056E5C"/>
+<rect x="66" y="1463" width="580" height="115" fill="#FFFFFF" stroke="#C3D4F1" stroke-width="2" rx="13"/>
+<text x="356" y="1512.7" font-size="29" font-weight="720" text-anchor="middle" data-limit="557" fill="#2657AC">域内验证与差异报告</text>
+<text x="356" y="1556.28" font-size="23" font-weight="500" text-anchor="middle" data-limit="557" fill="#426076">代表、保留与排除预案、标签及血缘</text>
+<rect x="729" y="1463" width="1005" height="115" fill="#FFFFFF" stroke="#B6DACA" stroke-width="2" rx="13"/>
+<text x="1231.5" y="1512.7" font-size="29" font-weight="720" text-anchor="middle" data-limit="982" fill="#056E5C">按永久 ID 与正文版本分区合流</text>
+<text x="1231.5" y="1556.28" font-size="23" font-weight="500" text-anchor="middle" data-limit="982" fill="#426076">复核直接代表是否存活、保护范围是否完整、逐文件标签和父引用是否一致</text>
+<path class="path" d="M356 1578 V1605" stroke="#2657AC" marker-end="url(#a1)"/>
+<path class="path" d="M1231 1578 V1605" stroke="#056E5C" marker-end="url(#a0)"/>
+<rect x="66" y="1605" width="580" height="98" fill="#2657AC" stroke="none" stroke-width="2" rx="12"/>
+<text x="356" y="1645" font-size="29" font-weight="700" text-anchor="middle" data-limit="1704" fill="#FFFFFF">Test Report</text>
+<text x="356" y="1682" font-size="23.5" font-weight="530" text-anchor="middle" data-limit="1704" fill="#FFFFFF">不启动去污  ·  不发布正式 L2</text>
+<rect x="729" y="1605" width="1005" height="98" fill="#056E5C" stroke="none" stroke-width="2" rx="12"/>
+<text x="1231" y="1645" font-size="29" font-weight="700" text-anchor="middle" data-limit="1704" fill="#FFFFFF">Build L2   ·   全部准入条件通过后发布</text>
+<text x="1231" y="1682" font-size="23.5" font-weight="530" text-anchor="middle" data-limit="1704" fill="#FFFFFF">L2 Parquet 与逐文件标签  ·  决策  ·  排除  ·  血缘  ·  Manifest</text>
+<rect x="40" y="1766" width="1720" height="200" fill="#F9F7FD" stroke="#D9CDE9" stroke-width="2" rx="16"/>
+<text x="75" y="1822" font-size="34" font-weight="720" text-anchor="start" data-limit="1704" fill="#7142A0">03   域贡献者只维护三处</text>
+<text x="635" y="1822" font-size="27" font-weight="630" text-anchor="start" data-limit="1704" fill="#7142A0">Normalize   /   Rule-based Clean   /   Fuzzy Verification</text>
+<text x="77" y="1876" font-size="26" font-weight="550" text-anchor="start" data-limit="1704" fill="#16384A">例：代表 r 属于 General，拟删除 x 属于 Math。先用 Math 的规则检查题设、公式与覆盖率。</text>
+<text x="77" y="1922" font-size="25.5" font-weight="500" text-anchor="start" data-limit="1704" fill="#426076">同一候选簇可以保留多个代表。Global Exact 或去污淘汰了 r 时，必须直接复核替代者。</text>
+<rect x="40" y="1998" width="1720" height="116" fill="#112F40" stroke="none" stroke-width="2" rx="16"/>
+<text x="75" y="2046" font-size="29" font-weight="720" text-anchor="start" data-limit="1704" fill="#8CDFC8">共享实现</text>
+<text x="262" y="2046" font-size="26" font-weight="550" text-anchor="start" data-limit="1704" fill="#FFFFFF">Reader 与 Writer  ·  域配方  ·  去重算法  ·  身份映射  ·  调度与审计</text>
+<text x="75" y="2087" font-size="23.5" font-weight="500" text-anchor="start" data-limit="1704" fill="#D2E7F0">两套编排独立组图、验收和恢复。Test 的诊断产物不能作为 Product 的发布凭证。</text>
 </svg>

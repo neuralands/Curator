@@ -247,6 +247,11 @@ def _inspect_source(
             if is_non_document(source, input_relative_name(source, str(path)) or path.name, file_sha256(path)):
                 item.update(rows=0, classification="non_document")
                 continue
+        if settings.get("file_admission"):
+            require_normalization_reader(path)
+            rows_exact = False
+            item.update(rows=0, rows_exact=False, schema_check="in_reader")
+            continue
         require_normalization_reader(path)
         if item["bytes"] > maximum_bytes:
             msg = f"Input {path} exceeds max_input_bytes={maximum_bytes}; do not parse it before planning its size"
@@ -388,6 +393,14 @@ def preflight(
     partitioned = settings["data_mode"] == "partitioned"
     required_gpu = until in {"dedup", "decontam"}
     try:
+        if config.get("pipeline_mode"):
+            from .plans import target
+            target(config, until)
+            if fixed:
+                raise ContractError("New plans require certified L0, not a physical L1")
+            if config["pipeline_mode"] == "product":
+                from .product.acceptance import require_release
+                require_release(config)
         _storage(Path(config["tracking_root"]).resolve())
         catalog = component_catalog(config, RECIPE_DIR)
         rule_policy = next(iter(catalog["selected"].get("rules", [])), None)
@@ -412,6 +425,8 @@ def preflight(
                     sum(Path(name).stat().st_size for name in source["files"]),
                     profile["policy"]["normalize"]["target_partition_bytes"],
                 )
+            if config.get("streaming") and source.get("resolved_l0_labels"):
+                settings = {**settings, "file_admission": True}
             item, notes = _inspect_source(source, until, maximum, maximum_bytes, settings)
             inspected.append(item)
             warnings.extend(notes)
@@ -427,7 +442,8 @@ def preflight(
                     try:
                         resolve(config, (domain,))
                     except (ValueError, OSError) as exc:
-                        warnings.append(f"Eval {domain}: {exc}")
+                        destination = errors if config.get("evaluation", {}).get("mode") == "release" else warnings
+                        destination.append(f"Eval {domain}: {exc}")
             else:
                 require_eval(config.get("eval_manifest"), catalog_path=config.get("eval_catalog"))
         limit_errors, limit_warnings = _check_limits(inspected, maximum, maximum_bytes)
@@ -458,14 +474,14 @@ def preflight(
         "This preflight does not execute Ray, test a GPU, inspect every payload value, or certify NFS atomic publication"
     )
     scope = execution_scope(config)
-    diagnostic = until == "decontam" and scope["eval_mode"] == "diagnostic"
+    diagnostic = config.get("pipeline_mode")=="test" or (until == "decontam" and scope["eval_mode"] == "diagnostic")
     target_l2 = until == "decontam" and not diagnostic
     return {
         **scope,
         "status": "blocked" if errors else "static_checks_passed",
         "can_start_formal_run": not errors and not static_only and not diagnostic,
         "until": until,
-        "output_level": "L0" if until == "ingest" else "L2" if target_l2 else "L1",
+        "output_level": None if config.get("streaming") and diagnostic else "L0" if until == "ingest" else "L2" if target_l2 else "L1",
         "runtime_checked": not static_only,
         "requires_gpu": required_gpu,
         "inputs": inspected,

@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any
 
 import pyarrow.parquet as pq
 
-from curator_pretrain.core.contracts import PROTECTED_COLUMNS, ArtifactRef, assert_level, digest
+from curator_pretrain.core.contracts import PROTECTED_COLUMNS, ArtifactRef, assert_level, canonical_data_types, digest
 from curator_pretrain.core.reports import domain_mapping, quality_policies, require, resolve_report
 from curator_pretrain.stages.s01_normalize.raw_formats import raw_layout
 from curator_pretrain.stages.s01_normalize.raw_objects import raw_file_path, validate_raw_objects
@@ -215,7 +215,7 @@ def _checked_origins(
         require(origin.get("role", "training") == "training", "Evaluation references cannot enter a training corpus")
         expected_labels = json.loads(row["trace_l0_labels_json"]) if row.get("trace_l0_certificate_sha256") else origin
         require(
-            row.get("data_types") == expected_labels.get("data_types")
+            row.get("data_types") == canonical_data_types(expected_labels.get("data_types"))
             and row.get("language") == expected_labels.get("language")
             and row.get("trace_source_revision") == origin.get("revision"),
             "Source labels/revision must remain linked to their frozen L0 subject",
@@ -232,7 +232,7 @@ def _checked_origins(
         if origin.get("upstream_binding"):
             require(bool(row.get("trace_l0_certificate_sha256")), "A certified L0 record lost its binding")
         if row.get("trace_l0_certificate_sha256"):
-            from curator_pretrain.registry.l0_annotations import file_identity, record_identity
+            from curator_pretrain.registry.l0_annotations import file_identity, record_identity, routes
 
             label = expected_labels
             identity = file_identity({"source_id": row["trace_source_id"]}, origin, entry)
@@ -245,13 +245,11 @@ def _checked_origins(
             rid = record_identity(file_identity({"source_id": row["trace_source_id"]}, origin, entry), locator)
             require(
                 label["trace_record_id"] == rid == row["trace_l0_record_id"]
-                and label["primary_domain"] == row["primary_domain"],
+                and routes(label["primary_domain"]) == row["primary_domain"],
                 "Record routing must preserve the exact original annotated subject and its label",
             )
             from curator_pretrain.core.sublabel_contract import LABEL_FIELDS
-            from curator_pretrain.registry.l0_annotations import routes
 
-            routes(label["primary_domain"])
             require(
                 all(row.get(k) == label.get(k) for k in LABEL_FIELDS),
                 "Inherited sublabels or evidence changed after binding",
@@ -707,6 +705,13 @@ def validate_publication(snapshot: Snapshot, metadata: dict[str, Any]) -> None:
         return
     if metadata["level"] == "L0":
         _raw(snapshot, metadata)
+        return
+    if metadata.get("logical_contract") is not None:
+        from curator_pretrain.streaming.publication import validate
+        from curator_pretrain.streaming.contract import VERSION, V2
+
+        require(metadata["logical_contract"] in {VERSION,V2}, "Unsupported logical L1 publication version")
+        validate(snapshot, metadata)
         return
     if metadata["level"] in {"L1", "L2"}:
         from curator_pretrain.core.l012_validation import validate_l012

@@ -106,6 +106,7 @@ class LSHActor(BulkRapidsMPFShuffler):
         spill_memory_limit: int | Literal["auto"] | None = "auto",
         rmm_async: bool = True,
         *,
+        flat_buckets: bool = False,
         enable_statistics: bool = False,
         read_kwargs: dict[str, Any] | None = None,
         write_kwargs: dict[str, Any] | None = None,
@@ -120,6 +121,7 @@ class LSHActor(BulkRapidsMPFShuffler):
             spill_memory_limit=spill_memory_limit,
             enable_statistics=enable_statistics,
         )
+        self.flat_buckets = flat_buckets
         self.num_bands = num_bands
         self.minhashes_per_band = minhashes_per_band
         self.id_field = id_field
@@ -280,7 +282,12 @@ class LSHActor(BulkRapidsMPFShuffler):
             # Convert to cuDF DataFrame
             df = pylibcudf_to_cudf_dataframe(partition, column_names=column_names)
             # Group by bucket ID
-            grouped_df = self.group_by_bucket(df)
+            if self.flat_buckets:
+                # The streaming edge reader consumes sorted scalar runs. Even a bucket
+                # larger than one Arrow list is never built as a nested scalar.
+                grouped_df = df.sort_values([CURATOR_LSH_BUCKET_FIELD, self.id_field])
+            else:
+                grouped_df = self.group_by_bucket(df)
 
             # Yield the result immediately instead of collecting in a list
             yield partition_id, grouped_df

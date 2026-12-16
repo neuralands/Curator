@@ -26,8 +26,11 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Container, Iterable, Iterator
 
     from nemo_curator.backends.base import BaseExecutor
+    from nemo_curator.stages.base import ProcessingStage
+    from nemo_curator.tasks import FileGroupTask
 
     from curator_pretrain.core.artifacts import ArtifactStore
+    from curator_pretrain.infra.runtime import NativeSession
     from curator_pretrain.stages.s02_curation.file_common_features import DropSetFiles
 
 
@@ -134,7 +137,14 @@ def eval_feature_rows(
 
 
 def build_eval_index(
-    manifest: dict[str, Any], folder: Path, policy: dict[str, Any], executor: BaseExecutor, *, batch_rows: int = 1024
+    manifest: dict[str, Any],
+    folder: Path,
+    policy: dict[str, Any],
+    executor: BaseExecutor,
+    *,
+    session: NativeSession | None = None,
+    batch_rows: int = 1024,
+    index_only: bool = False,
 ) -> Path:
     from nemo_curator.pipeline import Pipeline
     from nemo_curator.stages.text.io.writer.parquet import ParquetWriter
@@ -142,6 +152,13 @@ def build_eval_index(
 
     from curator_pretrain.stages.s02_curation.eval_stages import EvalFeatureStage
     from curator_pretrain.stages.s02_curation.evaluation_references import create_reference_tables
+
+    def execute(name: str, stage: ProcessingStage, tasks: list[FileGroupTask]) -> list[FileGroupTask]:
+        # The main graph owns Ray. Let the same scheduler reserve the GPU for
+        # both index operations and isolate executors which detach on return.
+        if session is not None:
+            return session.pipeline(name, [stage], executor, tasks)
+        return Pipeline(name=name, stages=[stage]).run(executor=executor, initial_tasks=tasks) or []
 
     folder.mkdir(parents=True, exist_ok=False)
     sealed = folder / "sealed-inputs"
@@ -179,24 +196,20 @@ def build_eval_index(
         references = create_reference_tables(
             frozen, entry, folder / "reference-tables" / digest(entry), batch_rows=batch_rows
         )
-        outputs = Pipeline(
-            name=f"marin_eval_index_{index}",
-            stages=[
-                feature_stage(
-                    entry={
-                        **entry,
-                        "text_field": "protected_text",
-                        "record_id_field": "record_id",
-                        "require_self_match": reference_policies[entry["reference_id"]]["require_self_match"],
-                    },
-                    policy=policy,
-                    output_folder=str(folder / f"index-{index:06d}"),
-                    batch_rows=batch_rows,
-                ),
-            ],
-        ).run(
-            executor=executor,
-            initial_tasks=[FileGroupTask(data=[str(path)], dataset_name="sealed_eval") for path in references],
+        outputs = execute(
+            f"marin_eval_index_{index}",
+            feature_stage(
+                entry={
+                    **entry,
+                    "text_field": "protected_text",
+                    "record_id_field": "record_id",
+                    "require_self_match": reference_policies[entry["reference_id"]]["require_self_match"],
+                },
+                policy=policy,
+                output_folder=str(folder / f"index-{index:06d}"),
+                batch_rows=batch_rows,
+            ),
+            [FileGroupTask(data=[str(path)], dataset_name="sealed_eval") for path in references],
         )
         if len(outputs or []) != len(references):
             msg = "Every sealed evaluation input must have an index receipt"
@@ -213,10 +226,19 @@ def build_eval_index(
         if file_sha256(path) != entry["sha256"]:
             msg = "Evaluation input changed while its index was being built"
             raise ContractError(msg)
+    if index_only:
+        if not cuda or not index_paths:
+            raise ContractError("A standalone GPU Eval index needs feature receipts")
+        import json
+
+        (folder / "index-files.json").write_text(json.dumps([str(Path(p).relative_to(folder)) for p in index_paths]))
+        return folder
     if cuda:
         cache = folder / "bloom-cache.parquet"
-        outputs = Pipeline(name="marin_cuda_bloom", stages=[GPUBloomBuildStage(policy, str(cache))]).run(
-            executor=executor, initial_tasks=[FileGroupTask(data=index_paths, dataset_name="eval_feature_union")]
+        outputs = execute(
+            "marin_cuda_bloom",
+            GPUBloomBuildStage(policy, str(cache)),
+            [FileGroupTask(data=index_paths, dataset_name="eval_feature_union")],
         )
         if len(outputs or []) != 1 or outputs[0].data != [str(cache)] or not cache.is_file():
             msg = "GPU Bloom build did not return its complete artifact"

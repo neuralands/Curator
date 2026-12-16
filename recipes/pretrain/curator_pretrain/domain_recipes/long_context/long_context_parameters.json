@@ -1,5 +1,16 @@
 {
   "schema_version": "1.0",
-  "overrides": {},
-  "definitions": {}
+  "overrides": {
+    "verification": {
+      "compare_if_present": [
+        "report_period",
+        "revision",
+        "language",
+        "document_id"
+      ]
+    }
+  },
+  "definitions": {
+    "verification.compare_if_present": "List of top-level source keys for Fuzzy verification. Both absent means not applicable, one absent means review, unequal values veto this pair. More keys may reduce recall. No effect on Exact or Mark."
+  }
 }

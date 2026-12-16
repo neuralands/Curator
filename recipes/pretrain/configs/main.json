@@ -23,15 +23,15 @@
       "l0_labels": null,
       "language": null,
       "data_types": [
-        "web"
+        "general"
       ],
       "upstream_level": null,
       "processing_profile": null,
       "sublabel_profile": null,
       "reader": null,
-      "processing_domain": "web",
+      "processing_domain": "general",
       "domain_recipe": {
-        "name": "web",
+        "name": "general",
         "version": "1"
       }
     }

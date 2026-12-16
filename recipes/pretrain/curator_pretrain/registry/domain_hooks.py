@@ -1,0 +1,144 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Freeze the domain's text hooks separately from its directional comparison policy."""
+
+from __future__ import annotations
+
+from functools import lru_cache
+from importlib import import_module
+from pathlib import Path
+
+from curator_pretrain.core.contracts import ContractError, digest, file_sha256
+
+ROOT = Path(__file__).parents[1] / "domain_recipes"
+
+
+@lru_cache(maxsize=32)
+def hooks(domain, sha):
+    if not sha:
+        return None
+    path = ROOT / domain / "rules.py"
+    if file_sha256(path) != sha:
+        raise ContractError("Domain hook source changed after planning")
+    mod = import_module(f"curator_pretrain.domain_recipes.{domain}.rules")
+    if (
+        Path(mod.__file__).resolve() != path.resolve()
+        or not isinstance(getattr(mod, "VERSION", None), str)
+        or not mod.VERSION
+    ):
+        raise ContractError(f"Missing version or unexpected domain module: {domain}")
+    for name in ("normalize", "clean", "verify"):
+        if hasattr(mod, name) and not callable(getattr(mod, name)):
+            raise ContractError(f"Invalid {name} hook in {domain}")
+    return mod
+
+
+def resolve_hooks(config):
+    import json
+
+    plan = config["resolved_domain_plan"]
+    resolved = {}
+    for name, recipe in plan["recipes"].items():
+        path = ROOT / name / "rules.py"
+        sha = file_sha256(path) if path.is_file() else None
+        mod = hooks(name, sha)
+        if "minhash" in recipe["overrides"].get("dedup", {}):
+            raise ContractError("MinHash is shared, not a domain verification parameter")
+        parameter_file = ROOT / name / (name + "_parameters.json")
+        base_file = ROOT / "default/default_parameters.json"
+        params = json.loads(base_file.read_text())["overrides"].get("verification", {}).copy()
+        local = json.loads(parameter_file.read_text())["overrides"].get("verification", {})
+        if not isinstance(local, dict):
+            raise ContractError("Verification overrides must be an object")
+        params.update(local)
+        if not isinstance(params, dict) or params.keys() - {
+            "minimum_containment",
+            "protect_fields",
+            "compare_if_present",
+        }:
+            raise ContractError("Only member containment and pair protection are domain-local verification parameters")
+        threshold = params.get("minimum_containment", 0.75)
+        fields = params.get("protect_fields", [])
+        optional = params.get("compare_if_present", [])
+        if (not isinstance(optional, list) or any(
+            not isinstance(k, str) or not k.strip() or k.startswith("_") for k in optional
+        ) or len(set(optional)) != len(optional)):
+            raise ContractError("Invalid optional comparison fields")
+        if (
+            type(threshold) not in (int, float)
+            or not 0 < threshold <= 1
+            or not isinstance(fields, list)
+            or any(not isinstance(k, str) or not k or k.startswith("_") for k in fields)
+            or len(set(fields)) != len(fields) or set(fields).intersection(optional)
+        ):
+            raise ContractError("Invalid domain verification settings")
+        value = dict(
+            domain=name,
+            source_sha256=sha,
+            version=mod.VERSION if mod else "containment-3-v1",
+            minimum_containment=threshold,
+            protect_fields=fields,
+            compare_if_present=optional,
+        )
+        resolved[name] = {
+            **value,
+            "default_file_sha256": file_sha256(base_file),
+            "parameter_file_sha256": file_sha256(parameter_file),
+            "digest": digest(value),
+        }
+    for s in config["sources"]:
+        for change in (
+            s.get("domain_overrides", {}),
+            config.get("domain_overrides", {}).get(s["processing_domain"], {}),
+        ):
+            if "minhash" in change.get("dedup", {}):
+                raise ContractError("Edit the shared candidate stage, not a source override")
+    for change in config.get("domain_overrides", {}).values():
+        if "minhash" in change.get("dedup", {}):
+            raise ContractError("Cannot override MinHash for a run domain")
+    return resolved
+
+
+def process(rows, transform, specs):
+    """Domain code sees only immutable text and a private copy of the upstream structure."""
+    import json
+
+    def invoke(row, stage):
+        name = row["processing_domain"]
+        spec = specs[name]
+        hook = getattr(hooks(name, spec["source_sha256"]), stage, None)
+        if not hook:
+            return
+        result = hook(row["text"], json.loads(row["source_payload_json"]))
+        if (
+            not isinstance(result, dict)
+            or set(result) != {"text", "reason", "keep", "evidence"}
+            or not isinstance(result["text"], str)
+            or type(result["keep"]) is not bool
+            or not isinstance(result["reason"], str)
+            or not result["reason"].strip()
+        ):
+            raise ContractError(f"Invalid {name}.{stage} result")
+        if not result["keep"]:
+            row["trace_rule_decision"] = {"reason_code": result["reason"], "keep": False}
+        row[f"trace_{stage}_evidence"] = json.dumps(
+            dict(
+                policy=spec["digest"],
+                before=digest(row["text"]),
+                after=digest(result["text"]),
+                reason=result["reason"],
+                evidence=result["evidence"],
+            ),
+            ensure_ascii=False,
+            sort_keys=True,
+            allow_nan=False,
+        )
+        row["text"] = result["text"]
+
+    for row in rows:
+        invoke(row, "normalize")
+    active = [r for r in rows if (r.get("trace_rule_decision") or {}).get("keep", True)]
+    if active:
+        transform(active)
+    for row in active:
+        if (row.get("trace_rule_decision") or {}).get("keep", True):
+            invoke(row, "clean")

@@ -1,0 +1,93 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1800" height="1530" viewBox="0 0 1800 1530" role="img" aria-labelledby="title desc">
+<title id="title">Curator · L0 → 逻辑 L1 → L2</title>
+<desc id="desc">单主域、三路属性与独立评测保护。全局与源内 Exact 共用 MD5。去污使用独立 DF。正式发布前检查所有代表、引用和覆盖。</desc>
+<style>text{font-family:Inter,"Noto Sans CJK SC","PingFang SC","Microsoft YaHei",sans-serif}path{stroke-linejoin:round;stroke-linecap:round}</style>
+<rect width="1800" height="1530" fill="#fff"/>
+<defs><marker id="arrow" markerUnits="userSpaceOnUse" markerWidth="14" markerHeight="14" refX="13" refY="7" orient="auto"><path d="M0 0L14 7L0 14Z" fill="#2458a7"/></marker></defs>
+<rect x="48" y="34" width="1704" height="155" rx="14" fill="#112d3e" stroke="#112d3e" stroke-width="2"/>
+<text x="86" y="83" font-size="24" font-weight="700" fill="#95dac8">NEURALANDS  /  NeMo Curator     •     STREAMING     /     V6</text>
+<text x="84" y="151" font-size="48" font-weight="700" fill="white">L0 → 逻辑 L1 → L2     三路属性与发布条件</text>
+<rect x="48" y="224" width="540" height="131" rx="14" fill="#f7fafd" stroke="#d4e2ec" stroke-width="2"/>
+<text x="71" y="263" font-size="28" font-weight="700" fill="#112d3e">01   L0 原件与标签</text>
+<text x="71" y="300" font-size="22" font-weight="400" fill="#334f60">下载端只读快照 · SHA-256</text>
+<text x="71" y="332" font-size="22" font-weight="400" fill="#334f60">文件继承 / 批量记录索引 · 唯一主域</text>
+<rect x="630" y="224" width="540" height="131" rx="14" fill="#f7fafd" stroke="#d4e2ec" stroke-width="2"/>
+<text x="653" y="263" font-size="28" font-weight="700" fill="#112d3e">02   来源构造与 Normalize</text>
+<text x="653" y="300" font-size="22" font-weight="400" fill="#334f60">固定原位与出现 ID · 域清洗前留 DF 视图</text>
+<text x="653" y="332" font-size="22" font-weight="400" fill="#334f60">同一批按六域配方清洗，更新内容版本</text>
+<rect x="1212" y="224" width="540" height="131" rx="14" fill="#f7fafd" stroke="#d4e2ec" stroke-width="2"/>
+<text x="1235" y="263" font-size="28" font-weight="700" fill="#112d3e">03   保护材料独立准备</text>
+<text x="1235" y="300" font-size="22" font-weight="400" fill="#334f60">Common + 域专项 · 冻结 Eval</text>
+<text x="1235" y="332" font-size="22" font-weight="400" fill="#334f60">Index → Bloom · 同键共享，分域验签</text>
+<path d="M588 290H630" fill="none" stroke="#2458a7" stroke-width="4" marker-end="url(#arrow)"/>
+<path d="M900 355V400H318V456" fill="none" stroke="#2458a7" stroke-width="4" marker-end="url(#arrow)"/>
+<path d="M900 355V456" fill="none" stroke="#2458a7" stroke-width="4" marker-end="url(#arrow)"/>
+<path d="M900 355V400H1342V456" fill="none" stroke="#2458a7" stroke-width="4" marker-end="url(#arrow)"/>
+<path d="M1580 355V456" fill="none" stroke="#2458a7" stroke-width="4" marker-end="url(#arrow)"/>
+<text x="56" y="440" font-size="24" font-weight="700" fill="#2458a7">A   Global Exact</text>
+<rect x="48" y="456" width="540" height="131" rx="14" fill="#f7fafd" stroke="#d4e2ec" stroke-width="2"/>
+<text x="71" y="495" font-size="28" font-weight="700" fill="#112d3e">清洗后候选 + 固定参考</text>
+<text x="71" y="532" font-size="22" font-weight="400" fill="#334f60">输入源内筛选前的全部记录</text>
+<text x="71" y="564" font-size="22" font-weight="400" fill="#334f60">与 B 共用 NeMo GPU MD5</text>
+<path d="M318 587v46" fill="none" stroke="#2458a7" stroke-width="4" marker-end="url(#arrow)"/>
+<rect x="48" y="633" width="540" height="131" rx="14" fill="#f7fafd" stroke="#d4e2ec" stroke-width="2"/>
+<text x="71" y="672" font-size="28" font-weight="700" fill="#112d3e">全局临时 ID + Shuffle</text>
+<text x="71" y="709" font-size="22" font-weight="400" fill="#334f60">按来源优先级和原始位置选代表</text>
+<text x="71" y="741" font-size="22" font-weight="400" fill="#334f60">保留同键记录的保护域并集</text>
+<path d="M318 764v46" fill="none" stroke="#2458a7" stroke-width="4" marker-end="url(#arrow)"/>
+<rect x="48" y="810" width="540" height="131" rx="14" fill="#e8f6f0" stroke="#a9d7c7" stroke-width="2"/>
+<text x="71" y="849" font-size="28" font-weight="700" fill="#076752">全局 Exact 属性</text>
+<text x="71" y="886" font-size="22" font-weight="400" fill="#334f60">逐 ID 代表与重复标记</text>
+<text x="71" y="918" font-size="22" font-weight="400" fill="#334f60">跨域重复触发联合保护检查</text>
+<path d="M318 941V1005" fill="none" stroke="#2458a7" stroke-width="4" marker-end="url(#arrow)"/>
+<text x="638" y="440" font-size="24" font-weight="700" fill="#2458a7">B   Source Exact → Domain Fuzzy</text>
+<rect x="630" y="456" width="540" height="131" rx="14" fill="#f7fafd" stroke="#d4e2ec" stroke-width="2"/>
+<text x="653" y="495" font-size="28" font-weight="700" fill="#112d3e">源内选择与逻辑排序</text>
+<text x="653" y="532" font-size="22" font-weight="400" fill="#334f60">按来源独立判定，保留来源例外</text>
+<text x="653" y="564" font-size="22" font-weight="400" fill="#334f60">逻辑分片内按内容版本与出现 ID 排序</text>
+<path d="M900 587v46" fill="none" stroke="#2458a7" stroke-width="4" marker-end="url(#arrow)"/>
+<rect x="630" y="633" width="540" height="131" rx="14" fill="#f7fafd" stroke="#d4e2ec" stroke-width="2"/>
+<text x="653" y="672" font-size="28" font-weight="700" fill="#112d3e">逻辑 L1 · 仅选择与定位</text>
+<text x="653" y="709" font-size="22" font-weight="400" fill="#334f60">父清单、有效计数、选择向量</text>
+<text x="653" y="741" font-size="22" font-weight="400" fill="#334f60">正式 L1 正文和标签读写目标均为 0</text>
+<path d="M900 764v46" fill="none" stroke="#2458a7" stroke-width="4" marker-end="url(#arrow)"/>
+<rect x="630" y="810" width="540" height="131" rx="14" fill="#e8f6f0" stroke="#a9d7c7" stroke-width="2"/>
+<text x="653" y="849" font-size="28" font-weight="700" fill="#076752">域内 Fuzzy 属性</text>
+<text x="653" y="886" font-size="22" font-weight="400" fill="#334f60">预签名 → 筛幸存者 → LSH → CC</text>
+<text x="653" y="918" font-size="22" font-weight="400" fill="#334f60">不应用 A 的删除掩码 · 可选 Substring</text>
+<path d="M900 941V1005" fill="none" stroke="#2458a7" stroke-width="4" marker-end="url(#arrow)"/>
+<text x="1220" y="440" font-size="24" font-weight="700" fill="#2458a7">C   Decontamination</text>
+<rect x="1212" y="456" width="540" height="131" rx="14" fill="#f7fafd" stroke="#d4e2ec" stroke-width="2"/>
+<text x="1235" y="495" font-size="28" font-weight="700" fill="#112d3e">C1 特征与独立基线</text>
+<text x="1235" y="532" font-size="22" font-weight="400" fill="#334f60">清洗批即提交特征，允许 Bloom 晚到</text>
+<text x="1235" y="564" font-size="22" font-weight="400" fill="#334f60">清洗前基线独立选序，不读取业务 L1</text>
+<path d="M1482 587v46" fill="none" stroke="#2458a7" stroke-width="4" marker-end="url(#arrow)"/>
+<rect x="1212" y="633" width="540" height="131" rx="14" fill="#f7fafd" stroke="#d4e2ec" stroke-width="2"/>
+<text x="1235" y="672" font-size="28" font-weight="700" fill="#112d3e">Source DF → Global DF</text>
+<text x="1235" y="709" font-size="22" font-weight="400" fill="#334f60">按来源提交前缀与零贡献，逐步归并</text>
+<text x="1235" y="741" font-size="22" font-weight="400" fill="#334f60">来源覆盖闭合后计算全局公共特征</text>
+<path d="M1482 764v46" fill="none" stroke="#2458a7" stroke-width="4" marker-end="url(#arrow)"/>
+<rect x="1212" y="810" width="540" height="131" rx="14" fill="#e8f6f0" stroke="#a9d7c7" stroke-width="2"/>
+<text x="1235" y="849" font-size="28" font-weight="700" fill="#076752">Mark 属性</text>
+<text x="1235" y="886" font-size="22" font-weight="400" fill="#334f60">按批普通 Mark，按域独立封存</text>
+<text x="1235" y="918" font-size="22" font-weight="400" fill="#334f60">联合组按 A 的保护域并集重新评估</text>
+<path d="M1482 941V1005" fill="none" stroke="#2458a7" stroke-width="4" marker-end="url(#arrow)"/>
+<path d="M48 875H24V970H1776V875H1752" fill="none" stroke="#2458a7" stroke-width="4" marker-end="url(#arrow)" stroke-dasharray="10 9"/>
+<rect x="48" y="1005" width="1704" height="131" rx="14" fill="#f7fafd" stroke="#d4e2ec" stroke-width="2"/>
+<text x="71" y="1044" font-size="28" font-weight="700" fill="#112d3e">04   Build L2 · 按出现 ID 和内容版本合流</text>
+<text x="71" y="1081" font-size="22" font-weight="400" fill="#334f60">按域及保护组投票，暂写确定保留行。跨分区解析代表链和环，核验来源、标签、排除与父引用。</text>
+<text x="71" y="1113" font-size="22" font-weight="400" fill="#334f60">虚线表示仅联合保护依赖全局 Exact。任一路未闭合、保护未批准或代表未决时，正式 L2 不可见。</text>
+<path d="M455 1136V1184" fill="none" stroke="#2458a7" stroke-width="4" marker-end="url(#arrow)"/>
+<path d="M1345 1136V1184" fill="none" stroke="#2458a7" stroke-width="4" marker-end="url(#arrow)"/>
+<rect x="48" y="1184" width="830" height="131" rx="14" fill="#f7fafd" stroke="#d4e2ec" stroke-width="2"/>
+<text x="71" y="1223" font-size="28" font-weight="700" fill="#112d3e">诊断 / 待处理</text>
+<text x="71" y="1260" font-size="22" font-weight="400" fill="#334f60">部分 Eval 或未决项只保留可追溯材料。</text>
+<text x="71" y="1292" font-size="22" font-weight="400" fill="#334f60">输入错误或证据不全时停止，修复后按冻结身份恢复。</text>
+<rect x="922" y="1184" width="830" height="131" rx="14" fill="#e8f6f0" stroke="#a9d7c7" stroke-width="2"/>
+<text x="945" y="1223" font-size="28" font-weight="700" fill="#076752">正式 L2 · 完整封存与发布校验通过</text>
+<text x="945" y="1260" font-size="22" font-weight="400" fill="#334f60">仅此处发布清洗、去重和去污后的候选正文。</text>
+<text x="945" y="1292" font-size="22" font-weight="400" fill="#334f60">Parquet 分片、逐文件标签、决策、排除、血缘与清单。</text>
+<rect x="48" y="1358" width="1704" height="132" rx="14" fill="#112d3e" stroke="#112d3e" stroke-width="2"/>
+<text x="78" y="1409" font-size="30" font-weight="700" fill="white">贯穿全程    有界缓存 · 按需溢写 · 区间重放 · 并发校验合并 · 条件提交</text>
+<text x="78" y="1458" font-size="24" font-weight="400" fill="#cae5f0">临时 I/O 与正式 L1 分开计量。L2 未评分、未聚类、未分词。训练准入仍需后续验收。</text>
+</svg>

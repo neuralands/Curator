@@ -1,0 +1,44 @@
+{
+  "schema_version": "1.0",
+  "extends": "shared-v2",
+  "pipeline_mode": "product",
+  "tracking_root": "/absolute/path/personal/curator/tracking/product",
+  "sources": [
+    {
+      "source_id": "replace_with_actual_source_key",
+      "revision": null,
+      "files": [
+        "/replace/with/actual/source.parquet"
+      ],
+      "source_recipe": null,
+      "input_root": null,
+      "l0_labels": null,
+      "language": null,
+      "data_types": [
+        "general"
+      ],
+      "upstream_level": null,
+      "processing_profile": null,
+      "sublabel_profile": null,
+      "reader": null,
+      "processing_domain": "general",
+      "domain_recipe": {
+        "name": "general",
+        "version": "1"
+      }
+    }
+  ],
+  "domain_routing": {
+    "fuzzy_scope": "global",
+    "reference_sources": {},
+    "decision_order": "independent",
+    "exact_protection": "pending_review"
+  },
+  "evaluation": {
+    "mode": "diagnostic",
+    "domain_manifests": {}
+  },
+  "eval_manifest": null,
+  "eval_catalog": null,
+  "df_view": "D0"
+}

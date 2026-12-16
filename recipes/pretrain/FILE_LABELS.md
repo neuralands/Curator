@@ -1,10 +1,16 @@
 # 每个文件都有独立标签：L0–L4 通用契约
 
+> **[第七版双入口](PIPELINES.md)**　[单域 Test](curator_pretrain/orchestration/domain_test/README.md) · [全局 Product](curator_pretrain/orchestration/product/README.md) · [验收](STREAMING_MATRIX.md)
+
+**实际文件和逻辑出现项分别追踪**　原件指向下载端同快照标签。L1 无正式正文文件或标签副本，沿逻辑清单的来源、块、原位、label_pin 和永久 ID 回查。Test 报告及 Product 的属性、排除、证据和正式 L2 文件均随 manifest 审计。诊断标签不能用于正式发布。
+
+下文标为「旧图」的内容仅供历史回放。新任务按第七版模板执行。
+
 > 下载端管理 L0 标签与证书。主线只读引用。下文镜像目录和本地写入规则适用于 L1 及以后和历史封存工具。 [接入与验收](L0_L2.md)
 
 六域路由字段随正文、属性、决定和排除的逐文件标签投影保存；`processing_domain` 不替代 L3 `domain_id`。旧 L0 不重写，新增路由在派生表和运行计划中链接原父版本。Eval/DF 资产独立标为参考材料，不进入训练池。
 
-L0–L2当前执行采用 NeMo 原生Dedup、Marin等价CPU/CUDA去污；层级与逐文件链接契约不变。源内Exact留在L1；仅标记或仅去重仍是L1。Eval/Bloom/DF参考资产有独立文件标签且不赋予训练正文层级，详见 [GPU去污](GPU_DECONTAMINATION.md)。已有封存L0可直接复用，不必再次封存。
+**旧图**　L0–L2当前执行采用 NeMo 原生Dedup、Marin等价CPU/CUDA去污；层级与逐文件链接契约不变。源内Exact留在L1；仅标记或仅去重仍是L1。Eval/Bloom/DF参考资产有独立文件标签且不赋予训练正文层级，详见 [GPU去污](GPU_DECONTAMINATION.md)。已有封存L0可直接复用，不必再次封存。
 
 
 **任何层级、任何来源，都按文件链接标签。** 每个原件或正式 Parquet 分片对应一个独立的 Parquet 标签文件；`file_label_index.parquet` 只是总目录，不替代逐文件标签。由统一的 `Snapshot.commit` 自动生成，来源 Adapter、Cleaner、Scorer 或分词组件不用各自再写一套。
@@ -59,7 +65,7 @@ L0–L2当前执行采用 NeMo 原生Dedup、Marin等价CPU/CUDA去污；层级�
 
 唯一复用的工程旋钮是 `artifact_io.parquet_batch_rows`：每次标签投影/写入的最大行数，正整数，默认 **1024**；定义和配置位置见[阶段②参数](parameters/02-clean-dedup-decontam.md#artifact-io-工程参数)。它控制批量，不保证超大单行的字节/RSS，也不改变 Marin 的语义参数。校验按固定 1024 行读批，对完整文件执行，不抽样。
 
-当前发布检查版本为 **1.3**。没有独立标签的历史产物可继续只读校验；不能据此声称已符合新契约，也不原地补写旧 manifest。旧 L1 起产物要作为当前固定输入时，显式重跑或完成可审查迁移，发布新版本。标签与总目录含当前 artifact ID，因此不参与计算输出的 logical digest；它们仍全部受 manifest/SHA 和投影校验保护，同输入刷新不应只因新产物 ID 而产生计算冲突。
+**旧图**　当前发布检查版本为 **1.3**。没有独立标签的历史产物可继续只读校验；不能据此声称已符合新契约，也不原地补写旧 manifest。旧 L1 起产物要作为当前固定输入时，显式重跑或完成可审查迁移，发布新版本。标签与总目录含当前 artifact ID，因此不参与计算输出的 logical digest；它们仍全部受 manifest/SHA 和投影校验保护，同输入刷新不应只因新产物 ID 而产生计算冲突。
 
 该契约覆盖所有层级的存储接口，不代表尚未完成的 L3/L4 模型或训练流程已经通过验收。
 

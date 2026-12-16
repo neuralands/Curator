@@ -114,7 +114,7 @@ def comparison_plan(config: dict) -> dict:
                 settings, RECIPE_DIR, whitespace_cap=policy["normalize"]["max_whitespace_run_chars"]
             )
             source_l1[source["source_id"]] = describe_l1(
-                source, resolved, components, settings["execution"]["data_mode"]
+                source, resolved, components, settings["execution"]["data_mode"],pipeline_mode=config.get("pipeline_mode"),df_view=config.get("df_view","D0")
             )
         else:
             source_l1[source["source_id"]] = {"status": "source_preparation_unsupported"}
@@ -127,7 +127,7 @@ def comparison_plan(config: dict) -> dict:
                 msg = f"Incompatible source methods for {domain}"
                 raise ContractError(msg)
             policies[domain] = semantic
-    for domain in set(routes.values()) - recipes.keys():
+    for domain in (set(routes.values()) | ({config["test_domain"]} if config.get("test_domain") else set())) - recipes.keys():
         recipe = load_recipe(domain)
         recipes[domain] = recipe
         # Reference-only Domains inherit the frozen run Default and Domain changes.
@@ -151,8 +151,8 @@ def comparison_plan(config: dict) -> dict:
         policies[domain]["dedup"].pop("keep_fuzzy_duplicates")
     scope = _comparison_scope(config, routing, recipes, policies)
     if routing.get("decision_order") == "independent" and (
-        scope != "domain"
-        or config.get("evaluation", {}).get("mode") != "diagnostic"
+        scope != ("global" if config.get("pipeline_mode")=="product" else "domain")
+        or ("streaming" not in config and config.get("evaluation", {}).get("mode") != "diagnostic")
         or any(p["dedup"].get("implementation") != "nemo" for p in policies.values())
     ):
         raise ContractError("Independent attributes require native Domain Fuzzy and diagnostic eval")
@@ -166,9 +166,9 @@ def comparison_plan(config: dict) -> dict:
         "effective_execution": effective,
         "effective_source_policies": source_policies,
         "source_l1": source_l1,
-        "global_exact": "full_frozen_candidates_and_reference",
-        "eval_scope": "common_and_domain" if config.get("evaluation") else "legacy_complete_sealed_union",
-        "df_scope": "full_frozen_normalized_sources",
+        "global_exact": "disabled" if config.get("pipeline_mode")=="test" else "full_frozen_candidates_and_reference",
+        "eval_scope": "disabled" if config.get("pipeline_mode")=="test" else "common_and_domain" if config.get("evaluation") else "legacy_complete_sealed_union",
+        "df_scope": "disabled" if config.get("pipeline_mode")=="test" else config.get("df_view","full_frozen_normalized_sources"),
         "record_router": "accepted_l0_v2_or_legacy_source_binding",
         "record_routes": {
             s["source_id"]: s["annotation_routes"] for s in config["sources"] if s.get("annotation_routes")
@@ -178,6 +178,10 @@ def comparison_plan(config: dict) -> dict:
 
 def _comparison_scope(config: dict, routing: dict, recipes: dict, policies: dict) -> str:
     override_scope = routing.get("fuzzy_scope")
+    if config.get("pipeline_mode"):
+        if len({digest(p["dedup"]["minhash"]) for p in policies.values()})>1:
+            raise ContractError("All participating sources must use one shared MinHash configuration")
+        return override_scope
     if override_scope is not None and override_scope not in {"pool", "domain"}:
         msg = "domain_routing.fuzzy_scope must be pool or domain"
         raise ContractError(msg)

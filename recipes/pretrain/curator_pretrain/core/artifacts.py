@@ -170,6 +170,7 @@ def capture_code(repository: Path, recipe_dir: Path) -> tuple[dict[str, Any], by
         "numba",
         "setuptools",
         "pyarrow",
+        "duckdb",
         "pydantic",
         "xxhash",
         "msgspec",
@@ -275,6 +276,7 @@ class Snapshot:
         self.work = work
         self.counts: dict[str, int] = {}
         self._next_parts: dict[str, int] = {}
+        self._written_digests = {}
         self._closed = False
         self.publication_guard = lambda: None
         self.input_guard: Callable[[], None] | None = None
@@ -301,6 +303,29 @@ class Snapshot:
         else:
             self._next_parts[channel] = part + 1
 
+    def adopt_stream_shard(self, scratch: Path, source: Path, sha: str, count: int) -> Path:
+        """Move a private completed shard into this attempt. Visibility still requires commit."""
+        if (self._closed or source.is_symlink() or not source.is_file() or count <= 0
+                or not source.resolve().is_relative_to(scratch.resolve())
+                or not scratch.resolve().is_relative_to((self.store.root / "runs" / self.application.pipeline_run_id).resolve())):
+            raise ContractError("Invalid staged data owner or path")
+        folder = self.work / "data"
+        folder.mkdir(exist_ok=True)
+        index = self._next_parts.get("data", 0)
+        target = folder / f"part-{index:06d}.parquet"
+        if target.exists() or target.is_symlink():
+            raise ContractError("Duplicate staged destination")
+        source.rename(target)
+        if file_sha256(target) != sha:
+            raise ContractError("Staged body digest mismatch")
+        with pq.ParquetFile(target) as file:
+            if file.metadata.num_rows != count:
+                raise ContractError("Staged body row count mismatch")
+        self._next_parts["data"] = index + 1
+        self.counts["data"] = self.counts.get("data", 0) + count
+        self._written_digests[target] = (target.stat(), sha)
+        return target
+
     def write_rows(self, channel: str, rows: list[dict[str, Any]]) -> None:
         if self._closed or channel not in CHANNELS:
             msg = "Cannot write a closed snapshot or an unknown channel"
@@ -308,8 +333,16 @@ class Snapshot:
         table = table_from_rows(rows)
         if channel == "data" and "text" in table.column_names:
             validate_tracing_columns(table)
-        with self._partition_output(channel) as (_, writer):
-            pq.write_table(table, writer, compression="zstd")
+        with self._partition_output(channel) as (path, writer):
+            if self.application.operation.startswith("stream:"):
+                from curator_pretrain.infra.sealed_files import DigestWriter
+
+                sink = DigestWriter(writer)
+                pq.write_table(table, sink, compression="zstd")
+                sink.flush()
+                self._written_digests[path] = (path.stat(), sink.hasher.hexdigest())
+            else:
+                pq.write_table(table, writer, compression="zstd")
         self.counts[channel] = self.counts.get(channel, 0) + table.num_rows
 
     def copy_raw(self, source: Path, relative_name: str, expected_sha256: str) -> None:
@@ -373,6 +406,11 @@ class Snapshot:
     def _validate_levels(self, metadata: dict[str, Any]) -> None:
         self._validate_storage(metadata)
         kind = metadata.get("artifact_kind", "corpus")
+        if kind == "stream_evidence":
+            from curator_pretrain.streaming.material import require_material
+
+            require_material(self, metadata)
+            return
         if kind == "handoff":
             from curator_pretrain.core.handoffs import validate_handoff
 
@@ -663,10 +701,16 @@ class Snapshot:
                 continue
             with path.open("rb") as stream:
                 os.fsync(stream.fileno())
+            from curator_pretrain.infra.sealed_files import _identity
+
+            version = path.stat()
+            previous = self._written_digests.get(path)
+            reuse = (previous and version.st_ino and version.st_ctime_ns % 1_000_000_000
+                     and _identity(previous[0]) == _identity(version))
             item: dict[str, Any] = {
                 "path": path.relative_to(self.work).as_posix(),
-                "bytes": path.stat().st_size,
-                "sha256": file_sha256(path),
+                "bytes": version.st_size,
+                "sha256": previous[1] if reuse else file_sha256(path),
             }
             if path.relative_to(self.work).parts[0] != "raw" and path.suffix == ".parquet":
                 with pq.ParquetFile(path) as parquet:
@@ -712,15 +756,22 @@ class Snapshot:
 
             metadata["source_label_schema_version"] = L0_LABEL_SCHEMA
             write_source_file_labels(self.work, metadata)
+        meter = getattr(self.store, "stream_meter", None)
+        if meter is not None and app.pipeline_run_id == meter.run_id and metadata.get("level") == "L1":
+            meter.forbid("physical_publish", app.artifact_id)
         self._validate_levels(metadata)
         validate_publication(self, metadata)
         if not external:
             self._write_file_labels(metadata)
         inventory = self._inventory(metadata)
+        if meter is not None and app.pipeline_run_id == meter.run_id:
+            for member in inventory:
+                meter.payload(app.pipeline_run_id, app.artifact_id, metadata, member, "write", member["bytes"])
         primary_prefixes = {
             "attributes": ("attributes/",),
             "report": ("reports/",),
             "handoff": ("reports/", "attributes/"),
+            "stream_evidence": ("df-assets/", "reports/"),
         }.get(metadata.get("artifact_kind"), ("data/", "raw/"))
         if metadata.get("raw_storage") is not None:
             primary_prefixes = ("raw_objects.parquet", "source_labels.parquet")
@@ -754,15 +805,37 @@ class Snapshot:
                 "inventory_sha256": file_sha256(self.work / "files.jsonl"),
             },
         )
+        if meter is not None and app.pipeline_run_id == meter.run_id and metadata.get("artifact_kind") == "stream_evidence":
+            self.store.event(
+                app.pipeline_run_id, "stream_material", state="fragment_sealed", material=metadata["material"],
+                key=metadata["material_key"], attempt=self.attempt_id, inventory_sha256=manifest["inventory"]["sha256"],
+            )
         destination = self._publish()
         ref = ArtifactRef(app.artifact_id, app.relative_path, file_sha256(destination / "manifest.json"))
-        self.store.audit(ref)
+        from curator_pretrain.infra.sealed_files import seal_version
+
+        self._registration = None
+        stamp = seal_version(destination) if app.reuse_identity is not None and not external else None
+        verified = self.store.audit(ref)
+        if stamp and stamp == seal_version(destination):
+            self._registration = (ref, stamp, verified)
         self.store.register(ref)
         self.store.event(
             app.pipeline_run_id, "application_completed", application_id=app.application_id, artifact=ref.to_dict()
         )
         self._closed = True
         return ref
+
+    def consume_registration(self, ref: ArtifactRef) -> dict[str, Any] | None:
+        """Single use, same transaction only. Reopened attempts have no in-memory receipt."""
+        from curator_pretrain.infra.sealed_files import seal_version
+
+        receipt = getattr(self, "_registration", None)
+        self._registration = None
+        if receipt and self._closed and receipt[0] == ref and receipt[2]["attempt_id"] == self.attempt_id:
+            if seal_version(self.store.root / ref.relative_path) == receipt[1]:
+                return deepcopy(receipt[2])
+        return None
 
     def _publish(self) -> Path:
         app = self.application
@@ -852,6 +925,9 @@ class ArtifactStore:
         return json.loads((self.root / "runs" / validate_id(run_id) / "run.json").read_text())
 
     def event(self, run_id: str, event: str, **fields: object) -> None:
+        observer = getattr(self, "stream_observer", None)
+        if observer is not None and observer(run_id, event, fields):
+            return
         _json_new(
             self.root / "runs" / validate_id(run_id) / "events" / f"{new_id('event')}.json",
             {"time": _now(), "event": event, **fields},
@@ -982,7 +1058,19 @@ class ArtifactStore:
 
     def audit(self, ref: ArtifactRef) -> dict[str, Any]:
         """Read sealed bytes, including external L0 objects, independently of any prior proof."""
-        return self._verify_full(ref, fresh=True)
+        manifest = self._verify_full(ref, fresh=True)
+        if manifest["metadata"].get("logical_contract"):
+            # Follow every evidence edge once, including DF-only sources and cached Eval dependencies.
+            seen, pending = {ref}, list(manifest["inputs"])
+            while pending:
+                parent = ArtifactRef(**pending.pop())
+                if parent in seen:
+                    continue
+                seen.add(parent)
+                doc = self._verify_full(parent, fresh=True)
+                if doc["metadata"].get("artifact_kind") == "stream_evidence" or doc["metadata"].get("logical_contract"):
+                    pending.extend(doc["inputs"])
+        return manifest
 
     def _verify_full(self, ref: ArtifactRef, *, fresh: bool = False) -> dict[str, Any]:
         started = time.perf_counter()
@@ -1011,6 +1099,10 @@ class ArtifactStore:
             msg = "Artifact manifest checksum mismatch"
             raise ContractError(msg)
         manifest = json.loads(document)
+        meter = getattr(self, "stream_meter", None)
+        if (meter is not None and manifest.get("pipeline_run_id") == meter.run_id
+                and manifest.get("metadata", {}).get("level") == "L1"):
+            meter.forbid("physical_reader", ref.artifact_id)
         if manifest.get("schema_version") not in {"1.0", "2.0"}:
             msg = "Unsupported artifact manifest schema"
             raise ContractError(msg)
@@ -1031,9 +1123,13 @@ class ArtifactStore:
                 if item["path"] in listed:
                     raise ContractError(f"Duplicate sealed inventory path: {item['path']}")
                 listed.add(item["path"])
+                before = checked_bytes
                 if payload.stat().st_size != item["bytes"] or checksum(payload) != item["sha256"]:
                     msg = f"Artifact payload mismatch: {item['path']}"
                     raise ContractError(msg)
+                if meter is not None:
+                    meter.payload(manifest["pipeline_run_id"], ref.artifact_id, manifest["metadata"],
+                                  item, "read", checked_bytes-before)
                 verified_files[item["path"]] = item
                 if Path(item["path"]).parts[0] != "raw" and payload.suffix == ".parquet":
                     actual_rows = pq.ParquetFile(payload).metadata.num_rows

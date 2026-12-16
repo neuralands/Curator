@@ -3,7 +3,7 @@ name = "curator-pretrain-runtime"
 version = "0.3.0"
 requires-python = ">=3.12,<3.13"
 dependencies = [
-    "nemo-curator", "curator-pretrain[raw_readers]",
+    "nemo-curator", "curator-pretrain[raw_readers,streaming]",
     "numpy>=2,<3", "pyarrow>=23,<24", "pandas>=2.1,<4",
     "ray[default,data]>=2.55.1,<3", "hydra-core>=1.3.4,<1.4", "omegaconf>=2.3,<3",
     "torch @ https://download-r2.pytorch.org/whl/cpu/torch-2.11.0%2Bcpu-cp312-cp312-manylinux_2_28_x86_64.whl", "transformers>=4.56,<5",

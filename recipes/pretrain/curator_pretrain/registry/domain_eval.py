@@ -141,9 +141,10 @@ def execution_scope(config: dict) -> dict:
     """Report the configured route without changing frozen policy or artifact identity."""
     plan = config["resolved_domain_plan"]
     return {
+        "l1_contract": config.get("streaming", {}).get("contract", "physical"),
         "decision_order": plan.get("decision_order", "exact_first"),
         "fuzzy_scope": plan["fuzzy_scope"],
-        "eval_mode": config["evaluation"].get("mode", "release") if "evaluation" in config else "legacy",
+        "eval_mode": "disabled" if config.get("pipeline_mode")=="test" else config["evaluation"].get("mode", "release") if "evaluation" in config else "legacy",
         "exact_protection": config.get("domain_routing", {}).get("exact_protection", "pending_review"),
     }
 

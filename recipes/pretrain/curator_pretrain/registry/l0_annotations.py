@@ -15,7 +15,7 @@ from pathlib import Path
 from threading import RLock, local
 from typing import TYPE_CHECKING
 
-from curator_pretrain.core.contracts import ContractError, digest
+from curator_pretrain.core.contracts import ContractError, canonical_data_types, canonical_label, digest
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator
@@ -36,6 +36,7 @@ _THREAD = local()
 def cached_store(settings: dict) -> AnnotationStore:
     key = (
         settings.get("annotation_root"),
+        settings.get("allow_file_inheritance", False),
         settings["policy_sha256"],
         settings["label_revision"],
         settings.get("extraction_code_sha256"),
@@ -204,6 +205,12 @@ class AnnotationStore:
         ):
             msg = "L0 annotation certificate expired"
             raise NeedsSourceReviewError(msg)
+        if certificate.get("schema_version") == "file-inheritance-v1":
+            from curator_pretrain.registry.file_inheritance import bind_file
+
+            value = bind_file(self, certificate, ref[1])
+            self.cache[ref[1]] = value
+            return value
         manifest_path = self.local(certificate["manifest_path"])
         verify_sha(manifest_path, certificate["manifest_sha256"])
         manifest = json.loads(manifest_path.read_text())
@@ -371,7 +378,8 @@ class AnnotationStore:
                 rid = record_identity(identity, locator)
                 accepted = self.require_file(identity)
                 key = accepted["certificate_sha256"]
-                lookups.setdefault(key, (accepted, []))[1].append(rid)
+                if "inheritance" not in accepted:
+                    lookups.setdefault(key, (accepted, []))[1].append(rid)
             try:
                 for accepted, ids in lookups.values():
                     self.prefetch(accepted, ids)
@@ -478,10 +486,17 @@ def bind(source: dict, folder: Path) -> None:
 
     seen = set()
     files_without_body = []
+    diagnostic=False
     store = AnnotationStore(settings)
     try:
         for item in refs:
             record = store.require_file(item["raw_identity"])
+            diagnostic |= bool(record["certificate"].get("diagnostic_only") or record.get("inheritance",{}).get("diagnostic_only"))
+            if "inheritance" in record:
+                if not record["domains"]:
+                    files_without_body.append(item)
+                seen.update(record["domains"])
+                continue
             labels = store.local(record["manifest"]["exports"]["labels"]["path"])
             with pq.ParquetFile(labels) as table:
                 encoded = json.loads((table.schema_arrow.metadata or {}).get(b"curator.label_json_columns", b"[]"))
@@ -530,6 +545,8 @@ def bind(source: dict, folder: Path) -> None:
         raise ContractError(msg)
     if source.get("processing_domain") and source["processing_domain"] not in seen:
         raise ContractError("processing_domain conflicts with accepted L0 routes for " + source["source_id"])
+    if diagnostic:
+        settings["diagnostic_only"]=True
     settings["files_without_body"] = files_without_body
     source["annotation_routes"] = sorted(seen)
     source["resolved_l0_labels"] = settings
@@ -543,25 +560,39 @@ def is_non_document(source: dict, name: str, sha256: str) -> bool:
 def routes(value):
     from curator_pretrain.registry.domain_catalog import DOMAIN_KEYS
 
-    if not isinstance(value, list) or len(value) != 1 or not isinstance(value[0], str) or value[0] not in DOMAIN_KEYS:
+    if (not isinstance(value, list) or len(value) != 1 or not isinstance(value[0], str)
+            or canonical_label(value[0]) not in DOMAIN_KEYS):
         msg = f"needs_review: expected a single primary_domain, got {value!r}"
         raise ContractError(msg)
-    return value
+    return [canonical_label(value[0])]
 
 
-def annotation(source: dict, provenance: dict, locator: dict, *, store: AnnotationStore | None = None) -> dict:
+def annotation(source: dict, provenance: dict, locator: dict, *, store: AnnotationStore | None = None, original=None) -> dict:
     from curator_pretrain.core.sublabel_contract import LABEL_FIELDS
 
     settings = source["resolved_l0_labels"]
     item = provenance["files"][locator["file_order"]]
-    label, accepted = (store or cached_store(settings)).record(file_identity(source, provenance, item), locator)
+    provider = store or cached_store(settings)
+    identity = file_identity(source, provenance, item)
+    accepted = provider.require_file(identity)
+    inherited = "inheritance" in accepted
+    if inherited:
+        from curator_pretrain.registry.file_inheritance import inherit
+
+        label = inherit(accepted, original, locator)
+    else:
+        label, accepted = provider.record(identity, locator)
+    primary = label.get("primary_domain")
+    # Keep the original list cardinality for single-domain validation and no-body handling.
     return {
         **{key: label[key] for key in LABEL_FIELDS if key in label},
-        "data_types": label["data_types"],
+        "data_types": canonical_data_types(label["data_types"]),
         "language": label.get("language"),
-        "primary_domain": label.get("primary_domain"),
-        "trace_l0_record_id": label["trace_record_id"],
-        "trace_l0_certificate_sha256": accepted["certificate_sha256"],
+        "primary_domain": [canonical_label(x) for x in primary] if isinstance(primary, list) else primary,
+        "trace_l0_record_id": None if inherited else label["trace_record_id"],
+        "trace_l0_certificate_sha256": None if inherited else accepted["certificate_sha256"],
+        "trace_l0_file_receipt": accepted["certificate_sha256"] if inherited else None,
+        "trace_l0_scope": "file" if inherited else "record",
         "trace_l0_label_revision": label["label_revision"],
         "trace_l0_domain_status": label.get("domain_status"),
         "trace_l0_labels_json": json.dumps(label, ensure_ascii=False, sort_keys=True),

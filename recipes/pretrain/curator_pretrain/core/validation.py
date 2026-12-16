@@ -207,6 +207,9 @@ def validation_plan(kind: str, eval_manifest: str | None = None) -> dict[str, An
 def main_pipeline_plan(
     config: dict[str, Any], *, input_artifacts: list[str] | None = None, raw_artifacts: list[str] | None = None
 ) -> dict[str, Any]:
+    if config.get("pipeline_mode"):
+        from curator_pretrain.orchestration.plans import describe
+        return describe(config)
     eval_reference = None
     if config.get("eval_manifest"):
         with contextlib.suppress(EvalPendingError):
