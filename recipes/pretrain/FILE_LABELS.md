@@ -22,7 +22,7 @@
 | L4 每个分片 | 本文件实际具备的来源、层级和专项标签 | 同样独立生成；高分或有标签文件都不能替代专项验收。 |
 | attributes、decisions、lineage、rejected、errors、reports | 各表自身的非 payload 列；仅有 payload 的控制报告使用一行文件标签 | 无分级属性/报告仍无 `level`；例如 L2 产物中的 L1 排除记录继续标 L1，不被所属产物的层级覆盖。 |
 
-下载端 L0 使用原件相对名和 SHA 核验标签及证书。主入口只在个人跟踪区登记 raw_objects.parquet 引用和版本。历史 source_labels.parquet 仅用于核对旧文件目录。
+下载端 L0 使用原件相对名和 SHA 核验标签及证书。若采用[本域负责人声明](DOMAIN_DECLARATIONS.md)，逐文件证书另以 `domain_owner_declarations` 指向声明文件。每个覆盖标签的 `main_evidence` 分别为类型和主域保存同一引用。主入口只在个人跟踪区登记 raw_objects.parquet 引用和版本。历史 source_labels.parquet 仅用于核对旧文件目录。
 
 ## 独立文件中有哪些绑定信息
 

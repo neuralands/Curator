@@ -1,5 +1,7 @@
 # LONG_CONTEXT L0–L2 配方
 
+**处理域声明**　负责人可为本域选定原件或子集，按[声明流程](../../../DOMAIN_DECLARATIONS.md)登记证据并交 Data 重签。修改配方不改变 L0 主域。
+
 ## 第七版域贡献入口
 
 [单域 Test](../../orchestration/domain_test/README.md) · [Product](../../orchestration/product/README.md) · [共享接口](../../../DOMAIN_RECIPES.md)
