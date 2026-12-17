@@ -60,7 +60,7 @@
 
 来源给出 `annotation_root`、`label_revision`、`policy_sha256`、`declaration_profile_sha256` 和 `certificates` 中逐证书的 `path/sha256`。可用 `extraction_code_sha256` 固定提取器。文件证书需有 `status=ready_for_l1`、有效期 `expires_at`（Unix 秒）、`labels_path`、`labels_sha256`，与 `raw_identity` 中来源、版本、相对名、快照、原件 SHA-256 和字节数完全对应。文件标签还需绑定相同的标签版本和政策。
 
-`primary_domain` 必须是单元素列表。`general / math / code / reasoning / agentic / long_context` 各自路由，同一文件内可以不同。`reasoning` 和 `long_context` 需要证书 `reviewed` 中对应选择值的批准，整文件使用空字符串键。`data_types` 和 `sublabels` 可多选。`required_sublabels` 按域限定必需子标签。双主域、重复文件、证书过期、不明选择值均返回上游。`quality_score`、`quality_bucket`、`domain_id`、`cluster_id`、`embedding`、`reasoning_quality_score` 等未来字段在标签内用 `waited` 表示未产生，不写入 L2 正文作为模型结果。
+`primary_domain` 必须是单元素列表。`general / math / code / reasoning / agentic / long_context` 各自路由，同一文件内可以不同。文件继承中，`reasoning` 和 `long_context` 可以使用对应选择值的 `reviewed`（整文件用空字符串键），也可使用[经登记的负责人声明](DOMAIN_DECLARATIONS.md)。一旦提供新声明，必须完成全部校验，冲突或缺项不能回退。`data_types` 和 `sublabels` 可多选。`required_sublabels` 按域限定必需子标签。双主域、重复文件、证书过期、不明选择值均返回上游。`quality_score`、`quality_bucket`、`domain_id`、`cluster_id`、`embedding`、`reasoning_quality_score` 等未来字段在标签内用 `waited` 表示未产生，不写入 L2 正文作为模型结果。
 
 ## 三、实际依赖和验收边界
 
