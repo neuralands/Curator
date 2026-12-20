@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import multiprocessing as mp
 import os
 import sys
@@ -14,12 +15,12 @@ from concurrent.futures import ProcessPoolExecutor
 from itertools import groupby
 from pathlib import Path
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING, NamedTuple, Protocol
 
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from curator_pretrain.core.contracts import ContractError, digest
+from curator_pretrain.core.contracts import ContractError, digest, file_sha256
 from curator_pretrain.streaming.material import same, view
 from curator_pretrain.streaming.verification import DECISION, PAIR, verify
 
@@ -40,6 +41,35 @@ _SELECT = "SELECT rid,version,source,domain,block,pos,exempt,cluster,numeric_id,
 _driver = threading.Lock()
 
 
+class _Rows(Protocol):
+    def __getitem__(self, pos: int, /) -> dict: ...
+
+
+def _compact(rows: _Rows, limit: int) -> tuple[_Rows, int] | None:
+    """Charge retained Arrow buffers or just the four scalar fields consumed by verify()."""
+    tables = [getattr(rows, k, None) for k in ("table", "fields")]
+    if all(isinstance(t, pa.Table) for t in tables):
+        charge = 1024 + sum(t.get_total_buffer_size() for t in tables)
+        return (rows, charge) if charge <= limit else None
+    if not isinstance(rows, list) or not rows:
+        return None
+    # Product recovers a JSON list. Do not retain whole decoded records, nested
+    # objects or the second (DF) view. Strings are shared, with conservative charging.
+    projected = []
+    charge = 1024
+    for row in rows:
+        if not isinstance(row, dict):
+            return None
+        record = {k: row.get(k) for k in _FIELDS}
+        if not all(v is None or isinstance(v, str) for v in record.values()):
+            return None
+        projected.append(record)
+        charge += sys.getsizeof(record) + sum(sys.getsizeof(v) for v in record.values())
+        if charge + sys.getsizeof(projected) > limit:
+            return None
+    return projected, charge + sys.getsizeof(projected)
+
+
 class _Projection:
     """An invocation-local bounded LRU. No key or data survive a run or a reader change."""
 
@@ -47,33 +77,41 @@ class _Projection:
         self.readers, self.limit, self.info = readers, limit, counters
         self.blocks = OrderedDict()
         self.held = 0
+        self.current = None
 
-    def fetch(self, row: dict) -> dict:
-        sid, block = row["source"], row["block"]
+    def read(self, sid: str, block: str) -> _Rows:
         reader = self.readers[sid]
         key = (id(reader), sid, block)
+        if self.current is not None and self.current[0] == key:
+            self.info["last_block_hits"] += 1
+            return self.current[1]
+        self.current = None
         if key in self.blocks:
             self.blocks.move_to_end(key)
-            rows, _ = self.blocks[key]
             self.info["reused_rows"] += 1
-        else:
-            start = time.perf_counter()
-            rows = reader.recover(block)[0]
-            self.info["recover_s"] += time.perf_counter() - start
-            self.info["recovered_blocks"] += 1
-            # The frozen reader holds two immutable Arrow tables. Other readers
-            # keep their native cache unless the retained projection is measurable.
-            tables = [getattr(rows, k, None) for k in ("table", "fields")]
-            charge = self.limit + 1
-            if all(isinstance(t, pa.Table) for t in tables):
-                charge = 1024 + sum(t.get_total_buffer_size() for t in tables)
-            if charge <= self.limit:
-                while self.blocks and (self.held + charge > self.limit or len(self.blocks) >= _MAX_PROJECTIONS):
-                    self.held -= self.blocks.popitem(last=False)[1][1]
-                    self.info["evictions"] += 1
-                self.blocks[key] = rows, charge
-                self.held += charge
-                self.info["peak_cache_bytes"] = max(self.held, self.info["peak_cache_bytes"])
+            return self.blocks[key][0]
+        start = time.perf_counter()
+        rows = reader.recover(block)[0]
+        self.info["recover_s"] += time.perf_counter() - start
+        self.info["recovered_blocks"] += 1
+        retained = _compact(rows, self.limit)
+        if retained is None:
+            # Match the serial verifier's single active block. Release it before
+            # decoding the next block, even when no extra LRU space is available.
+            self.current = key, rows
+            self.info["uncached_blocks"] += 1
+            return rows
+        rows, charge = retained
+        while self.blocks and (self.held + charge > self.limit or len(self.blocks) >= _MAX_PROJECTIONS):
+            self.held -= self.blocks.popitem(last=False)[1][1]
+            self.info["evictions"] += 1
+        self.blocks[key] = rows, charge
+        self.held += charge
+        self.info["peak_cache_bytes"] = max(self.held, self.info["peak_cache_bytes"])
+        return rows
+
+    def fetch(self, row: dict) -> dict:
+        rows = self.read(row["source"], row["block"])
         doc = rows[row["pos"]]
         if (doc["trace_record_id"], doc["id"]) != (row["rid"], row["version"]):
             msg = "Stale verification payload"
@@ -82,7 +120,7 @@ class _Projection:
 
 
 class _Reader:
-    def __init__(self, sid: str, payload: dict | None, visits: list, original: Source | None = None) -> None:
+    def __init__(self, sid: str, payload: dict | None, visits: list, original: _Projection | None = None) -> None:
         self.sid, self.payload, self.visits = sid, payload, visits
         self.original = original
 
@@ -93,7 +131,7 @@ class _Reader:
             self.visits.append(key)
         self.visits[-1] = key
         if self.original is not None:
-            return self.original.recover(block)
+            return (self.original.read(self.sid, block),)
         return (self.payload[key],)
 
 
@@ -118,6 +156,18 @@ def _init() -> None:
     threadpool_limits(1)
 
 
+class _Receipt(NamedTuple):
+    batch_id: str
+    name: str
+    rows: int
+    sha256: str
+
+
+def _receipt(folder: Path, name: str) -> _Receipt:
+    path = folder / name
+    return _Receipt(folder.name, name, pq.read_metadata(path).num_rows, file_sha256(path))
+
+
 class _Result(NamedTuple):
     stats: dict
     visits: list
@@ -126,6 +176,7 @@ class _Result(NamedTuple):
     maxrss_kib: int
     verify_s: float
     pid: int
+    receipts: tuple[_Receipt, _Receipt]
 
 
 def _work(
@@ -133,7 +184,7 @@ def _work(
     table: pa.Table,
     payload: dict | None,
     directory: str,
-    direct: dict[str, Source] | None = None,
+    direct: _Projection | None = None,
 ) -> _Result:
     """Original verify(), including all policies, SQL, pair/byte limits and coverage checks."""
     import resource
@@ -144,7 +195,7 @@ def _work(
     config, batch = options
     visits = []
     readers = (
-        {s: _Reader(s, None, visits, r) for s, r in direct.items()}
+        {s: _Reader(s, None, visits, direct) for s in direct.readers}
         if direct is not None
         else {s: _Reader(s, payload, visits) for s, _ in payload}
     )
@@ -169,6 +220,11 @@ def _work(
     ):
         msg = "Unbound verifier response"
         raise ContractError(msg)
+    pairs = _receipt(folder, "pair-evidence.parquet")
+    decisions = _receipt(folder, "verification.parquet")
+    if decisions.rows != table.num_rows:
+        msg = "Incomplete Fuzzy worker decisions"
+        raise ContractError(msg)
     return _Result(
         result,
         visits,
@@ -177,6 +233,7 @@ def _work(
         resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
         verify_s,
         os.getpid(),
+        (pairs, decisions),
     )
 
 
@@ -186,21 +243,46 @@ class _Output:
     def __init__(self, path: str, writer: pq.ParquetWriter, schema: pa.Schema, batch: int) -> None:
         self.path, self.writer, self.schema, self.batch = path, writer, schema, batch
         self.parts, self.rows = [], 0
+        self.accepted = 0
 
-    def add(self, folder: Path) -> None:
-        with pq.ParquetFile(folder / self.path) as file:
-            if not file.schema_arrow.equals(self.schema):
-                msg = "Verifier output schema changed"
+    def add(self, folder: Path, receipt: _Receipt) -> None:
+        path = folder / self.path
+        if receipt.batch_id != folder.name or receipt.name != self.path or path.is_symlink():
+            msg = "Misrouted Fuzzy worker receipt"
+            raise ContractError(msg)
+        with path.open("rb") as stream:
+            stamp = os.fstat(stream.fileno())
+            if hashlib.file_digest(stream, "sha256").hexdigest() != receipt.sha256:
+                msg = "Fuzzy worker output changed before merge"
                 raise ContractError(msg)
-            for chunk in file.iter_batches(batch_size=self.batch, use_threads=False):
-                piece = chunk
-                while len(piece):
-                    n = min(len(piece), self.batch - self.rows)
-                    self.parts.append(piece.slice(0, n))
-                    piece = piece.slice(n)
-                    self.rows += n
-                    if self.rows == self.batch:
-                        self.flush()
+            stream.seek(0)
+            with pq.ParquetFile(stream) as file:
+                if file.metadata.num_rows != receipt.rows:
+                    msg = "Incomplete Fuzzy worker output"
+                    raise ContractError(msg)
+                count = self._append(file)
+            final = os.fstat(stream.fileno())
+            if count != receipt.rows or stamp.st_ctime_ns != final.st_ctime_ns or stamp.st_size != final.st_size:
+                msg = "Fuzzy worker output changed during merge"
+                raise ContractError(msg)
+            self.accepted += count
+
+    def _append(self, file: pq.ParquetFile) -> int:
+        count = 0
+        if not file.schema_arrow.equals(self.schema):
+            msg = "Verifier output schema changed"
+            raise ContractError(msg)
+        for chunk in file.iter_batches(batch_size=self.batch, use_threads=False):
+            count += len(chunk)
+            piece = chunk
+            while len(piece):
+                n = min(len(piece), self.batch - self.rows)
+                self.parts.append(piece.slice(0, n))
+                piece = piece.slice(n)
+                self.rows += n
+                if self.rows == self.batch:
+                    self.flush()
+        return count
 
     def flush(self) -> None:
         if self.parts:
@@ -211,8 +293,16 @@ class _Output:
 
 def verify_initial(log: Ledger, db: DuckDBPyConnection, readers: dict[str, Source], folder: Path, domain: str) -> dict:
     """Select the pool only for initial Global verification. Final rechecks use the original caller."""
-    if domain == "global" and os.environ.get("CURATOR_P0_FUZZY_POOL") == "1" and _enabled(log):
-        return verify_global(log, db, readers, folder)
+    if domain == "global" and os.environ.get("CURATOR_P0_FUZZY_POOL") == "1":
+        if _enabled(log):
+            return verify_global(log, db, readers, folder)
+        log.event(
+            "p0_fuzzy_fallback",
+            reason="ineligible",
+            cache_mode=log.run.config.get("automation", {}).get("cache_mode"),
+            resuming=log.run.resuming,
+            gpu_workers=log.settings["gpu_workers"],
+        )
     return verify(log, db, readers, folder)
 
 
@@ -223,15 +313,19 @@ def _enabled(log: Ledger) -> bool:
         and config["evaluation"]["mode"] == "diagnostic"
         and config["automation"]["cache_mode"] == "off"
         and not log.run.resuming
+        and log.settings["gpu_workers"] == 1
+        and getattr(getattr(log.run, "native_session", None), "_devices", None) == 1
         and log.settings["audit_mode"] != "off"
         and config.get("candidate_backend") == "duckdb"
     )
 
 
-def _capacity(log: Ledger) -> tuple[int, int]:
+def _limits(log: Ledger) -> tuple[dict[str, int], int]:
     opt = log.settings
     cpus = min(
-        opt["ray_cpus"], len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count() or 1
+        opt["ray_cpus"],
+        log.global_fuzzy_cpus,
+        len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count() or 1,
     )
     cap = Path("/sys/fs/cgroup/cpu.max")
     if cap.exists():
@@ -241,14 +335,14 @@ def _capacity(log: Ledger) -> tuple[int, int]:
     # Reserve the originally admitted host windows and one CPU for the producer.
     room = log.global_fuzzy_headroom
     cache = min(opt["memory_bytes"] // 2, 2048 * MiB, room // 4)
-    workers = min(
-        6,
-        cpus - opt["gpu_workers"] - opt["reducer_workers"] - 1,
-        (opt["open_files"] - 4) // 3,
-        opt["ready_batches"],
-        (room - cache - opt["ready_bytes"]) // (1024 * MiB),
-    )
-    return max(0, workers), cache
+    limits = {
+        "pool": 6,
+        "cpu": cpus - opt["gpu_workers"] - opt["reducer_workers"] - 1,
+        "files": (opt["open_files"] - 4) // 3,
+        "inflight": min(opt["ready_batches"], opt["max_requests"]),
+        "memory": (room - cache - opt["ready_bytes"]) // (1024 * MiB),
+    }
+    return limits, cache
 
 
 def _ordered(db: DuckDBPyConnection, batch: int) -> Iterator[list[dict]]:
@@ -334,8 +428,8 @@ class _OrderedResults:
             self.previous = result.visits[-1]
         self.stats.update(result.stats)
         start = time.perf_counter()
-        for sink in self.sinks:
-            sink.add(Path(directory.name))
+        for sink, receipt in zip(self.sinks, result.receipts, strict=True):
+            sink.add(Path(directory.name), receipt)
         directory.cleanup()
         self.info["merge_s"] += time.perf_counter() - start
 
@@ -374,7 +468,7 @@ def _run(
             if payload is None:
                 while results.pending:
                     results.collect()
-                result = _work((config, batch), table, None, directory.name, readers)
+                result = _work((config, batch), table, None, directory.name, lookup)
                 results.pending.append((result, directory))
                 results.collect()
                 info["serial_components"] += 1
@@ -388,6 +482,11 @@ def _run(
             results.collect()
         for sink in sinks:
             sink.flush()
+    for sink in sinks:
+        if pq.read_metadata(folder / sink.path).num_rows != sink.accepted:
+            msg = "Incomplete merged Fuzzy output"
+            raise ContractError(msg)
+    info.update(pair_rows=sinks[0].accepted, decision_rows=sinks[1].accepted)
     view(db, "verified", [folder / "verification.parquet"])
     same(db, "verification_input", "verified")
     elapsed = time.perf_counter() - start
@@ -408,8 +507,13 @@ def _run(
 
 
 def verify_global(log: Ledger, db: DuckDBPyConnection, readers: dict[str, Source], folder: Path) -> dict:
-    workers, cache = _capacity(log)
-    if workers < _MIN_WORKERS or not _driver.acquire(blocking=False):
+    limits, cache = _limits(log)
+    workers = max(0, min(limits.values()))
+    if workers < _MIN_WORKERS:
+        log.event("p0_fuzzy_fallback", reason="capacity", limits=limits, headroom=log.global_fuzzy_headroom)
+        return verify(log, db, readers, folder)
+    if not _driver.acquire(blocking=False):
+        log.event("p0_fuzzy_fallback", reason="busy")
         return verify(log, db, readers, folder)
     try:
         limit = min(log.run.config["verification_limits"]["component_rows"], 4096)
