@@ -40,6 +40,14 @@
 | `memory_bytes=512 MiB`、`spill_bytes=4 GiB`、`free_reserve_bytes=1 GiB` | 主机缓存、溢写和剩余容量保护。真实临时写、回读、重放单独计量 |
 | `reducer_memory_bytes=512 MiB`、`reducer_spill_bytes=8 GiB`、`join_partition_rows=250000`、`join_max_partitions=1024` | 归约内存、临时盘、每分区目标行数和分区上限。按最大分区及倾斜情况检查 |
 
+### Global Fuzzy 的多核核验
+
+`CURATOR_P0_FUZZY_POOL=1 curator-pretrain run --config product.json` 对独立候选簇并行调用[原核验器](curator_pretrain/streaming/verification.py)。默认关闭。仅对全局 DuckDB 候选、新启动的 Product 诊断、开启审计且 `automation.cache_mode=off` 的首次核验生效。合流后的复核仍走原路径。
+
+[调度器](curator_pretrain/infra/fuzzy_pool.py)在驱动进程中共用一个受限的投影缓存。只有可计量的 Arrow 投影能进入此缓存，其他读者使用原有缓存。各簇内部仍按 `numeric_id` 顺序处理，主进程按提交顺序写回决策和成对证据。进程数由可用 CPU、原有主机内存窗口之外的余量、文件数和就绪批次共同限制，最多 6 个。资源不足、已有核验池或超大簇时回到串行核验。
+
+通过 `p0_fuzzy_pool` 查看实际进程数、在途任务和缓存峰值。对照时核对原始簇编号、逐条代表、保护与复核标记、成对证据及标签。冻结回放与原始输入读者的读取成本需分别测量。
+
 ## 依赖兼容性
 
 两图依赖 [streaming extra](pyproject.toml) 的 DuckDB 与 threadpoolctl。GPU 路线还需要适配的 NeMo、Ray、RAPIDS 和 CUDA。先按[环境说明](ENVIRONMENT.md)检查运行环境。将关系运算切换到 CPU 不会免除 GPU 要求。

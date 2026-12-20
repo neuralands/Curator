@@ -131,6 +131,7 @@ class Engine:
         if sum(limits.values()) > ceiling:
             raise ContractError("Configured host windows exceed host_budget_bytes or the container memory limit")
         self.log.event("host_admission", window_bytes=sum(limits.values()), limit_bytes=ceiling)
+        self.log.global_fuzzy_headroom = ceiling - sum(limits.values())
         self.cache = BodyCache(self.log)
         self.readers, self.frozen, self.materials = {}, {}, {}
         self.scoped = {d: scoped_pipeline(pipeline, d) for d in pipeline.config["resolved_domain_plan"]["recipes"]}
