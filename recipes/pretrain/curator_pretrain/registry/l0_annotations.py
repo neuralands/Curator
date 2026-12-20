@@ -16,6 +16,7 @@ from threading import RLock, local
 from typing import TYPE_CHECKING
 
 from curator_pretrain.core.contracts import ContractError, canonical_data_types, canonical_label, digest
+from curator_pretrain.registry.domain_declarations import check_label, load_declarations
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator
@@ -31,6 +32,8 @@ IDENTITY = (
 )
 
 _THREAD = local()
+_STORE_LIMIT = 8
+_SHA_LENGTH = 64
 
 
 def cached_store(settings: dict) -> AnnotationStore:
@@ -48,7 +51,7 @@ def cached_store(settings: dict) -> AnnotationStore:
     stores = _THREAD.stores
     if key not in stores:
         stores[key] = AnnotationStore(settings)
-        if len(stores) > 8:
+        if len(stores) > _STORE_LIMIT:
             _, old = stores.popitem(last=False)
             old.close()
     else:
@@ -116,7 +119,7 @@ class AnnotationStore:
         self.parquet_lock = RLock()
         self.prefetched = {}
 
-    def close(self):
+    def close(self) -> None:
         for value in self.cache.values():
             if "connection" in value:
                 value.pop("connection").close()
@@ -125,7 +128,7 @@ class AnnotationStore:
                 self.parquet_cache["reader"].close()
                 self.parquet_cache.clear()
 
-    def _parquet_label(self, accepted, position):
+    def _parquet_label(self, accepted: dict, position: int) -> dict:
         import pyarrow.parquet as pq
 
         if type(position) is not int or position < 1:
@@ -205,12 +208,29 @@ class AnnotationStore:
         ):
             msg = "L0 annotation certificate expired"
             raise NeedsSourceReviewError(msg)
+        declarations = load_declarations(self, certificate, now)
         if certificate.get("schema_version") == "file-inheritance-v1":
             from curator_pretrain.registry.file_inheritance import bind_file
 
-            value = bind_file(self, certificate, ref[1])
+            value = bind_file(self, certificate, ref[1], declarations)
             self.cache[ref[1]] = value
             return value
+        manifest = self._accepted_manifest(certificate)
+        self._verify_coverage(certificate, manifest)
+        self._verify_fields(certificate, manifest)
+        value = {
+            "certificate": certificate,
+            "certificate_sha256": ref[1],
+            "manifest": manifest,
+            "declarations": declarations,
+            "manifest_sha256": certificate["manifest_sha256"],
+            "index": self.local(manifest["record_index"]["path"]),
+        }
+        verify_sha(value["index"], manifest["record_index"]["sha256"])
+        self.cache[ref[1]] = value
+        return value
+
+    def _accepted_manifest(self, certificate: dict) -> dict:
         manifest_path = self.local(certificate["manifest_path"])
         verify_sha(manifest_path, certificate["manifest_sha256"])
         manifest = json.loads(manifest_path.read_text())
@@ -221,7 +241,7 @@ class AnnotationStore:
                 code_sha is not None
                 and (
                     not isinstance(code_sha, str)
-                    or len(code_sha) != 64
+                    or len(code_sha) != _SHA_LENGTH
                     or any(v not in "0123456789abcdef" for v in code_sha)
                 )
             )
@@ -249,6 +269,10 @@ class AnnotationStore:
         if not all(certificate.get(name) is True and manifest.get(name) is True for name in required):
             msg = "L0 annotation has unresolved fields, parsing gaps or an incomplete acceptance"
             raise NeedsSourceReviewError(msg)
+        return manifest
+
+    def _verify_coverage(self, certificate: dict, manifest: dict) -> None:
+        identity = certificate["raw_identity"]
         report_path = self.local(manifest["validation_report"])
         verify_sha(report_path, manifest["validation_report_sha256"])
         report = json.loads(report_path.read_text())
@@ -305,6 +329,9 @@ class AnnotationStore:
         ):
             msg = "L0 required sublabel axes remain unresolved"
             raise NeedsSourceReviewError(msg)
+
+    def _verify_fields(self, certificate: dict, manifest: dict) -> None:
+        expected = manifest["record_count"]
         field_ref = manifest["source_field_audit"]
         field_path = self.local(field_ref["path"])
         verify_sha(field_path, field_ref["sha256"])
@@ -343,16 +370,6 @@ class AnnotationStore:
             ):
                 msg = "Optional language review lacks its exact preserved-value ledger"
                 raise NeedsSourceReviewError(msg)
-        value = {
-            "certificate": certificate,
-            "certificate_sha256": ref[1],
-            "manifest": manifest,
-            "manifest_sha256": certificate["manifest_sha256"],
-            "index": self.local(manifest["record_index"]["path"]),
-        }
-        verify_sha(value["index"], manifest["record_index"]["sha256"])
-        self.cache[ref[1]] = value
-        return value
 
     @staticmethod
     def _connection(accepted: dict) -> sqlite3.Connection:
@@ -391,12 +408,15 @@ class AnnotationStore:
         key = accepted["certificate_sha256"]
         mode = accepted["manifest"]["record_index"].get("format", "compressed-json-v1")
         if mode not in {"compressed-json-v1", "parquet-row-offset-v1"}:
-            raise ContractError("Unsupported sealed annotation index format")
+            msg = "Unsupported sealed annotation index format"
+            raise ContractError(msg)
         offsets = mode == "parquet-row-offset-v1"
         field = "row_number" if offsets else "body"
         placeholders = ",".join("?" for _ in ids)
         found = self._connection(accepted).execute(
-            f"SELECT record_id,{field} FROM records WHERE record_id IN ({placeholders})", ids
+            # field is selected from two fixed names. Only placeholders scale with the number of bound IDs.
+            f"SELECT record_id,{field} FROM records WHERE record_id IN ({placeholders})",  # noqa: S608
+            ids,
         )
         for rid, value in found:
             if (key, rid) in self.prefetched:
@@ -444,20 +464,11 @@ class AnnotationStore:
         ):
             msg = "L0 record annotation lost its original identity or policy binding"
             raise ValueError(msg)
+        check_label(accepted["declarations"], label, record_id)
         return label, accepted
 
 
-def bind(source: dict, folder: Path) -> None:
-    """Pin each input certificate and its immutable source identity at configuration load."""
-    settings = dict(source["l0_labels"])
-    if not isinstance(settings.get("certificates"), list) or not settings["certificates"]:
-        msg = "v2 record routing needs ready_for_l1 certificates"
-        raise ContractError(msg)
-    for name in ("policy_sha256", "declaration_profile_sha256"):
-        if not isinstance(settings.get(name), str) or len(settings[name]) != 64:
-            raise ContractError("A label contract pin is missing: " + name)
-    root = (folder / settings["annotation_root"]).resolve(strict=True)
-    settings["annotation_root"] = str(root)
+def _certificate_refs(source: dict, settings: dict, root: Path) -> list[dict]:
     refs = []
     for entry in settings.pop("certificates"):
         path = (root / entry["path"]).resolve(strict=True)
@@ -480,64 +491,111 @@ def bind(source: dict, folder: Path) -> None:
     if len({v["raw_identity"]["trace_source_snapshot_id"] for v in refs}) != 1 or len(
         {v["raw_identity"]["relative_name"] for v in refs}
     ) != len(refs):
-        raise ContractError("needs_review: conflicting upstream snapshots or duplicate paths")
-    settings["l0_annotation_certificates"] = refs
+        msg = "needs_review: conflicting upstream snapshots or duplicate paths"
+        raise ContractError(msg)
+    return refs
+
+
+def _routing_rows(labels: Path, *, need_types: bool) -> Iterator[dict]:
     import pyarrow.parquet as pq
 
+    with pq.ParquetFile(labels) as table:
+        encoded = json.loads((table.schema_arrow.metadata or {}).get(b"curator.label_json_columns", b"[]"))
+        columns = ["classification_scope", "primary_domain", "domain_status", "trace_record_id"]
+        if "main_evidence" in table.schema_arrow.names:
+            columns.append("main_evidence")
+        if need_types:
+            columns.append("data_types")
+        for batch in table.iter_batches(columns=columns, batch_size=8192):
+            for row in batch.to_pylist():
+                for name in ("primary_domain", "data_types", "main_evidence"):
+                    if name in encoded and isinstance(row.get(name), str):
+                        row[name] = json.loads(row[name])
+                yield row
+
+
+def _record_domains(store: AnnotationStore, record: dict) -> set[str]:
+    labels = store.local(record["manifest"]["exports"]["labels"]["path"])
+    declarations = record["declarations"]
+    pending = set(declarations)
+    domains = set()
+    scopes = []
+    count = 0
+    for row in _routing_rows(labels, need_types=bool(declarations)):
+        if row["classification_scope"] == "file":
+            # The summary is not a record grant. A whole-file claim may also appear here.
+            if None not in declarations:
+                check_label({}, row)
+            elif row.get("main_evidence"):
+                check_label(declarations, row)
+            scopes.append((row["primary_domain"], row["domain_status"]))
+            continue
+        count += 1
+        _collect_route(row, labels, declarations, pending, domains)
+    if pending:
+        msg = f"needs_review: declared record coverage missing at {labels}"
+        raise ContractError(msg)
+    if len(scopes) != 1 or (not count and scopes != [([], "not_applicable")]):
+        msg = f"needs_review: missing or inconsistent file scope in {labels}"
+        raise ContractError(msg)
+    if count != record["manifest"]["record_count"]:
+        msg = "L0 record label count differs from the verified file inventory"
+        raise ContractError(msg)
+    return domains
+
+
+def _collect_route(row: dict, labels: Path, declarations: dict, pending: set, domains: set) -> None:
+    rid = row["trace_record_id"]
+    if row["classification_scope"] != "record" or row["domain_status"] in (
+        "needs_review",
+        "unknown",
+        "not_applicable",
+    ):
+        msg = f"needs_review: invalid scope or domain status at {labels}/{rid}"
+        raise ContractError(msg)
+    try:
+        approved = check_label(declarations, row, rid)
+        domains.update(routes(row["primary_domain"]))
+    except ContractError as error:
+        msg = f"{error} at {labels}/{rid}"
+        raise ContractError(msg) from error
+    if approved:
+        if None not in declarations and rid not in pending:
+            msg = f"needs_review: duplicate owner-approved record at {labels}/{rid}"
+            raise ContractError(msg)
+        pending.discard(None if None in declarations else rid)
+
+
+def bind(source: dict, folder: Path) -> None:
+    """Pin each input certificate and its immutable source identity at configuration load."""
+    settings = dict(source["l0_labels"])
+    if {"domain_owner_declarations", "domain_owner_approvals"} & settings.keys():
+        msg = "Domain owner decisions belong on the sealed certificate, not in run settings"
+        raise ContractError(msg)
+    if not isinstance(settings.get("certificates"), list) or not settings["certificates"]:
+        msg = "v2 record routing needs ready_for_l1 certificates"
+        raise ContractError(msg)
+    for name in ("policy_sha256", "declaration_profile_sha256"):
+        if not isinstance(settings.get(name), str) or len(settings[name]) != _SHA_LENGTH:
+            raise ContractError("A label contract pin is missing: " + name)
+    root = (folder / settings["annotation_root"]).resolve(strict=True)
+    settings["annotation_root"] = str(root)
+    refs = _certificate_refs(source, settings, root)
+    settings["l0_annotation_certificates"] = refs
     seen = set()
     files_without_body = []
-    diagnostic=False
+    diagnostic = False
     store = AnnotationStore(settings)
     try:
         for item in refs:
             record = store.require_file(item["raw_identity"])
-            diagnostic |= bool(record["certificate"].get("diagnostic_only") or record.get("inheritance",{}).get("diagnostic_only"))
-            if "inheritance" in record:
-                if not record["domains"]:
-                    files_without_body.append(item)
-                seen.update(record["domains"])
-                continue
-            labels = store.local(record["manifest"]["exports"]["labels"]["path"])
-            with pq.ParquetFile(labels) as table:
-                encoded = json.loads((table.schema_arrow.metadata or {}).get(b"curator.label_json_columns", b"[]"))
-                scopes = []
-                record_rows = 0
-                for batch in table.iter_batches(
-                    columns=["classification_scope", "primary_domain", "domain_status", "trace_record_id"],
-                    batch_size=8192,
-                ):
-                    for row in batch.to_pylist():
-                        value = row["primary_domain"]
-                        if "primary_domain" in encoded and isinstance(value, str):
-                            value = json.loads(value)
-                        if row["classification_scope"] == "file":
-                            scopes.append((value, row["domain_status"]))
-                        elif row["classification_scope"] == "record":
-                            record_rows += 1
-                            location = (
-                                source["source_id"],
-                                item["raw_identity"]["relative_name"],
-                                row["trace_record_id"],
-                            )
-                            if row["domain_status"] in ("needs_review", "unknown", "not_applicable"):
-                                message = f"needs_review: invalid domain status at {location!r}"
-                                raise ContractError(message)
-                            try:
-                                seen.update(routes(value))
-                            except ContractError as error:
-                                message = f"{error} at {location!r}"
-                                raise ContractError(message) from error
-                        else:
-                            message = f"needs_review: unrecognized label scope in {labels}"
-                            raise ContractError(message)
-                if len(scopes) != 1 or (not record_rows and scopes != [([], "not_applicable")]):
-                    message = f"needs_review: missing or inconsistent file scope in {labels}"
-                    raise ContractError(message)
-                if record_rows != record["manifest"]["record_count"]:
-                    msg = "L0 record label count differs from the verified file inventory"
-                    raise ContractError(msg)
-                if record_rows == 0 and scopes == [([], "not_applicable")]:
-                    files_without_body.append(item)
+            diagnostic |= bool(
+                record["certificate"].get("diagnostic_only") or record.get("inheritance", {}).get("diagnostic_only")
+            )
+            domains = record["domains"] if "inheritance" in record else _record_domains(store, record)
+            if not domains:
+                files_without_body.append(item)
+            seen.update(domains)
     finally:
         store.close()
     if not seen:
@@ -546,7 +604,7 @@ def bind(source: dict, folder: Path) -> None:
     if source.get("processing_domain") and source["processing_domain"] not in seen:
         raise ContractError("processing_domain conflicts with accepted L0 routes for " + source["source_id"])
     if diagnostic:
-        settings["diagnostic_only"]=True
+        settings["diagnostic_only"] = True
     settings["files_without_body"] = files_without_body
     source["annotation_routes"] = sorted(seen)
     source["resolved_l0_labels"] = settings
@@ -557,17 +615,23 @@ def is_non_document(source: dict, name: str, sha256: str) -> bool:
     return any(v["raw_identity"]["relative_name"] == name and v["raw_identity"]["raw_sha256"] == sha256 for v in files)
 
 
-def routes(value):
+def routes(value: object) -> list[str]:
     from curator_pretrain.registry.domain_catalog import DOMAIN_KEYS
 
-    if (not isinstance(value, list) or len(value) != 1 or not isinstance(value[0], str)
-            or canonical_label(value[0]) not in DOMAIN_KEYS):
+    if (
+        not isinstance(value, list)
+        or len(value) != 1
+        or not isinstance(value[0], str)
+        or canonical_label(value[0]) not in DOMAIN_KEYS
+    ):
         msg = f"needs_review: expected a single primary_domain, got {value!r}"
         raise ContractError(msg)
     return [canonical_label(value[0])]
 
 
-def annotation(source: dict, provenance: dict, locator: dict, *, store: AnnotationStore | None = None, original=None) -> dict:
+def annotation(
+    source: dict, provenance: dict, locator: dict, *, store: AnnotationStore | None = None, original: object = None
+) -> dict:
     from curator_pretrain.core.sublabel_contract import LABEL_FIELDS
 
     settings = source["resolved_l0_labels"]

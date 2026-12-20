@@ -23,6 +23,7 @@
 | [新数据](#data-contributors) | [来源配方](SOURCE_RECIPES.md) 和所选入口模板 | 原件与标签证书引用、有效配置、逐记录审计与范围报告 |
 | [同一 L0 的新清洗方法](#路线-b从同一个-l0-贡献清洗方法与候选数据) | [六域参数与接口](DOMAIN_RECIPES.md) | 新旧版本的正文、拒绝、拟删、保护和恢复差异 |
 | [组件](#component-contributors) | [组件接口](#component-interfaces)、[执行结构](REPOSITORY_DESIGN.md) | 输入输出、版本、调用位置、边界与实际接线证据 |
+| [本域负责人声明](DOMAIN_DECLARATIONS.md) | [本域登记项](configs/labels/domain-owner-approvals.json) 和 Data 交付的 L0 证书 | 固定原件或子集、负责人、用途、两条标签证据及可核验的摘要 |
 | [追踪与标签](LAYERS.md) | [逐文件契约](FILE_LABELS.md) | 查到父版本、原位、标签证书和排除理由 |
 | [Infra](#infra-contributors) | [执行预算与验收](SCALING.md) | 同语义下的资源和耗时对照、恢复与一致性 |
 
@@ -71,6 +72,8 @@ L0 不要求正文列，也不因归档而删除字段或解压原件。normaliz
 - 已有正文直接使用。Math 分列需先构造题答，按来源检查有效性字段；只有声明该规则的来源才检查。Code 按来源确定一条记录代表文件还是仓库。Agentic 保留消息顺序、工具调用和返回关联。遇到未知结构时停止，按[来源适配规范](SOURCE_RECIPES.md)补接线，不能将结构体直接转换成字符串。
 - 从对应[域包](DOMAIN_RECIPES.md)继承 Normalize 和规则清洗，记录拒绝与错误。清洗完成后生成最终内容版本，保留全部有效出现项。候选生成不预先删除源内重复。
 - Product 还要确认初始或增量比较范围、来源优先级和[实际 Eval 封存](POOL_EVAL.md)。目录清单只描述期望覆盖。缺失材料时只交诊断结果。
+
+**由负责人选择本域数据时**　缺少上游领域声明，可以走[负责人声明](DOMAIN_DECLARATIONS.md)。由 Data 重新签发适用的 L0 标签和证书。Test 和 Product 使用同一准入检查，诊断授权不能用于正式发布。
 
 #### A4. 执行与恢复
 

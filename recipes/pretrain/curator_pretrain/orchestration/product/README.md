@@ -1,5 +1,7 @@
 # 全局 Product
 
+**L0 准入**　两个入口都接受[经登记的负责人声明](../../../DOMAIN_DECLARATIONS.md)，同样核对原件、标签与依赖。含限诊断声明的来源只能进入诊断，不能用于正式 L2 发布。
+
 复制[生产模板](../../../configs/pipelines/product.json)，按[共同接入步骤](../../../PIPELINES.md)填写来源与已封存的评测材料。`pipeline_mode=product` 固定三路全局处理，不设 test_domain。默认终点 `decontam`。默认 D0 保留原 DF 定义。D1 和 D2 需分别验收。
 
 **Domain Test 和 Product 均默认使用 DuckDB**（`candidate_backend=duckdb`）。在个人配置顶层写 `"candidate_backend": "cudf"` 可做诊断对照。数据量增大时，cuDF 可能凭并行归约和批量关联获得优势，实际收益取决于显存、传输成本和算子覆盖。 先看[窗口、回退与验收](../../../SCALING.md)。用 `plan` 和 `domain-plan` 检查实际后端和 `verifiers`。

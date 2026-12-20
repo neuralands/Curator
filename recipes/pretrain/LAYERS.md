@@ -12,6 +12,10 @@
 
 这里的“验收”有三层意思：文件提交检查证明产物完整；方法验收证明改变清洗、评分或配方后有效；训练准入决定某个冻结 Pool/Mix 是否可以用于正式训练。`_SUCCESS` 只代表第一项。当前训练准入执行器尚未接通，所有产物的 `eligible_for_training` 必须为 `false`。
 
+## 处理域由谁声明
+
+六域都可以接受[本域负责人的声明](DOMAIN_DECLARATIONS.md)。Data 将 `domain_owner_declaration` 与 `upstream_declaration` 分开记录，前者同时绑定类型与主域。L1 按原位继承证据并保留证书摘要，L2 仍受用途和发布条件约束。域声明不提供 L3 评分、聚类或长度证明。
+
 ## General 标签如何继承
 
 通用域显示为 **General**，配置和数据字段统一写 `general`。一条通用正文的主域为 `primary_domain=["general"]`，执行域为 `processing_domain="general"`，类型可以是 `data_types=["general","synthetic"]`。主域只能有一个。原件是网页并不自动决定主域，执行时以下载端批准的标签为准。

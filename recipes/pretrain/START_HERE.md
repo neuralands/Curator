@@ -2,6 +2,8 @@
 
 > **[第七版双入口](PIPELINES.md)**　[单域 Test](curator_pretrain/orchestration/domain_test/README.md) · [全局 Product](curator_pretrain/orchestration/product/README.md) · [验收](V7_CHECKLIST.md)
 
+**只有负责人提供的子集依据时**　先按[声明和登记流程](DOMAIN_DECLARATIONS.md)固定范围并取得 Data 签发的证书。两个入口都不直接读取申请书来改域。
+
 **第一次使用**　复制 [Test 模板](configs/pipelines/domain_test.json)，填写来源、revision、原件根目录、文件和 L0 证书，选择唯一 test_domain。先执行 `curator-pretrain plan --config run.json`，再用相同配置执行 `preflight` 和 `run`。需要跨域比较时改用独立的 [Product 模板](configs/pipelines/product.json)。两套配置不要共用恢复目录。
 
 新入口直接使用配置决定终点。Test 不提供 Eval，Product 诊断也保留正式图的保护检查。复制模板后先核对 [L0 文件与标签](FILE_LABELS.md)。

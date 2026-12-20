@@ -2,7 +2,9 @@
 
 > **[第七版双入口](PIPELINES.md)**　[单域 Test](curator_pretrain/orchestration/domain_test/README.md) · [全局 Product](curator_pretrain/orchestration/product/README.md) · [验收](V7_CHECKLIST.md)
 
-**只维护三处**　选择 [六域之一](curator_pretrain/domain_recipes/)，在 `<domain>_parameters.json` 写差异和逐项定义。需要代码时同目录的 `rules.py` 声明非空字符串 VERSION，可分别提供 normalize、clean、verify。由[同一注册表](curator_pretrain/registry/domain_hooks.py)冻结源码和政策，两个入口共用。归一化和清洗接收 text 与原字段的副本，返回 text、keep、reason、evidence。核验接收拟删成员、代表的准许字段和方向覆盖率，返回动作、原因、证据。动作限定 decline、protect、propose_drop、review。禁止从域配方修改公共 MinHash。提交时给出真重复、应保护和信息不足各一例，注明候选是否命中。
+**本域数据范围**　域负责人可为本域提交[处理域声明](DOMAIN_DECLARATIONS.md)。范围可以是单一原件、闭集映射中的一个值或指定记录。Data 按声明修订标签并签发证书。配方不能在运行时自行改域。
+
+**算法只维护三处**　选择 [六域之一](curator_pretrain/domain_recipes/)，在 `<domain>_parameters.json` 写差异和逐项定义。需要代码时同目录的 `rules.py` 声明非空字符串 VERSION，可分别提供 normalize、clean、verify。由[同一注册表](curator_pretrain/registry/domain_hooks.py)冻结源码和政策，两个入口共用。归一化和清洗接收 text 与原字段的副本，返回 text、keep、reason、evidence。核验接收拟删成员、代表的准许字段和方向覆盖率，返回动作、原因、证据。动作限定 decline、protect、propose_drop、review。禁止从域配方修改公共 MinHash。提交时给出真重复、应保护和信息不足各一例，注明候选是否命中。
 
 ## 六个路由与三种不同身份
 

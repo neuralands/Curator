@@ -1,0 +1,11 @@
+{
+  "schema_version": "domain-owner-approvals-v1",
+  "domains": {
+    "general": {},
+    "math": {},
+    "code": {},
+    "agentic": {},
+    "reasoning": {},
+    "long_context": {}
+  }
+}
