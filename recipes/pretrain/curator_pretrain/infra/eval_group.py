@@ -35,7 +35,14 @@ class RoutedIndex(GPUFeatureIndexStage):
             self, entry=self.entry["entries"][i], output_folder=str(Path(self.output_folder).parent / f"index-{i:06d}")
         )
         output = GPUFeatureIndexStage.process(stage, task)
-        output._metadata = dict(output._metadata or {}, index_shard=shard)
+        # A shard may emit several files. The driver cannot infer a missing
+        # suffix by validating only the paths it receives.
+        output._metadata = dict(
+            output._metadata or {},
+            index_shard=shard,
+            index_count=len(output.data),
+            index_paths_sha256=digest([shard, output.data]),
+        )
         return output
 
 
@@ -43,16 +50,22 @@ def _ordered_receipts(outputs: list[FileGroupTask], routes: dict[str, int], fold
     """Ray can return shards out of order. Bind each output to its sealed input before publishing."""
     receipts = {}
     for result in outputs:
-        shard = (result._metadata or {}).get("index_shard")
+        receipt = result._metadata or {}
+        shard = receipt.get("index_shard")
         if shard not in routes or shard in receipts or not result.data:
             msg = "Invalid evaluation receipt"
             raise ContractError(msg)
         dest = folder / f"index-{routes[shard]:06d}"
         for j, value in enumerate(result.data):
             expected = dest / f"{digest([shard])}-{j:06d}.parquet"
-            if Path(value) != expected or not expected.is_file():
+            if Path(value) != expected or expected.is_symlink() or not expected.is_file():
                 msg = "Misrouted evaluation receipt"
                 raise ContractError(msg)
+        if receipt.get("index_count") != len(result.data) or receipt.get("index_paths_sha256") != digest(
+            [shard, result.data]
+        ):
+            msg = "Incomplete evaluation output list"
+            raise ContractError(msg)
         receipts[shard] = result.data
     if receipts.keys() != routes.keys():
         msg = "Missing evaluation receipt"
@@ -82,9 +95,26 @@ def _verify_sources(originals: dict[int, tuple[Path, str]]) -> None:
             raise ContractError(msg)
 
 
-def _check_receipts(paths: list[str]) -> None:
-    if not paths or len(paths) != len(set(paths)):
+def _check_receipts(paths: list[str], folder: Path) -> None:
+    remaining = set(paths)
+    if not paths or len(paths) != len(remaining):
         msg = "Expected unique GPU feature receipts"
+        raise ContractError(msg)
+    # Scan each fresh output directory just once, after all split groups finish.
+    # This also catches unreported files left by the stage or an earlier attempt.
+    for dest in folder.iterdir():
+        if not dest.name.startswith("index-"):
+            continue
+        if dest.is_symlink() or not dest.is_dir():
+            msg = "Invalid evaluation output directory"
+            raise ContractError(msg)
+        for path in dest.iterdir():
+            if str(path) not in remaining or path.is_symlink() or not path.is_file():
+                msg = "Unclaimed evaluation output"
+                raise ContractError(msg)
+            remaining.remove(str(path))
+    if remaining:
+        msg = "Missing evaluation output before index publication"
         raise ContractError(msg)
 
 
@@ -153,6 +183,6 @@ def build_group(  # noqa: PLR0913 - same call contract as build_eval_index
                 raise ContractError(msg)
             routes[str(ref)] = i
     flush()
-    _check_receipts(paths)
+    _check_receipts(paths, folder)
     (folder / "index-files.json").write_text(json.dumps([str(Path(p).relative_to(folder)) for p in paths]))
     return folder

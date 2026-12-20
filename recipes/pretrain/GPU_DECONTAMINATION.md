@@ -93,9 +93,9 @@ Bloom 每 worker 常驻，多个 actor 副本分别计显存。文本和特征�
 
 ### Product 诊断的 Eval 索引合批
 
-使用 `CURATOR_P0_EVAL_GROUP=1 curator-pretrain run --config product.json` 在原生 CUDA 会话中启用[索引合批](curator_pretrain/infra/eval_group.py)。默认逐文件提交。合批仅用于 Product 诊断的独立索引步骤，Bloom、DF、Mark 与正式发布路径保持原样。
+使用 `CURATOR_P0_EVAL_GROUP=1 curator-pretrain run --config product.json --cache-mode off` 在原生 CUDA 会话中启用[索引合批](curator_pretrain/infra/eval_group.py)。默认逐文件提交。合批仅用于新启动的单卡、单 GPU Worker Product 诊断，要求关闭业务缓存。兼容入口、恢复、多卡及正式发布均走原路径。Bloom、DF 和 Mark 保持原样。
 
-每次提交最多包含 16 份参考文件、256 个分片。大文件可跨批次。每个分片仍由原有 GPU Stage 按所属文件的自匹配要求处理。调度器按分片核对返回路径和回执，缺失、重复、错路或输入摘要变化都使本次构建失败。用 `marin_eval_index_group_*` 核对调用次数，并逐项比对索引特征、Bloom、DF 和 Mark 结果。
+每次提交最多包含 16 份参考文件、256 个分片。大文件可跨批次。每个分片仍由原有 GPU Stage 按所属文件的自匹配要求处理。Worker 在返回前绑定分片、输出文件数和有序路径摘要。调度器逐项核对回执，并在写清单前核对输出目录，拒绝漏报尾文件、重复、错路、未认领的输出或输入摘要变化。文件内容继续按原有流程封存和审计。用 `marin_eval_index_group_*` 核对调用次数，并逐项比对索引特征、Bloom、DF 和 Mark 结果。
 
 ### DF 和 Mark 的实验开关
 

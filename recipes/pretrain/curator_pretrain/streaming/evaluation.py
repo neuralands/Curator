@@ -33,9 +33,12 @@ def index(log, evaluation, policy):
         build = build_eval_index
         if (
             os.environ.get("CURATOR_P0_EVAL_GROUP") == "1"
-            and run.native_session is not None
-            and run.config["pipeline_mode"] == "product"
+            and run.config.get("pipeline_mode") == "product"
             and run.config["evaluation"]["mode"] == "diagnostic"
+            and run.config["automation"]["cache_mode"] == "off"
+            and not run.resuming
+            and run.config["streaming"]["gpu_workers"] == 1
+            and getattr(run.native_session, "_devices", None) == 1
         ):
             from curator_pretrain.infra.eval_group import build_group
 
