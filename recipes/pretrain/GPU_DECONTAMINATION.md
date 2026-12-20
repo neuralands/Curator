@@ -91,6 +91,12 @@ Bloom 每 worker 常驻，多个 actor 副本分别计显存。文本和特征�
 
 临时测试、编译缓存和报告在仓库外、个人 shared 下。仅实际热读需求才用 fastshared；team/Data 不因运行本组件而获得写授权。安装后需从 wheel 验证 CUDA 资源包含和 NVRTC 编译，不能只验源码目录。版权见 [NOTICE](NOTICE.md)。
 
+### Product 诊断的 Eval 索引合批
+
+使用 `CURATOR_P0_EVAL_GROUP=1 curator-pretrain run --config product.json` 在原生 CUDA 会话中启用[索引合批](curator_pretrain/infra/eval_group.py)。默认逐文件提交。合批仅用于 Product 诊断的独立索引步骤，Bloom、DF、Mark 与正式发布路径保持原样。
+
+每次提交最多包含 16 份参考文件、256 个分片。大文件可跨批次。每个分片仍由原有 GPU Stage 按所属文件的自匹配要求处理。调度器按分片核对返回路径和回执，缺失、重复、错路或输入摘要变化都使本次构建失败。用 `marin_eval_index_group_*` 核对调用次数，并逐项比对索引特征、Bloom、DF 和 Mark 结果。
+
 ### DF 和 Mark 的实验开关
 
 `decontamination.gpu.df_reduction` 控制每个完整文档内相同哈希如何合并。`linear` 顺序归并各块，`tree` 成对归并，各层只留一个部分结果。两者均在文档内去重后才计入来源或全局 DF。`decontamination.gpu.mark_reduction` 控制应用每条记录的来源 drop 集后怎样统计。`source` 逐来源聚合，`mixed` 按记录位置还原各来源的保留掩码，再将整块一起聚合。Mark 保留每次特征出现。默认使用 `linear` 和 `source`，实验显式选取候选，沿用同一索引、DF 样本和设备预算。在真实 NeMo Stage 与完整提交上分别对照后，才能把局部收益计入整条管线。
