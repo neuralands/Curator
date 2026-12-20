@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import uuid
 
 import pyarrow as pa
@@ -29,8 +30,23 @@ def index(log, evaluation, policy):
     key = material_key(evaluation, policy, (), batch)
 
     def produce(folder):
-        build_eval_index(evaluation, folder / "index", policy, run._executor(),
-                         session=run.native_session, batch_rows=batch, index_only=True)
+        build = build_eval_index
+        if (
+            os.environ.get("CURATOR_P0_EVAL_GROUP") == "1"
+            and run.config.get("pipeline_mode") == "product"
+            and run.config["evaluation"]["mode"] == "diagnostic"
+            and run.config["automation"]["cache_mode"] == "off"
+            and not run.resuming
+            and run.config["streaming"]["gpu_workers"] == 1
+            and getattr(run.native_session, "_devices", None) == 1
+        ):
+            from curator_pretrain.infra.eval_group import build_group
+
+            build = build_group
+        build(
+            evaluation, folder / "index", policy, run._executor(),
+            session=run.native_session, batch_rows=batch, index_only=True,
+        )
         return {"eval_material": key, "targets": evaluation["targets"]}
     return material(log, "index", key, (), produce)
 
