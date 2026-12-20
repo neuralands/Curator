@@ -27,6 +27,10 @@
 
 ## 多核调度与存储
 
+单卡 Product 诊断时，可以用 `CURATOR_P0_CPU_BUDGET=1 curator-pretrain run --config product.json` 给流式 Worker 预留一个 Ray CPU。默认关闭。仅在新运行、`automation.cache_mode=off`、一个 GPU Worker 且原生 LSH 产生了分区时生效。常驻建边、恢复运行和正式发布走原路径。
+
+[建边调度](curator_pretrain/streaming/fuzzy.py)按 Ray CPU 总数扣除流式槽位，再按每个建边 Actor 所需的 CPU 和分区数限制并发。若不足一个 Actor，保留原有资源检查。`p0_edge_budget` 记录请求上限，实际数量以执行器日志为准。对照时同时核对边数、连通分量编号、代表和成对证据。
+
 [共享配置](configs/pipelines/shared-v2.json) 覆盖基础执行文件的契约为 `logical-l1-v2`。以下是基础预算，单位为行、批、worker 数或字节换算值。改动写到个人 `streaming` 对象中。实际分配按环境和解析结果核对。
 
 | 旋钮与基线 | 作用与调节 |

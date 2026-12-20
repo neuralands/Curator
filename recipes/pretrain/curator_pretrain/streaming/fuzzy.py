@@ -10,6 +10,7 @@ import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
 from curator_pretrain.core.contracts import ContractError
+from curator_pretrain.infra.edge_budget import budget_edges
 from curator_pretrain.stages.s02_curation.native_policy import NativeMinHashParams
 from curator_pretrain.streaming.material import directory, groups, material, output, reject, routed_view, same, view
 from curator_pretrain.streaming.rank import number
@@ -35,6 +36,7 @@ def _components(log, folder, signatures, params):
     if {Path(p).parent.resolve() for t in buckets for p in t.data} != {Path(p).resolve() for p in stage.output_paths}:
         raise ContractError("Missing native LSH iterations")
     edge_stage = BucketsToEdgesStage(output_path=str(folder), edge_chunk_rows=log.settings["edge_chunk_rows"])
+    edge_stage = budget_edges(log, edge_stage, len(buckets), resident=resident)
     edges = [edge_stage.process(b) for b in buckets] if resident else run_stage("edges", edge_stage, buckets) if buckets else []
     log.event("fuzzy_expansion", edges=sum(t._metadata["task_weight"] for t in edges),
               largest_bucket=max((t._metadata["largest_bucket"] for t in edges), default=0),
