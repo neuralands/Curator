@@ -264,8 +264,9 @@ def domain_fuzzy(log, devices, readers, scoped, domain, sources, signed, *, scop
     if scopes is None:
         return material(log,"domain_fuzzy",[domain,mode,policy,scoped.domain_execution["recipe"]],sources,produce)
 
-    from .verification import verify
     from curator_pretrain.core.contracts import digest
+    from curator_pretrain.infra.fuzzy_pool import verify_initial
+
     parents=list(dict.fromkeys(sources))
     candidate=material(log,"fuzzy_candidates",[domain,mode,policy["minhash"]],parents,produce)
     config=log.run.config
@@ -273,7 +274,7 @@ def domain_fuzzy(log, devices, readers, scoped, domain, sources, signed, *, scop
         with log.sql() as db:
             view(db,"components",[directory(log.run,candidate)/"components.parquet"])
             db.execute("CREATE VIEW verification_input AS SELECT *,false AS blocked,false AS guard FROM components")
-            stats=verify(log,db,readers,folder)
+            stats = verify_initial(log, db, readers, folder, domain)
             db.execute("CREATE VIEW verified_members AS SELECT c.*,v.verified_rep AS rep FROM components c JOIN verified v USING(rid,version)")
             paths=[]
             for d in sorted(scopes):

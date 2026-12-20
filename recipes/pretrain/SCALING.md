@@ -40,6 +40,16 @@
 | `memory_bytes=512 MiB`、`spill_bytes=4 GiB`、`free_reserve_bytes=1 GiB` | 主机缓存、溢写和剩余容量保护。真实临时写、回读、重放单独计量 |
 | `reducer_memory_bytes=512 MiB`、`reducer_spill_bytes=8 GiB`、`join_partition_rows=250000`、`join_max_partitions=1024` | 归约内存、临时盘、每分区目标行数和分区上限。按最大分区及倾斜情况检查 |
 
+### Global Fuzzy 的多核核验
+
+`CURATOR_P0_FUZZY_POOL=1 curator-pretrain run --config product.json --cache-mode off` 对独立候选簇并行调用[原核验器](curator_pretrain/streaming/verification.py)。默认关闭。仅对全局 DuckDB 候选、新启动的 Product 诊断、开启审计且 `automation.cache_mode=off` 的首次核验生效。合流后的复核仍走原路径。
+
+[调度器](curator_pretrain/infra/fuzzy_pool.py)只在本次初次核验中复用正文块。冻结读者按 Arrow 缓冲区计量，常规 Product 读者只缓存核验所需的四个标量字段，按实际对象大小计入预算。超出预算或字段不可计量时，只复用当前解码块。按记录位置核对 ID 和正文版本，串行回退也复用同一读者。各簇内部仍按 `numeric_id` 顺序处理，主进程按提交顺序归并，核对每个任务两份临时文件的归属、行数和内容摘要，校验合并后的行数与记录覆盖。
+
+仅在单卡、单 GPU Worker 的诊断中启用。进程上限取 CPU、剩余主机内存、文件数、在途请求和就绪批次的最小值，最多 6 个。默认 5 CPU 和 4 GiB 主机预算不足以启动两个核验进程。在有相应配额的节点，可在个人配置的 `streaming` 下设置 `ray_cpus=12`、`host_budget_bytes=8589934592`、`ready_batches=5`，其他预算沿用模板，用 `--cache-mode off` 启动。该示例在标准窗口下可容纳 4 个核验进程，仍受容器和实际批次约束。
+
+查看 `p0_fuzzy_fallback` 的 `reason` 和资源限制，区分不适用、资源不足、已有核验池或超大簇。通过 `p0_fuzzy_pool` 的 `actual_workers`、`recovered_blocks`、`peak_cache_bytes`、`decision_rows` 和 `pair_rows` 核对实际工作量。对照时核对原始簇编号、逐条代表、保护与复核标记、成对证据及标签。冻结回放与原始输入读者的读取成本需分别测量。
+
 ## 依赖兼容性
 
 两图依赖 [streaming extra](pyproject.toml) 的 DuckDB 与 threadpoolctl。GPU 路线还需要适配的 NeMo、Ray、RAPIDS 和 CUDA。先按[环境说明](ENVIRONMENT.md)检查运行环境。将关系运算切换到 CPU 不会免除 GPU 要求。

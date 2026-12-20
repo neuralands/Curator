@@ -119,18 +119,18 @@ class Engine:
             sql=self.opts["reducer_memory_bytes"] * self.opts["reducer_workers"],
             cache=self.opts["memory_bytes"], writer=self.opts["writer_bytes"],
         )
+        admitted = sum(limits.values())
         self.log.event("stream_resources", ray_cpus=available, local_cpus=local, active_lanes=lanes,
                        arrow_cpus=pa.cpu_count(), arrow_io=pa.io_thread_count(),
-                       host_limits=limits, total=sum(limits.values()), available_gpus=cluster.get("GPU", 0))
+                       host_limits=limits, total=admitted, available_gpus=cluster.get("GPU", 0))
         ceiling = self.opts["host_budget_bytes"]
         memory = Path("/sys/fs/cgroup/memory.max")
-        if memory.is_file():
-            value = memory.read_text().strip()
-            if value.isdigit():
-                ceiling = min(ceiling, int(value))
-        if sum(limits.values()) > ceiling:
+        if memory.is_file() and (value := memory.read_text().strip()).isdigit():
+            ceiling = min(ceiling, int(value))
+        if admitted > ceiling:
             raise ContractError("Configured host windows exceed host_budget_bytes or the container memory limit")
-        self.log.event("host_admission", window_bytes=sum(limits.values()), limit_bytes=ceiling)
+        self.log.event("host_admission", window_bytes=admitted, limit_bytes=ceiling)
+        self.log.global_fuzzy_headroom, self.log.global_fuzzy_cpus = ceiling - admitted, cpus
         self.cache = BodyCache(self.log)
         self.readers, self.frozen, self.materials = {}, {}, {}
         self.scoped = {d: scoped_pipeline(pipeline, d) for d in pipeline.config["resolved_domain_plan"]["recipes"]}
