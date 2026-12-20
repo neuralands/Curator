@@ -23,20 +23,27 @@ def budget_edges(log: Ledger, stage: BucketsToEdgesStage, partitions: int, *, re
         or config["automation"]["cache_mode"] != "off"
         or log.run.resuming
         or log.settings["gpu_workers"] != 1
-        or log.run.native_session._devices != 1
+        or getattr(log.run.native_session, "_devices", None) != 1
     ):
         return stage
 
     import ray
 
-    # A stream worker retains a CPU while it waits for its next GPU request.
+    # The live Ray snapshot already excludes CPUs held by the streaming actor.
+    # Reserve its slot against the run limit only, including between GPU leases.
     total = int(ray.cluster_resources()["CPU"])
-    available = total - log.settings["gpu_workers"]
-    if available < 1:
+    budget = min(total, log.settings["ray_cpus"])
+    per_actor = stage.resources.cpus
+    capacity = int((budget - log.settings["gpu_workers"]) // per_actor)
+    if capacity < 1:
+        log.event("p0_edge_fallback", reason="insufficient_capacity", cpu_total=total, cpu_budget=budget)
         return stage
-    limit = min(partitions, int(available // stage.resources.cpus))
-    if limit < 1:
-        return stage
+    free = max(0.0, ray.available_resources().get("CPU", 0.0))
+    # Zero workers means automatic sizing in NeMo. Wait for one slot instead
+    # of requesting the full pool again on a transiently exhausted node.
+    limit = min(partitions, capacity, max(1, int(free // per_actor)))
     limited = stage.with_(num_workers=limit)
-    log.event("p0_edge_budget", cpu_total=total, cpu_workers=limit, partitions=partitions)
+    log.event(
+        "p0_edge_budget", cpu_total=total, cpu_budget=budget, cpu_free=free, cpu_workers=limit, partitions=partitions
+    )
     return limited
