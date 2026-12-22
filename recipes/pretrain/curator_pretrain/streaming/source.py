@@ -5,8 +5,10 @@ from __future__ import annotations
 import hashlib
 import json
 from contextlib import ExitStack
+from dataclasses import dataclass
 from itertools import islice
 from threading import local
+from typing import TYPE_CHECKING, Self
 
 import pyarrow as pa
 
@@ -18,6 +20,14 @@ from curator_pretrain.registry.source_recipes import source_binding, validate_so
 from curator_pretrain.stages.s01_normalize.raw_objects import raw_file_path
 from curator_pretrain.stages.s01_normalize.source_adapter import normalize_records
 from curator_pretrain.stages.s01_normalize.source_preparation import PreparedSourceRecord, source_cohort
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterable, Iterator
+    from pathlib import Path
+
+    from nemo_curator.tasks import FileGroupTask
+
+    from curator_pretrain.streaming.device import DeviceQueue
 
 KEYS = pa.schema([
     ("rid", pa.string()), ("version", pa.string()), ("source", pa.string()), ("domain", pa.string()),
@@ -39,6 +49,54 @@ def text_table(rows):
         "text": pa.array([r["text"] for r in rows], pa.large_string()),
         "trace_content_hash": pa.array([r["id"] for r in rows], pa.string()),
     })
+
+
+@dataclass(frozen=True)
+class RangeStats:
+    clean: int
+    baseline: int
+    rejected: int
+    domains: list[str]
+    utf8_bytes: int
+    maximum: int
+    payload_bytes: int
+    errors: int
+
+    @classmethod
+    def measure(cls, clean: list, baseline: list, rejected: list, payload_bytes: int) -> Self:
+        lengths = [len(row["text"].encode("utf-8")) for row in clean]
+        return cls(len(clean), len(baseline), len(rejected),
+                   sorted({r["processing_domain"] for r in clean}), sum(lengths),
+                   max(lengths, default=0), payload_bytes,
+                   sum(row["normalization_outcome"] == "error" for row in rejected))
+
+
+@dataclass(frozen=True)
+class ProbeRows:
+    """Expose only the row fields consumed by the existing C1 request builder."""
+
+    sid: str
+    text: pa.Table
+    domains: pa.Array
+
+    def __iter__(self) -> Iterator[dict]:
+        for row, domain in zip(self.text.to_pylist(), self.domains.to_pylist(), strict=True):
+            yield {
+                "processing_domain": domain,
+                "trace_source_id": self.sid,
+                "trace_record_id": row["trace_record_id"],
+                "text": row["text"],
+                "id": row["trace_content_hash"],
+            }
+
+
+@dataclass(frozen=True)
+class RangeContent:
+    key: list
+    clean: Iterable[dict] | None
+    stats: RangeStats
+    keys_for: Callable[[str], pa.Table]
+    rejected_table: Callable[[], pa.Table]
 
 
 class Source:
@@ -172,6 +230,13 @@ class Source:
         self.log.count(reused_tasks=1, reused_raw_rows=end)
         return True
 
+    def package_size(self, span: tuple, rows: list | None, target: int) -> int:
+        size = len(encode(rows)) if rows else 0
+        if size > target:
+            msg = f"Read package too large: {self.sid}/{span}, {size} bytes"
+            raise ContractError(msg)
+        return size
+
     def packages(self):
         """Amortize small compatible reads without merging the provenance of their records."""
         from pathlib import Path
@@ -184,9 +249,7 @@ class Source:
         for span, rows in self.batches():
             task = self.tasks[span[0]]
             kind = raw_layout(Path(task.data[0]))
-            size = len(encode(rows)) if rows else 0
-            if size > target:
-                raise ContractError(f"Read package too large: {self.sid}/{span}, {size} bytes")
+            size = self.package_size(span, rows, target)
             if current and (kind != layout or total + size > target or current[-1][0][0] == span[0]):
                 yield current, total
                 current, total = [], 0
@@ -201,43 +264,46 @@ class Source:
             yield current, total
 
     def batches(self):
-        from curator_pretrain.stages.s01_normalize.streaming import raw_batches
-
         for key, task in self.tasks.items():
             if self.restore(key):
                 for _, receipt in self.restored[key].values():
                     yield tuple(receipt["key"][1]), None
                 continue
-            start = 0
             self.log.count(read_tasks=1, planned_read_bytes=int(task._metadata.get("task_weight") or 0))
-            records = self.reader.record_iterator(task)
-            batches = raw_batches(records, self.options["batch_rows"],
-                                  min(self.log.settings["ready_bytes"],
-                                      self.log.run.config["execution"]["batch_decoded_bytes"]))
-            while True:
-                with self.log.access("raw_decode"):
-                    original = next(batches, None)
-                if original is None:
-                    break
-                yield (key, start, len(original)), original
-                start += len(original)
-            import pyarrow.parquet as pq
-            from curator_pretrain.stages.s01_normalize.raw_formats import raw_layout
-            from curator_pretrain.registry.l0_annotations import is_non_document
-            from pathlib import Path
+            yield from self.task_frames(key, task, self.log.access)
 
-            path = Path(task.data[0])
-            if raw_layout(path) == ("parquet", None):
-                entry = self.reader._source_file_index[path.resolve()]
-                if not is_non_document(self.source, entry.get("relative_name") or entry["name"], entry["sha256"]):
-                    with pq.ParquetFile(path) as file:
-                        groups = task._metadata.get("project_raw_row_groups", range(file.num_row_groups))
-                        expected = sum(file.metadata.row_group(i).num_rows for i in groups)
-                    if start != expected:
-                        raise ContractError(f"Unexpected Parquet EOF in {path}/{key}")
-            self.eof[key] = start
-            if not start:
-                yield (key, 0, 0), []
+    def task_frames(self, key: str, task: FileGroupTask, access: Callable) -> Iterator[tuple]:
+        from curator_pretrain.stages.s01_normalize.streaming import raw_batches
+
+        start = 0
+        records = self.reader.record_iterator(task)
+        batches = raw_batches(records, self.options["batch_rows"],
+                              min(self.log.settings["ready_bytes"],
+                                  self.log.run.config["execution"]["batch_decoded_bytes"]))
+        while True:
+            with access("raw_decode"):
+                original = next(batches, None)
+            if original is None:
+                break
+            yield (key, start, len(original)), original
+            start += len(original)
+        import pyarrow.parquet as pq
+        from curator_pretrain.stages.s01_normalize.raw_formats import raw_layout
+        from curator_pretrain.registry.l0_annotations import is_non_document
+        from pathlib import Path
+
+        path = Path(task.data[0])
+        if raw_layout(path) == ("parquet", None):
+            entry = self.reader._source_file_index[path.resolve()]
+            if not is_non_document(self.source, entry.get("relative_name") or entry["name"], entry["sha256"]):
+                with pq.ParquetFile(path) as file:
+                    groups = task._metadata.get("project_raw_row_groups", range(file.num_row_groups))
+                    expected = sum(file.metadata.row_group(i).num_rows for i in groups)
+                if start != expected:
+                    raise ContractError(f"Unexpected Parquet EOF in {path}/{key}")
+        self.eof[key] = start
+        if not start:
+            yield (key, 0, 0), []
 
     def transform(self, span, original):
         import pandas as pd
@@ -312,8 +378,6 @@ class Source:
             recipe=row.get("trace_domain_recipe_sha256"))
 
     def stage(self, span, original, devices, policies):
-        from curator_pretrain.stages.s01_normalize.exact_keys import KEY
-
         if original is None:
             part, receipt = self.restored[span[0]][span[1]]
             key = receipt["key"]
@@ -340,9 +404,7 @@ class Source:
             return part
         clean, baseline, rejected = self.transform(span, original) if original else ([], [], [])
         payload = encode([clean, baseline])
-        lengths = [len(row["text"].encode("utf-8")) for row in clean]
-        self.log.count(body_utf8_bytes=sum(lengths), encoded_cache_bytes=len(payload),
-                       source_input_rows=len(original), source_clean_rows=len(clean))
+        stats = RangeStats.measure(clean, baseline, rejected, len(payload))
         block = hashlib.sha256(payload).hexdigest()
         self.frames[block] = span
         if clean or baseline:
@@ -352,16 +414,49 @@ class Source:
             if baseline:
                 self.cache.remember((block, 1), text_table(baseline))
         key = [self.ref.to_dict(), list(span), block, hashlib.sha256(encode(rejected)).hexdigest()]
+        content = RangeContent(
+            key, clean, stats,
+            lambda name: self.range_keys(name, clean if name == "clean" else baseline, block),
+            lambda: self.rejection_table(rejected),
+        )
+        return self.publish_range(content, devices, policies)
+
+    def range_keys(self, name: str, rows: list, block: str) -> pa.Table:
+        from curator_pretrain.stages.s01_normalize.exact_keys import KEY
+
+        def projected():
+            for i, row in enumerate(rows):
+                retained = None
+                if name == "clean" and hasattr(self, "base") and row.get("trace_md5_content_hash") == row["id"]:
+                    value = row.get(KEY)
+                    if isinstance(value, str) and len(value) == 32 and all(c in "0123456789abcdef" for c in value):
+                        retained = value
+                yield self.record(row, retained, block, i)
+        return pa.Table.from_pylist(list(projected()), schema=KEYS)
+
+    @staticmethod
+    def rejection_table(rejected: list) -> pa.Table:
+        return pa.table({
+            "rid": pa.array([r["trace_record_id"] for r in rejected], pa.string()),
+            "reason": pa.array([r["reason_code"] for r in rejected], pa.string()),
+            "payload": pa.array([encode(r).decode() for r in rejected], pa.large_string()),
+        })
+
+    def dispatch_ready(self, content: RangeContent, devices: DeviceQueue, policies: dict) -> None:
+        key, stats = content.key, content.stats
+        span, block = tuple(key[1]), key[2]
+        self.log.count(body_utf8_bytes=stats.utf8_bytes, encoded_cache_bytes=stats.payload_bytes,
+                       source_input_rows=span[-1], source_clean_rows=stats.clean)
         # C1 has its own failure and publication boundary. Neither Exact consumes its future.
-        self.log.event("baseline_batch_ready", source=self.sid, span=span, rows=len(baseline),
+        self.log.event("baseline_batch_ready", source=self.sid, span=span, rows=stats.baseline,
                        content_block=block, restored=False)
-        self.log.event("clean_batch_ready", source=self.sid, span=span, rows=len(clean), content_block=block,
+        self.log.event("clean_batch_ready", source=self.sid, span=span, rows=stats.clean, content_block=block,
                        file=str(self.tasks[span[0]].data[0]) if hasattr(self, "tasks") else span[1],
-                       utf8_bytes=sum(lengths), max_record_utf8_bytes=max(lengths, default=0),
-                       cached_payload_bytes=len(payload))
-        if clean:
+                       utf8_bytes=stats.utf8_bytes, max_record_utf8_bytes=stats.maximum,
+                       cached_payload_bytes=stats.payload_bytes)
+        if stats.clean:
             if policies:
-                self.queue_probe(_probe, self.log, devices, key, clean, policies, replay_key=block)
+                self.queue_probe(_probe, self.log, devices, key, content.clean, policies, replay_key=block)
             pauses=self.log.run.config.get("diagnostic_pauses",{})
             if not {"md5","md5:"+self.sid}.intersection(pauses) and not hasattr(self, "base"):
                 from curator_pretrain.streaming.forks import native
@@ -381,18 +476,15 @@ class Source:
             self.log.event("range_dispatched", source=self.sid, block=block, span=span,
                            consumers=["c1", "md5"], historical=hasattr(self, "base"))
 
+    def publish_range(self, content: RangeContent, devices: DeviceQueue, policies: dict) -> Path:
+        """One publication path for in-process rows and IPC projections, including empty frames."""
+        self.dispatch_ready(content, devices, policies)
+        key, stats = content.key, content.stats
+
         def write(folder):
             import pyarrow.parquet as pq
-            for name, rows in (("clean", clean), ("baseline", baseline)):
-                def projected():
-                    for i, row in enumerate(rows):
-                        retained = None
-                        if name == "clean" and hasattr(self, "base") and row.get("trace_md5_content_hash") == row["id"]:
-                            value = row.get(KEY)
-                            if isinstance(value, str) and len(value) == 32 and all(c in "0123456789abcdef" for c in value):
-                                retained = value
-                        yield self.record(row, retained, block, i)
-                keys = pa.Table.from_pylist(list(projected()), schema=KEYS)
+            for name in ("clean", "baseline"):
+                keys = content.keys_for(name)
                 if name=="baseline" and self.log.run.config.get("df_view") in ("D1","D2"):
                     keys=pq.read_table(folder/"clean.parquet",use_threads=False)
                 self.log.table(folder, name, keys)
@@ -408,20 +500,18 @@ class Source:
                         self.log.table(folder, "routes", keys.select(
                             ["rid", "version", "domain", "source", "block", "pos"]).take(positions),
                             row_groups=[len(group) for group in offsets])
-            self.log.table(folder, "rejected", pa.table({
-                "rid": pa.array([r["trace_record_id"] for r in rejected], pa.string()),
-                "reason": pa.array([r["reason_code"] for r in rejected], pa.string()),
-                "payload": pa.array([encode(r).decode() for r in rejected], pa.large_string()),
-            }))
-            return dict(raw=len(clean) + len(rejected), clean=len(clean), baseline=len(clean) if self.log.run.config.get("df_view") in ("D1","D2") else len(baseline), rejected=len(rejected),
-                        max_record_utf8_bytes=max(lengths, default=0),
-                        domains=sorted({r["processing_domain"] for r in clean}),
-                        probe_policy=digest({r["processing_domain"]: policies[r["processing_domain"]] for r in clean}) if policies else None,
-                        errors=sum(row["normalization_outcome"] == "error" for row in rejected))
+            self.log.table(folder, "rejected", content.rejected_table())
+            shared = self.log.run.config.get("df_view") in ("D1", "D2")
+            return dict(raw=stats.clean + stats.rejected, clean=stats.clean,
+                        baseline=stats.clean if shared else stats.baseline, rejected=stats.rejected,
+                        max_record_utf8_bytes=stats.maximum,
+                        domains=stats.domains,
+                        probe_policy=digest({domain: policies[domain] for domain in stats.domains}) if policies else None,
+                        errors=stats.errors)
 
         part = self.log.build("range", key, write)
-        self.range_blocks[part] = block
-        self.range_domains[part] = tuple(sorted({r["processing_domain"] for r in clean}))
+        self.range_blocks[part] = key[2]
+        self.range_domains[part] = tuple(stats.domains)
         return part
 
     def queue_probe(self, callback, *args, replay_key=None, block=None):
@@ -429,8 +519,14 @@ class Source:
         admitted = self.log.probe_slots.acquire(blocking=False)
         try:
             if not admitted and replay_key is not None:
-                log, devices, key, _, policies = args
+                log, devices, key, rows, policies = args
+                use_columns = isinstance(rows, ProbeRows)
                 def from_cache():
+                    if use_columns:
+                        pair = self.cache.lookup_columns((replay_key, 0), (replay_key, "domains"))
+                        if pair is not None:
+                            log.count(product_probe_column_hits=1)
+                            return _probe(log, devices, key, ProbeRows(self.sid, *pair), policies)
                     return _probe(log, devices, key, self.recover(replay_key)[0], policies)
                 future = self.log.probe_writer.submit(from_cache)
                 self.log.count(probe_references=1)

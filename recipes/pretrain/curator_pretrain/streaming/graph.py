@@ -165,9 +165,9 @@ class Engine:
         self.log.probe_futures = {}
         self.log.block_probes = {}
         self.feed = {}
+        self.feed_capacity = lanes, ceiling - sum(limits.values())
         self.credits = asyncio.Condition()
-        self.live_count = self.live_bytes = 0
-        self.raw_count = 0
+        self.live_count = self.live_bytes = self.raw_count = 0
         self.scopes, self.live_bloom = {}, {}
         self.indices, self.bindings = {}, {}
         self.running = []
