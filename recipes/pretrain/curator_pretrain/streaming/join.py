@@ -8,6 +8,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from curator_pretrain.core.contracts import ContractError
+from curator_pretrain.infra.product_projection import verification_readers
 from curator_pretrain.streaming.material import directory, material, output, reject, same, view
 
 
@@ -335,7 +336,8 @@ def reconcile(log, ranges, logical, exact, fuzzy, marks, votes, readers=None):
             view(db, "votes", [part / "votes.parquet" for part in votes])
             if log.run.config.get("pipeline_mode"):
                 from .verification import recheck
-                recheck(log,db,readers,folder)
+
+                recheck(log, db, verification_readers(readers), folder)
             output(db, folder / "votes.parquet", "SELECT * FROM votes")
             log.table(folder, "vote-index", pa.Table.from_pylist([
                 {"source": item["metadata"]["source"], "domain": item["metadata"]["domain"],

@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Task factories for the cleaned occurrence contract."""
 
+from curator_pretrain.infra.product_projection import verification_readers
 from .graph import Engine
 from .rank import membership
 from .fuzzy import domain_fuzzy, sign_source
@@ -26,12 +27,18 @@ class OccurrenceEngine(Engine):
         tasks = [self.schedule(collect(sid, d)) for sid in self.logical for d in sorted(self.routes[sid])]
         pairs = await self.dependency("candidate_space:" + scope, *tasks)
         await self.pause("fuzzy")
+        readers = self.readers
+        # Substring stages consume full records after directional verification.
+        if scope == "global" and self.cache.verification_fields is not None and not any(
+            plan.components.get("substring") for plan in self.scoped.values()
+        ):
+            readers = verification_readers(readers)
         return await self.call(
             "reduce",
             domain_fuzzy,
             self.log,
             self.devices,
-            self.readers,
+            readers,
             self.scoped[domains[0]],
             scope,
             [p for p, _ in pairs],
