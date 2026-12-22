@@ -262,6 +262,16 @@ class BodyCache:
         self.columns = OrderedDict()
         self.column_bytes = 0
         self.column_limit = ledger.settings["memory_bytes"] // 4
+        self.verification_fields = None
+
+    def lookup_columns(self, *keys: tuple) -> tuple | None:
+        """Pin a complete set of projections for the caller, without holding the LRU lock over I/O."""
+        with self.lock:
+            if not all(key in self.columns for key in keys):
+                return None
+            for key in keys:
+                self.columns.move_to_end(key)
+            return tuple(self.columns[key] for key in keys)
 
     def remember(self, key, table):
         charge = table.get_total_buffer_size()

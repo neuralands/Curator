@@ -15,3 +15,9 @@
 - 正式完成须核对 `status=completed`、`formal_l2_satisfied=true` 和 `completed_artifacts.l2`。用 `inspect` 检查引用，并按[运行指南](../../../AUTOMATION.md)复审产物。单个分片提交成功或诊断返回 0 都不足以发布。
 
 先运行 `curator-pretrain plan --config product.json`。正式模式 `evaluation.mode=release` 仅接受 `duckdb`。变更后端后须按新策略重新审批。将 `release_approval` 指向相对配置文件的 JSON，内含相同 `policy_sha256` 及 `membership`、`cross_domain_protection`、`df_view`、`verification` 四个审定项。每项需 `approved=true`、真实 `approved_by` 和复现实证的 `evidence_sha256`。这是审定记录的结构和指纹检查，人工还需核验签署人及对应实证。部分材料、诊断标签、缺失审定或待复核结论不能授权发布。
+
+## Product 核验列缓存
+
+用 `CURATOR_PRODUCT_PROJECTIONS=1 curator-pretrain run --config product.json` 启用。默认关闭，仅限新启动的 Product 诊断且 `automation.cache_mode=off`。列缓存与正文共用一次运行的 `memory_bytes`，列上限由四分之一调整为一半。正文按内容块读取，核验字段覆盖所有域的保护字段和可选比较字段。
+
+初次核验与合流复核可复用同一列缓存。历史来源、启用了 substring 的初次核验保留完整读取。淘汰后按原路径恢复，字段过大或解析失败时交回原核验器处理。观察 `product_projection_cache` 事件及 `verification_projection_hits`、`verification_projection_misses`、`verification_projection_fallbacks`，对比代表、成对证据、最终决定、回读量与峰值内存。
