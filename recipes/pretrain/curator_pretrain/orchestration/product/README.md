@@ -21,3 +21,17 @@
 用 `CURATOR_PRODUCT_PROJECTIONS=1 curator-pretrain run --config product.json` 启用。默认关闭，仅限新启动的 Product 诊断且 `automation.cache_mode=off`。列缓存与正文共用一次运行的 `memory_bytes`，列上限由四分之一调整为一半。正文按内容块读取，核验字段覆盖所有域的保护字段和可选比较字段。
 
 初次核验与合流复核可复用同一列缓存。历史来源、启用了 substring 的初次核验保留完整读取。淘汰后按原路径恢复，字段过大或解析失败时交回原核验器处理。观察 `product_projection_cache` 事件及 `verification_projection_hits`、`verification_projection_misses`、`verification_projection_fallbacks`，对比代表、成对证据、最终决定、回读量与峰值内存。
+
+## Product 并行读取
+
+在同一诊断配置下同时开启两项。只保留 `CURATOR_PRODUCT_PROJECTIONS=1` 可以单独观察核验列缓存的收益。两项均默认关闭。
+
+```bash
+CURATOR_PRODUCT_PROJECTIONS=1 CURATOR_PRODUCT_FEED=1 curator-pretrain run --config product.json
+```
+
+每个 Product 驱动共享一个 CPU 进程池。仅当一个候选来源的任务都是单文件、无外层压缩的 Parquet 时才交给进程池。进程直接读取已准入的任务，沿用原始记录检查、分帧、Normalize 与 Clean。每帧计算完整正文块和拒绝记录的摘要，通过 Arrow IPC 返回正文、核验字段、键表与拒绝表。仅当记录 ID、正文版本和正文逐行一致时共用正文列。主进程沿用原有 C1、预计算、分片与任务回执流程，按来源内原任务顺序分发。
+
+进程数受本机可用 CPU、转换并发、预取深度、文件槽、批次数、字节预算与主机剩余预算共同限制，最多三个。容量不足两个进程时沿用原读取。每个进程预留一个文件槽与 1 GiB 加 12 倍单帧预算的内存。单帧预算取 `ready_bytes` 和 `batch_decoded_bytes` 的较小值，IPC 表合计上限为其三倍。超限、超时、进程失联或 EOF 不完整均使本轮失败。恢复运行沿用原读取和回执校验。
+
+并行模式从 `memory_bytes` 中为完整正文留出 1 GiB 与四分之一预算的较小值，余量交给列缓存。直接读取的帧不主动写整块正文，缺列时仍可按原件重建并核对摘要。监测 `product_feed_pool`、`product_feed_fallback`、`product_feed_frames`、`product_feed_ipc_bytes`、`product_feed_shared_baseline`、`product_probe_column_hits` 和 `replay_ranges`。对照时检查每个任务的分帧、两项摘要、拒绝记录、三路结果和最终证据。数据超过缓存后应单独报告回读和内存峰值。
