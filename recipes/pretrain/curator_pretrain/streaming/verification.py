@@ -249,7 +249,14 @@ def recheck(log, db, readers, folder):
         FROM selected s JOIN exacts e USING(rid,version)
         JOIN fuzzy f USING(rid,version,domain) JOIN preliminary v USING(rid)""")
     db.execute("CREATE TEMP VIEW verification_input AS SELECT * FROM eligible_inputs")
-    verify(log, db, readers, folder, final=True)
+    import os
+
+    if os.environ.get("CURATOR_P0_FUZZY_FINAL_POOL") == "1":
+        from curator_pretrain.infra.fuzzy_pool import verify_final
+
+        verify_final(log, db, readers, folder)
+    else:
+        verify(log, db, readers, folder, final=True)
     # Every regenerated proposal was checked against an earlier, retained champion.
     output(
         db,

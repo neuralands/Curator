@@ -119,18 +119,31 @@ class Engine:
             sql=self.opts["reducer_memory_bytes"] * self.opts["reducer_workers"],
             cache=self.opts["memory_bytes"], writer=self.opts["writer_bytes"],
         )
+        admitted = sum(limits.values())
         self.log.event("stream_resources", ray_cpus=available, local_cpus=local, active_lanes=lanes,
                        arrow_cpus=pa.cpu_count(), arrow_io=pa.io_thread_count(),
-                       host_limits=limits, total=sum(limits.values()), available_gpus=cluster.get("GPU", 0))
+                       host_limits=limits, total=admitted, available_gpus=cluster.get("GPU", 0))
         ceiling = self.opts["host_budget_bytes"]
         memory = Path("/sys/fs/cgroup/memory.max")
-        if memory.is_file():
-            value = memory.read_text().strip()
-            if value.isdigit():
-                ceiling = min(ceiling, int(value))
-        if sum(limits.values()) > ceiling:
+        if memory.is_file() and (value := memory.read_text().strip()).isdigit():
+            ceiling = min(ceiling, int(value))
+        if admitted > ceiling:
             raise ContractError("Configured host windows exceed host_budget_bytes or the container memory limit")
-        self.log.event("host_admission", window_bytes=sum(limits.values()), limit_bytes=ceiling)
+        self.log.event("host_admission", window_bytes=admitted, limit_bytes=ceiling)
+        self.log.global_fuzzy_headroom, self.log.global_fuzzy_cpus = ceiling - admitted, cpus
+        from curator_pretrain.infra.raw_audit import install as install_raw_audit
+
+        install_raw_audit(self.log, stack, cpus)
+        if (os.environ.get("CURATOR_P0_TAIL_PARALLEL") == "1"
+                and pipeline.config.get("pipeline_mode") == "product"
+                and pipeline.config["evaluation"]["mode"] == "diagnostic"
+                and pipeline.config["automation"]["cache_mode"] == "off" and not pipeline.resuming):
+            workers = min(4, max(1, lanes // 3), self.opts["open_files"] // 12)
+            if workers > 1:
+                pipeline.stream_tail_checks = stack.enter_context(ThreadPoolExecutor(
+                    workers, thread_name_prefix="stream-tail-check"))
+                stack.callback(delattr, pipeline, "stream_tail_checks")
+                self.log.event("p0_tail_check_pool", workers=workers)
         self.cache = BodyCache(self.log)
         self.readers, self.frozen, self.materials = {}, {}, {}
         self.scoped = {d: scoped_pipeline(pipeline, d) for d in pipeline.config["resolved_domain_plan"]["recipes"]}
@@ -142,12 +155,20 @@ class Engine:
         self.log.candidate_devices=self.devices
         stack.callback(self.devices.close)
         self.pools, self.gates, self.commit_gates = {}, {}, {}
+        sign_slots = self.opts["reducer_workers"]
+        if (os.environ.get("CURATOR_P0_SIGN_PARALLEL") == "1"
+                and pipeline.config.get("pipeline_mode") == "product"
+                and pipeline.config["evaluation"]["mode"] == "diagnostic"
+                and pipeline.config["automation"]["cache_mode"] == "off" and not pipeline.resuming):
+            sign_slots = max(sign_slots, min(3, max(1, lanes - 2), self.opts["ready_batches"] // 3,
+                                             self.opts["open_files"] // 12))
+            self.log.event("p0_sign_slots", slots=sign_slots)
         for lane, slots in (("admission", self.opts["reader_workers"]), ("reader", self.opts["reader_workers"]), ("transform", self.opts["transform_workers"]),
                             ("reduce", self.opts["reducer_workers"]), ("writer", self.opts["writer_workers"]),
                             ("history", 1), ("material", 2), ("commit", self.opts["commit_workers"]),
                             ("attr", self.opts["writer_workers"]), ("vote", self.opts["reducer_workers"]),
                             ("exact_keys", self.opts["ready_batches"]), ("df_keys", self.opts["ready_batches"]),
-                            ("mark", self.opts["reducer_workers"]), ("sign", self.opts["reducer_workers"]), ("baseline", self.opts["reducer_workers"]), ("probe", self.opts["writer_workers"])):
+                            ("mark", self.opts["reducer_workers"]), ("df_prefetch", self.opts["gpu_workers"]), ("sign", sign_slots), ("baseline", self.opts["reducer_workers"]), ("probe", self.opts["writer_workers"])):
             self.gates[lane] = asyncio.Semaphore(slots)
             reserve = 0
             if lane in {"admission", "reduce", "writer", "attr", "mark", "baseline", "material", "probe"}:
@@ -165,6 +186,10 @@ class Engine:
         self.log.probe_futures = {}
         self.log.block_probes = {}
         self.feed = {}
+        from curator_pretrain.infra import df_prefetch
+        self.df_prefetch_budget = df_prefetch.Budget(self.log) if df_prefetch.enabled(self.log) else None
+        self.df_notices = {}
+        self.df_input_closed = set()
         self.credits = asyncio.Condition()
         self.live_count = self.live_bytes = 0
         self.raw_count = 0
@@ -303,6 +328,10 @@ class Engine:
             if side=="clean":
                 await self.pause("md5",sid)
             lane = "df_keys" if side == "baseline" else "exact_keys"
+            if side == "baseline":
+                from curator_pretrain.infra.key_handoff import wait_for_clean_key
+
+                await wait_for_clean_key(self.log, reader, reader.range_blocks[part])
             result = await self.call(lane, key_range, reader, part, self.devices, side, shared)
             seal = await self.call(lane, self.log.verify, result)
             self.cursors[sid, side].deliver(sequence, seal["seal"], seal["metadata"]["rows"])
@@ -322,6 +351,8 @@ class Engine:
             baseline.add_done_callback(release_keys)
         self.assigned[sid, "clean"][part] = clean
         self.assigned[sid, "baseline"][part] = baseline
+        if (notice := self.df_notices.pop(sid, None)) is not None:
+            notice.set()
         for domain in observed:
             self.signatures[sid, domain].append(self.schedule(self.call(
                 "sign", sign_range, self.log, self.devices, reader, self.scoped[domain], domain, part)))
@@ -340,6 +371,9 @@ class Engine:
             # This closes only the input stream. An interrupted reader cannot certify zero rows.
             self.log.event("source_end", source=sid, complete=complete,
                            ranges=len(self.assigned[sid, "clean"]))
+            self.df_input_closed.add(sid)
+            if (notice := self.df_notices.pop(sid, None)) is not None:
+                notice.set()
 
     async def inventory(self, sid, task, side):
         fragments, = await self.dependency(f"inventory:{sid}:{side}", task)
@@ -482,11 +516,14 @@ class Engine:
     async def contribute(self, sid, policy, bloom):
         await self.pause("df",sid)
         requested = time.monotonic()
+        from curator_pretrain.infra import df_prefetch
+
+        prepared = await df_prefetch.collect(self, sid, policy, bloom, self.baselines[sid])
         base, = await self.dependency("source_df:" + sid, self.baselines[sid])
         self.log.event("wait_df_prefix", source=sid, baseline=base.manifest_sha256,
                        wait_s=time.monotonic() - requested)
         return await self.call("baseline", evaluation.source_df, self.log, self.devices,
-                               self.readers[sid], policy, base, bloom)
+                               self.readers[sid], policy, base, bloom, prefetched=prepared)
 
     async def prepare_index(self, union, policy, key):
         index = await self.call("material", evaluation.index, self.log, union, policy)
@@ -573,14 +610,46 @@ class Engine:
             early = []
             if exact is None:
                 queue = self.feed[sid,scope[0]]
-                while (part := await queue.get()) is not None:
-                    receipt = await self.call("probe", self.log.verify, part)
-                    if not receipt["metadata"]["clean"]:
-                        continue
-                    future = self.log.block_probes[sid,receipt["key"][2]]
-                    flags = await asyncio.wrap_future(future)
-                    early.append(await self.call("mark", evaluation.mark, self.log, self.devices,
-                                 self.readers, [], [], scope, union, policy, *references, batch_input=(part, flags)))
+                from curator_pretrain.infra import mark_group
+
+                group_width = mark_group.width(self.log)
+                if group_width == 1:
+                    while (part := await queue.get()) is not None:
+                        receipt = await self.call("probe", self.log.verify, part)
+                        if not receipt["metadata"]["clean"]:
+                            continue
+                        future = self.log.block_probes[sid,receipt["key"][2]]
+                        flags = await asyncio.wrap_future(future)
+                        early.append(await self.call("mark", evaluation.mark, self.log, self.devices,
+                                     self.readers, [], [], scope, union, policy, *references, batch_input=(part, flags)))
+                else:
+                    async def next_group():
+                        part = await queue.get()
+                        frames = []
+                        while part is not None:
+                            receipt = await self.call("probe", self.log.verify, part)
+                            if receipt["metadata"]["clean"]:
+                                future = self.log.block_probes[sid, receipt["key"][2]]
+                                flags = await asyncio.wrap_future(future)
+                                frames.append((part, flags))
+                            if len(frames) >= group_width or queue.empty():
+                                break
+                            part = queue.get_nowait()
+                        plan=await self.call("probe",mark_group.prepare_group,self.log,frames,scope,common,union) if frames else None
+                        return frames,part is None,plan
+
+                    pending=self.schedule(next_group())
+                    while pending is not None:
+                        frames,ended,plan=await pending
+                        pending=None if ended else self.schedule(next_group())
+                        try:
+                            if frames:
+                                early.extend(await self.call("mark", mark_group.mark_group, self.log, self.devices,
+                                             self.readers, scope, union, policy, *references, frames, prepared_plan=plan))
+                        except BaseException:
+                            if pending is not None:
+                                await asyncio.gather(pending,return_exceptions=True)
+                            raise
             raw, probe = await self.dependency("targets:" + "+".join(scope) + ":" + sid,
                                                self.projections[sid], self.probes[sid])
             self.log.event("mark_dispatched", scope=list(scope), source=sid, key=key)

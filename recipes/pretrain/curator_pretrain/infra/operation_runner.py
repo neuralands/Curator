@@ -37,8 +37,14 @@ class OperationRunner:
         source_slug: str | None = None,
     ) -> ArtifactRef:
         self.run.assert_frozen_request()
+        executor = (
+            getattr(self.run, "stream_tail_checks", None)
+            if operation.startswith(("stream:mark_partition:", "stream:mark:", "stream:decisions:", "stream:diagnostic:"))
+            else None
+        )
         request = request_identity(
-            self.store, self.run.run_id, operation, parameters, inputs, callback, code_verified=True
+            self.store, self.run.run_id, operation, parameters, inputs, callback, code_verified=True,
+            executor=executor,
         )
         node = "node_" + request.fingerprint
         self.journal.record(
@@ -74,7 +80,7 @@ class OperationRunner:
                 )
                 if app.reuse_identity is not None:
                     self.cache.record_request(request, app)
-                return self._compute(node, request, app, callback, owner)
+                return self._compute(node, request, app, callback, owner, executor)
         except ExecutionBlockedError as exc:
             if self.settings["cache_mode"] == "verified" and (ref := self._cache_hit(node, request)) is not None:
                 return ref
@@ -133,7 +139,7 @@ class OperationRunner:
         return ref
 
     def _compute(
-        self, node: str, request: ReuseRequest, app: Application, callback: Callable, owner: ExecutionClaim
+        self, node: str, request: ReuseRequest, app: Application, callback: Callable, owner: ExecutionClaim, executor=None
     ) -> ArtifactRef:
         transient = {errno.EAGAIN, errno.ETIMEDOUT, errno.ECONNRESET, errno.ENETUNREACH}
         for index in range(self.settings["max_attempts"]):
@@ -149,7 +155,7 @@ class OperationRunner:
             try:
                 self.journal.record(node, "running", application_id=app.application_id, attempt_id=snapshot.attempt_id)
                 inputs = (
-                    self.store.verified_inputs(app.inputs)
+                    self.store.verified_inputs(app.inputs, **({"executor": executor} if executor is not None else {}))
                     if self.settings.get("input_verification") in {"operation", "run"} and app.inputs
                     else nullcontext(None)
                 )

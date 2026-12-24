@@ -87,7 +87,7 @@ class Ledger:
                               kind + "_service_s": stop - start})
 
     @contextmanager
-    def sql(self):
+    def sql(self, *, threads=1):
         import duckdb
 
         requested = time.monotonic()
@@ -95,7 +95,7 @@ class Ledger:
             self.count(reducer_wait_s=time.monotonic() - requested)
             tmp = self.temp / uuid.uuid4().hex
             with duckdb.connect(config={
-                "threads": "1", "preserve_insertion_order": "false",
+                "threads": str(threads), "preserve_insertion_order": "false",
                 "memory_limit": str(self.settings["reducer_memory_bytes"]) + "B",
                 "temp_directory": str(tmp),
                 "max_temp_directory_size": str(self.settings["reducer_spill_bytes"]) + "B",
@@ -123,12 +123,16 @@ class Ledger:
             str(p.relative_to(folder)) for p in paths
         } != value["files"].keys():
             raise ContractError(f"Fragment membership changed {folder}")
-        for path in paths:
+        for start in range(0,len(paths),8):
+            hashed=reused_bytes=0
             with self.access("fragment_verify"):
-                actual, reused, size = self.checks.checksum(path, fresh=fresh)
-            self.count(**{"reused_sha_bytes" if reused else "hashed_bytes": size})
-            if value["files"][str(path.relative_to(folder))] != actual:
-                raise ContractError(f"Fragment payload changed {path}")
+                for path in paths[start:start+8]:
+                    actual, reused, size = self.checks.checksum(path, fresh=fresh)
+                    if reused:reused_bytes+=size
+                    else:hashed+=size
+                    if value["files"][str(path.relative_to(folder))] != actual:
+                        raise ContractError(f"Fragment payload changed {path}")
+            self.count(reused_sha_bytes=reused_bytes,hashed_bytes=hashed,fragment_verified_files=len(paths[start:start+8]))
         return value
 
     def build(self, name, key, produce):
