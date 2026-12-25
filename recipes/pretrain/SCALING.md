@@ -44,6 +44,8 @@
 | `memory_bytes=512 MiB`、`spill_bytes=4 GiB`、`free_reserve_bytes=1 GiB` | 主机缓存、溢写和剩余容量保护。真实临时写、回读、重放单独计量 |
 | `reducer_memory_bytes=512 MiB`、`reducer_spill_bytes=8 GiB`、`join_partition_rows=250000`、`join_max_partitions=1024` | 归约内存、临时盘、每分区目标行数和分区上限。按最大分区及倾斜情况检查 |
 
+普通 Product 的 `preflight` 和 `run` 会输出 `product_reducer_budget`。DuckDB 内存和临时盘额度按连接配置，驱动侧按 `reducer_workers` 个连接核算。临时盘检查使用 tracking 根目录下的 `runs` 所在文件系统，并计入 `free_reserve_bytes`。静态预检核对配置预算，完整预检同时检查当前节点的容器内存限额和可用盘空间。Ray 分区任务使用同样的单连接上限，报告中的驱动预算不代表整个集群的总用量。
+
 ### Global Fuzzy 的多核核验
 
 `CURATOR_P0_FUZZY_POOL=1 curator-pretrain run --config product.json --cache-mode off` 对独立候选簇并行调用[原核验器](curator_pretrain/streaming/verification.py)。默认关闭。仅对全局 DuckDB 候选、新启动的 Product 诊断、开启审计且 `automation.cache_mode=off` 的首次核验生效。合流后的复核仍走原路径。

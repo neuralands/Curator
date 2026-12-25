@@ -7,7 +7,7 @@ import os
 import shutil
 from collections import Counter, deque
 from concurrent.futures import ProcessPoolExecutor
-from contextlib import nullcontext
+from contextlib import closing, nullcontext
 from functools import partial
 from pathlib import Path
 
@@ -16,17 +16,15 @@ from curator_pretrain.core.contracts import ContractError
 from curator_pretrain.streaming import publication
 from curator_pretrain.streaming.material import directory, groups, view
 
-from .body_cache import MAX_FRAME, cache_path, read_table
+from .body_cache import MAX_FRAME, cache_path, read_clean, read_table
 
 
-class CacheReader:
-    def __init__(self, ref, root, pins):
-        self.ref, self.root, self.pins = ref, root, pins
+class CachedRows:
+    def __init__(self, rows):
+        self.rows = rows
 
     def recover(self, block):
-        from .body_cache import read_clean
-
-        return read_clean(self.root, block, self.pins[block]), None
+        return self.rows, None
 
 
 class WorkerLog:
@@ -85,7 +83,7 @@ def _write_group(folder, settings, app, cache, refs, parents, batches, pins):
     evidence = EvidenceWriter()
     fallback = None
     fallback_folder = folder / ".json-fallback"
-    readers = {sid: CacheReader(ref, cache, pins) for sid, ref in refs.items()}
+    missing = []
 
     class RoutingWriter:
         def write(self, channel, source, row):
@@ -96,14 +94,29 @@ def _write_group(folder, settings, app, cache, refs, parents, batches, pins):
 
     try:
         for block, entries in batches:
-            if pins[block].get("format") == "arrow":
-                emit_block(block, entries, read_table(cache, block, pins[block]), refs, parents, evidence, body)
+            pin = pins.get(block)
+            if pin is None:
+                missing.append((block, entries))
+                continue
+            if pin["block"] != block or pin["format"] not in {"arrow", "json"}:
+                raise ContractError("Invalid private body cache receipt")
+            if cache_path(cache, block, pin).is_symlink():
+                raise ContractError("Private body cache file is a symlink")
+            arrow = pin["format"] == "arrow"
+            try:
+                rows = read_table(cache, block, pin) if arrow else read_clean(cache, block, pin)
+            except FileNotFoundError:
+                missing.append((block, entries))
+                continue
+            if arrow:
+                emit_block(block, entries, rows, refs, parents, evidence, body)
                 log.count(l2_arrow_frames=1)
             else:
                 if fallback is None:
                     fallback_folder.mkdir()
                     fallback_snapshot = Snapshot(None, app, "private-json-worker", fallback_folder)
                     fallback = publication.Writer(fallback_snapshot, log, size_of=row_memory)
+                readers = {entries[0]["source"]: CachedRows(rows)}
                 publication._emit_block(
                     block, entries, readers, partial(publication._append_row, RoutingWriter(), refs, parents)
                 )
@@ -132,13 +145,13 @@ def _write_group(folder, settings, app, cache, refs, parents, batches, pins):
                     local._written_digests[dest] = (dest.stat(), previous[1])
             local.counts[channel] = local.counts.get(channel, 0) + count
         shutil.rmtree(fallback_folder)
-    return folder, local.counts, dict(log.counters), local._written_digests
+    return folder, local.counts, dict(log.counters), local._written_digests, missing
 
 
-def _groups(db, query, maximum_rows, cache, target, pins):
+def _groups(db, query, maximum_rows, target, pins):
     items, weight, rows = [], 0, 0
     for block, entries in groups(db, query, maximum_rows):
-        size = pins[block]["clean_bytes"]
+        size = pins[block]["clean_bytes"] if block in pins else 0
         if size > MAX_FRAME:
             raise ContractError("Unexpected cached frame size")
         if items and (weight + size > target or rows + len(entries) > 32768):
@@ -151,9 +164,9 @@ def _groups(db, query, maximum_rows, cache, target, pins):
         yield items
 
 
-def _adopt(snapshot, log, result, adopted=None, evidence_roll=None):
+def _adopt(snapshot, log, result, replay, adopted=None, evidence_roll=None):
     completed = []
-    folder, counts, counters, digests = result
+    folder, counts, counters, digests, missing = result
     for channel, count in sorted(counts.items()):
         if evidence_roll is not None and channel in ("lineage", "decisions"):
             observed = 0
@@ -190,7 +203,9 @@ def _adopt(snapshot, log, result, adopted=None, evidence_roll=None):
             completed.append(target)
             snapshot._next_parts[channel] = index + 1
         snapshot.counts[channel] = snapshot.counts.get(channel, 0) + count
-    log.count(**counters)
+    for block, entries in missing:
+        replay(block, entries)
+    log.count(**counters, l2_replayed_cache_misses=len(missing))
     shutil.rmtree(folder)
     if adopted is not None:
         adopted(completed)
@@ -211,26 +226,31 @@ def write(
         return publication._write(log, snapshot, readers, ranges, logical, decisions, staged)
     # Per-worker writer budget is retained. The group byte cap bounds queued task descriptors;
     # each worker recovers a single frame at a time and owns its private output snapshot.
+    pins = getattr(log, "l2_clean_pins", {})
+    if not pins:
+        return publication._write(log, snapshot, readers, ranges, logical, decisions, staged)
     if workers * (settings["writer_bytes"] + 4 * MAX_FRAME) > settings["host_budget_bytes"]:
         raise ContractError("Insufficient bounded host budget for L2 workers")
-    pins = getattr(log, "l2_clean_pins", {})
     refs = {sid: reader.ref for sid, reader in readers.items()}
     parents = {log.run.store.verify(ref)["metadata"]["proof"]["source"]: ref for ref in logical}
     base = directory(log.run, decisions)
-    with log.sql() as db:
+    stage = snapshot.work / ".staging"
+    stage.mkdir(mode=0o700)
+    # The replay writer owns a separate snapshot while the coordinator adopts cached shards.
+    replayed = Snapshot(None, snapshot.application, "private-cache-miss", stage / "replayed")
+    with closing(publication.Writer(replayed, log)) as replay_writer, log.sql() as db:
         view(db, "decided", [base / "decisions.parquet"])
         view(db, "local_excluded", [base / "locals.parquet"])
         view(db, "raw_keys", [directory(log.run, ref) / "clean.parquet" for ref in ranges])
-        blocks = db.sql("SELECT DISTINCT block FROM raw_keys").fetch_record_batch(settings["max_rows"])
-        for batch in blocks:
-            if any(
-                block not in pins or not cache_path(cache, block, pins[block]).is_file()
-                for block in batch.column(0).to_pylist()
-            ):
-                return publication._write(log, snapshot, readers, ranges, logical, decisions, staged)
+
+        def replay(block, entries):
+            # The native block emitter recovers and checks this frame without opening another SQL connection.
+            replayed.work.mkdir(exist_ok=True)
+            publication._emit_block(
+                block, entries, readers, partial(publication._append_row, replay_writer, refs, parents)
+            )
+
         db.execute("CREATE VIEW early_data AS SELECT rid,version FROM decided WHERE false")
-        stage = snapshot.work / ".staging"
-        stage.mkdir(mode=0o700)
         pending = deque()
         count = 0
         from .column_writer import ColumnWriter
@@ -248,9 +268,9 @@ def write(
                 max(1 << 30, (sum(pin["clean_bytes"] for pin in pins.values()) + group_count - 1) // group_count),
             )
             log.event("p0_l2_group_budget", workers=workers, target_bytes=target, max_pending=workers + 2)
-            for batch in _groups(db, publication._FINAL_QUERY, settings["max_rows"], cache, target, pins):
+            for batch in _groups(db, publication._FINAL_QUERY, settings["max_rows"], target, pins):
                 if len(pending) == workers + 2:
-                    _adopt(snapshot, log, pending.popleft().result(), adopted, evidence_roll)
+                    _adopt(snapshot, log, pending.popleft().result(), replay, adopted, evidence_roll)
                 pending.append(
                     pool.submit(
                         _write_group,
@@ -261,15 +281,17 @@ def write(
                         refs,
                         parents,
                         batch,
-                        {block: pins[block] for block, _ in batch},
+                        {block: pins[block] for block, _ in batch if block in pins},
                     )
                 )
                 count += 1
             while pending:
-                _adopt(snapshot, log, pending.popleft().result(), adopted, evidence_roll)
+                _adopt(snapshot, log, pending.popleft().result(), replay, adopted, evidence_roll)
         evidence_roll.close()
-        stage.rmdir()
-        log.count(l2_parallel_groups=count, l2_parallel_workers=workers)
+    if replayed.counts:
+        _adopt(snapshot, log, (replayed.work, replayed.counts, {}, replayed._written_digests, []), replay, adopted)
+    stage.rmdir()
+    log.count(l2_parallel_groups=count, l2_parallel_workers=workers)
     # Raw rule-rejected rows retain the original writer and source provenance.
     writer = publication.Writer(snapshot, log)
     append = partial(publication._append_row, writer, refs, parents)

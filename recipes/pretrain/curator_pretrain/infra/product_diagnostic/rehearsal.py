@@ -11,7 +11,7 @@ def install():
     from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
     from functools import partial
 
-    from curator_pretrain.core.artifacts import Application, Snapshot, file_sha256
+    from curator_pretrain.core.artifacts import Application, Snapshot
     from curator_pretrain.core.boundaries import PUBLICATION_SCHEMA_VERSION
     from curator_pretrain.core.contracts import (
         LEVEL_SCHEMA_VERSION,
@@ -195,37 +195,44 @@ def install():
                 )
                 payload.result()
                 independent.result()
-            timed("verified_shared_copy_tail", transfer.finish, inventory)
-            copy_service_s = transfer.wall_total
-        receipt = dict(
-            audits_overlap=True,
-            status="diagnostic_l2_payload_audited",
-            formal_l2_satisfied=False,
-            eligible_for_training=False,
-            evaluation_status="partial",
-            timings=timings,
-            intervals=intervals,
-            copy_wave_service_s=copy_service_s,
-            total_s=time.monotonic() - clock,
-            counts=snapshot.counts,
-            bytes=sum(x["bytes"] for x in inventory),
-            files=len(inventory),
-            payload=str(out),
-            input_refs=[p.to_dict() for p in parents],
-            metadata=meta,
-            inventory_sha256=file_sha256(out / "files.jsonl"),
-            compressed_cache={
-                k: v
-                for k, v in log.counters.items()
-                if "l2_body_cache" in k or "l2_parallel" in k or "l2_arrow" in k or "l2_json" in k
-            },
-            clean_cached_frames=len(getattr(log, "l2_clean_pins", {})),
-        )
-        for target in (out / "rehearsal-receipt.json", work / "l2-rehearsal.json"):
-            with target.open("xb") as f:
-                f.write(canonical_json(receipt) + b"\n")
-                f.flush()
-                os.fsync(f.fileno())
+            copy_start = time.monotonic()
+
+            def build_receipt(inventory_sha256):
+                end = time.monotonic()
+                timings["verified_shared_copy_tail"] = end - copy_start
+                intervals["verified_shared_copy_tail"] = [copy_start - clock, end - clock]
+                return dict(
+                    audits_overlap=True,
+                    status="diagnostic_l2_payload_audited",
+                    formal_l2_satisfied=False,
+                    eligible_for_training=False,
+                    evaluation_status="partial",
+                    timings=timings,
+                    intervals=intervals,
+                    copy_wave_service_s=transfer.wall_total,
+                    total_s=end - clock,
+                    counts=snapshot.counts,
+                    bytes=sum(x["bytes"] for x in inventory),
+                    files=len(inventory),
+                    payload=str(out),
+                    input_refs=[p.to_dict() for p in parents],
+                    metadata=meta,
+                    inventory_sha256=inventory_sha256,
+                    compressed_cache={
+                        k: v
+                        for k, v in log.counters.items()
+                        if any(
+                            tag in k for tag in ("l2_body_cache", "l2_parallel", "l2_arrow", "l2_json", "l2_replayed")
+                        )
+                    },
+                    clean_cached_frames=len(getattr(log, "l2_clean_pins", {})),
+                )
+
+            receipt = transfer.finish(inventory, build_receipt)
+        with (work / "l2-rehearsal.json").open("xb") as f:
+            f.write(canonical_json(receipt) + b"\n")
+            f.flush()
+            os.fsync(f.fileno())
         print("L2 REHEARSAL COMPLETED", receipt["total_s"], snapshot.counts, flush=True)
         return result
 

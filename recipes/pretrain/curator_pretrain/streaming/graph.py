@@ -101,32 +101,14 @@ class Engine:
         pa.set_io_thread_count(min(lanes, self.opts["open_files"]))
         self.dependencies = Dependencies(self.log)
         self.log.dependencies = self.dependencies
-        # Never allocate a host worker per domain. Native reservations live outside this admission gate.
-        window = self.opts["ready_bytes"]
-        limits = dict(
-            raw=window, device=window, probes=window,
-            object_store=window + min(window, self.opts["writer_bytes"]),
-            serialized_inputs=window, returned=min(window, self.opts["writer_bytes"]),
-            pinned_returns=min(window, self.opts["writer_bytes"]) if self.opts["copy_buffers"] else 0,
-            output_flags=self.opts["gpu_workers"] * self.opts["max_rows"],
-            pinned=self.opts["gpu_workers"] * self.opts["copy_buffers"] * max(
-                p["decontamination"]["gpu"]["batch_bytes"] + 8 * (self.opts["max_rows"] + 1)
-                for p in pipeline.config["resolved_domain_plan"]["policies"].values()
-            ),
-            reader_prefetch=self.opts["reader_workers"] * self.opts["prefetch_depth"] * min(
-                window, pipeline.config["execution"]["batch_decoded_bytes"]),
-            signature_buffers=min(self.opts["minhash_bytes"], self.opts["writer_bytes"]) * self.opts["reducer_workers"],
-            sql=self.opts["reducer_memory_bytes"] * self.opts["reducer_workers"],
-            cache=self.opts["memory_bytes"], writer=self.opts["writer_bytes"],
-        )
+        from curator_pretrain.infra.stream_resources import host_ceiling, host_windows
+
+        limits = host_windows(pipeline.config)
         admitted = sum(limits.values())
         self.log.event("stream_resources", ray_cpus=available, local_cpus=local, active_lanes=lanes,
                        arrow_cpus=pa.cpu_count(), arrow_io=pa.io_thread_count(),
                        host_limits=limits, total=admitted, available_gpus=cluster.get("GPU", 0))
-        ceiling = self.opts["host_budget_bytes"]
-        memory = Path("/sys/fs/cgroup/memory.max")
-        if memory.is_file() and (value := memory.read_text().strip()).isdigit():
-            ceiling = min(ceiling, int(value))
+        ceiling = host_ceiling(self.opts)
         if admitted > ceiling:
             raise ContractError("Configured host windows exceed host_budget_bytes or the container memory limit")
         self.log.event("host_admission", window_bytes=admitted, limit_bytes=ceiling)

@@ -467,6 +467,17 @@ def preflight(
     except (ValueError, OSError, KeyError, ImportError, TypeError) as exc:
         errors.append(str(exc))
     errors.extend(_stream_requirements(config, static_only=static_only))
+    resource_report = {}
+    if config.get("pipeline_mode") == "product":
+        from curator_pretrain.infra.stream_resources import product_reducer_budget
+
+        try:
+            budget, resource_errors = product_reducer_budget(config, check_host=not static_only)
+        except (OSError, KeyError, ValueError) as exc:
+            errors.append(f"Product reducer budget: {exc}")
+        else:
+            errors.extend(resource_errors)
+            resource_report["product_reducer_budget"] = budget
     if not static_only:
         from curator_pretrain.infra.domain_environment import domain_environment_errors
 
@@ -494,6 +505,7 @@ def preflight(
     target_l2 = until == "decontam" and not diagnostic
     return {
         **scope,
+        **resource_report,
         "status": "blocked" if errors else "static_checks_passed",
         "can_start_formal_run": not errors and not static_only and not diagnostic,
         "until": until,

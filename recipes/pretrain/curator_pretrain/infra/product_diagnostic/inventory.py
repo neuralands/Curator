@@ -154,8 +154,6 @@ class PipelinedCopy:
             out.flush()
             os.fsync(out.fileno())
         sha = digest.hexdigest()
-        if b.stat().st_size != size or file_sha256(b) != sha:
-            raise ContractError("Final shared output checksum mismatch")
         return rel.as_posix(), size, sha
 
     def start(self, paths):
@@ -172,7 +170,7 @@ class PipelinedCopy:
 
         self.waves.append(self.pool.submit(wave))
 
-    def finish(self, items):
+    def finish(self, items, build_receipt):
         for future in self.waves:
             receipts, elapsed = future.result()
             self.wall_total += elapsed
@@ -181,10 +179,38 @@ class PipelinedCopy:
         expected = {item["path"]: (item["bytes"], item["sha256"]) for item in items}
         if self.copied != expected:
             raise ContractError("Final shared files do not match full audited inventory")
-        rel, size, sha = self.copy_one("files.jsonl")
-        index = self.source / rel
-        if size != index.stat().st_size or sha != file_sha256(index):
-            raise ContractError("L2 inventory copy mismatch")
+        inventory = hashlib.sha256()
+        inventory_bytes = 0
+        for item in items:
+            line = canonical_json(item) + b"\n"
+            inventory.update(line)
+            inventory_bytes += len(line)
+        inventory_proof = (inventory_bytes, inventory.hexdigest())
+        if self.copy_one("files.jsonl")[1:] != inventory_proof:
+            raise ContractError("L2 inventory copy differs from audited contents")
+        expected["files.jsonl"] = inventory_proof
+        files = set()
+        for path in self.stage.rglob("*"):
+            if path.is_symlink() or not (path.is_file() or path.is_dir()):
+                raise ContractError("Invalid file in private L2 staging directory")
+            if path.is_file():
+                files.add(path.relative_to(self.stage).as_posix())
+        if files != expected.keys():
+            raise ContractError("Final shared files do not match full audited inventory")
+
+        def verify(member):
+            relative, (size, sha) = member
+            path = self.stage / relative
+            if path.stat().st_size != size or file_sha256(path) != sha:
+                raise ContractError(f"Final shared output checksum mismatch: {relative}")
+
+        for _ in _parallel_ordered(expected.items(), verify, self.workers):
+            pass
+        receipt = build_receipt(inventory_proof[1])
+        with (self.stage / "rehearsal-receipt.json").open("xb") as file:
+            file.write(canonical_json(receipt) + b"\n")
+            file.flush()
+            os.fsync(file.fileno())
         for path in sorted(
             (p for p in self.stage.rglob("*") if p.is_dir()), key=lambda p: len(p.parts), reverse=True
         ) + [self.stage]:
@@ -193,7 +219,7 @@ class PipelinedCopy:
                 os.fsync(fd)
             finally:
                 os.close(fd)
-        if self.out.exists():
+        if self.out.exists() or self.out.is_symlink():
             raise ContractError("L2 output already exists")
         self.stage.rename(self.out)
         fd = os.open(self.out.parent, os.O_RDONLY)
@@ -201,3 +227,4 @@ class PipelinedCopy:
             os.fsync(fd)
         finally:
             os.close(fd)
+        return receipt

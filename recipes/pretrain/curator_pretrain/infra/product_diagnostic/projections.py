@@ -91,10 +91,13 @@ def field_names(policies):
 
 
 def projected_readers(log, readers):
-    if any(not isinstance(r.cache, BodyCache) or hasattr(r, "base") for r in readers.values()):
-        raise ValueError("candidate cache requires native Product readers")
     names = field_names(log.run.config["domain_hooks"])
-    return {sid: VerificationReader(reader, log, names) for sid, reader in readers.items()}
+    return {
+        sid: VerificationReader(reader, log, names)
+        if isinstance(getattr(reader, "cache", None), BodyCache) and not hasattr(reader, "base")
+        else reader
+        for sid, reader in readers.items()
+    }
 
 
 def install(column_fraction=2):
