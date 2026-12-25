@@ -101,7 +101,7 @@ def local_source(log, src, ranges, view_name="clean"):
         return src.base
 
     def build(folder):
-        with log.sql() as db:
+        with log.sql(threads=4 if view_name=="baseline" and getattr(log, "p0_feed_drained", False) else 1) as db:
             name = view_name
             view(db, name, [directory(log.run, ranges) / (name + ".parquet")])
             number(db, folder, name, name, log.settings["dedup_id_mode"], log=log,
@@ -193,7 +193,12 @@ def seal_logical(log, selection):
 def ranges_for(log, src, parts, side="clean", keys=None, prefixes=None):
     keyed = keys or {}
     parts = sorted(parts)
-    seals = [log.verify(p) for p in parts]
+    from concurrent.futures import ThreadPoolExecutor
+    from curator_pretrain.infra.parallel_checks import checked_map
+    from contextlib import nullcontext
+    shared=getattr(log,"p0_range_checks",None)
+    with (nullcontext(shared) if shared is not None else ThreadPoolExecutor(max_workers=3)) as checks:
+        seals=list(checked_map(checks,log.verify,parts,width=8 if shared is not None else 4))
     if not seals:
         raise ContractError(f"No raw ranges in {src.sid}")
     if hasattr(src, "eof"):
@@ -220,8 +225,9 @@ def ranges_for(log, src, parts, side="clean", keys=None, prefixes=None):
     sequence = sorted(range(len(parts)), key=physical)
     key_seals = []
     if side != "probe":
-        for i in sequence:
-            response = log.verify(keyed[parts[i]])
+        with (nullcontext(shared) if shared is not None else ThreadPoolExecutor(max_workers=3)) as checks:
+            responses=list(checked_map(checks,log.verify,(keyed[parts[i]] for i in sequence),width=8 if shared is not None else 4))
+        for i,response in zip(sequence,responses,strict=True):
             if (response["metadata"]["parent"] != seals[i]["seal"]
                     or response["metadata"]["rows"] != seals[i]["metadata"][side]
                     or response["key"][1] != side):
@@ -236,7 +242,7 @@ def ranges_for(log, src, parts, side="clean", keys=None, prefixes=None):
                  records=s["metadata"]["raw"],
                  seal=s["seal"], content_block=s["key"][2], eof=getattr(src, "eof", {}).get(s["key"][1][0]))
             for s in seals]))
-        with log.sql() as db:
+        with log.sql(threads=4 if len(parts) >= 64 else 1) as db:
             if side != "probe":
                 boundaries = []
                 for index, key in zip(sequence, key_seals, strict=True):
@@ -332,7 +338,11 @@ def _native_exact(log, scratch, tasks):
         return []
     from nemo_curator.backends.ray_actor_pool import RayActorPoolExecutor
     from nemo_curator.stages.deduplication.exact.identification import ExactDuplicateIdentification
+    from curator_pretrain.infra import resident_dedup
 
+    resident = resident_dedup.exact(log, scratch, tasks)
+    if resident is not None:
+        return resident
     execution = log.run.config["execution"]
     stage = ExactDuplicateIdentification(
         text_field="text", output_path=str(scratch / "removed"), assign_id=False,
@@ -359,7 +369,7 @@ def _verify_exact(db, paths):
 
 def global_exact(log, sources):
     def build(folder):
-        with log.sql() as db:
+        with log.sql(threads=4) as db:
             view(db, "all_raw", [directory(log.run, ref) / "clean.parquet" for ref in sources])
             count = number(db, folder, "all_raw", "global", log.settings["dedup_id_mode"], log=log,
                            prefix_files=[directory(log.run, r) / "prefix.parquet" for r in sources])
@@ -373,7 +383,7 @@ def global_exact(log, sources):
                           SEMI JOIN candidates USING(rid,version,md5)""")
             scratch, tasks = _shuffle_inputs(log, db, db.sql("SELECT count(*) FROM leaders").fetchone()[0])
         paths = _native_exact(log, scratch, tasks)
-        with log.sql() as db:
+        with log.sql(threads=4) as db:
             view(db, "numbered", [folder / "global-map.parquet"])
             view(db, "candidates", [directory(log.run, ref) / "leaders.parquet" for ref in sources])
             db.execute("""CREATE VIEW leaders AS SELECT n.numeric_id,n.md5 FROM numbered n

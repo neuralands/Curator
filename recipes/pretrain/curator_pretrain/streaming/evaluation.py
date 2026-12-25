@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import uuid
 
 import pyarrow as pa
@@ -29,8 +30,23 @@ def index(log, evaluation, policy):
     key = material_key(evaluation, policy, (), batch)
 
     def produce(folder):
-        build_eval_index(evaluation, folder / "index", policy, run._executor(),
-                         session=run.native_session, batch_rows=batch, index_only=True)
+        build = build_eval_index
+        if (
+            os.environ.get("CURATOR_P0_EVAL_GROUP") == "1"
+            and run.config.get("pipeline_mode") == "product"
+            and run.config["evaluation"]["mode"] == "diagnostic"
+            and run.config["automation"]["cache_mode"] == "off"
+            and not run.resuming
+            and run.config["streaming"]["gpu_workers"] == 1
+            and getattr(run.native_session, "_devices", None) == 1
+        ):
+            from curator_pretrain.infra.eval_group import build_group
+
+            build = build_group
+        build(
+            evaluation, folder / "index", policy, run._executor(),
+            session=run.native_session, batch_rows=batch, index_only=True,
+        )
         return {"eval_material": key, "targets": evaluation["targets"]}
     return material(log, "index", key, (), produce)
 
@@ -69,7 +85,7 @@ def grouped_rows(path, limit):
                 yield block, list(records)
 
 
-def source_df(log, devices, source, policy, baseline, bloom_ref):
+def source_df(log, devices, source, policy, baseline, bloom_ref, *, prefetched=()):
     spec = device_spec(log, policy, bloom_ref)
     rule = policy["common_features"]
     n, local = rule["global_sample_docs"], rule["source_sample_docs"]
@@ -77,7 +93,7 @@ def source_df(log, devices, source, policy, baseline, bloom_ref):
         raise ContractError("Local DF must fit the frozen global prefix")
 
     def produce(folder):
-        with log.sql() as db:
+        with log.sql(threads=4 if getattr(log, "p0_feed_drained", False) else 1) as db:
             view(db, "baseline", [directory(log.run, baseline) / "baseline-survivors.parquet"])
             output(db, folder / "sample.parquet", f"""
                 SELECT *,true AS nonempty,ordinal<{int(local)} AS in_source_prefix,true AS in_global_prefix FROM (
@@ -88,13 +104,19 @@ def source_df(log, devices, source, policy, baseline, bloom_ref):
             reject(db, "SELECT rid FROM sample GROUP BY rid HAVING rid IS NULL OR count(*)<>1",
                    "Ambiguous baseline DF sample")
             count = db.execute("SELECT count(*) FROM sample").fetchone()[0]
+            from curator_pretrain.infra.df_prefetch import remap
+
+            seen, remaining, early_pairs = remap(log, db, folder, source, policy, bloom_ref, prefetched)
         # The sample already contains stable ordinals. Read it in bounded batches without
         # holding a SQL connection for the lifetime of GPU requests or a slow writer.
         pair_path = log.temp / (uuid.uuid4().hex + "-df.parquet")
-        seen = 0
         with pq.ParquetWriter(pair_path, PAIR, compression="zstd") as writer:
+            if early_pairs is not None:
+                with pq.ParquetFile(early_pairs) as file:
+                    for batch in file.iter_batches(batch_size=log.settings["max_rows"], use_threads=False):
+                        writer.write_table(pa.Table.from_batches([batch]).cast(PAIR))
             def requests():
-                for block, entries in grouped_rows(folder / "sample.parquet", log.settings["max_rows"]):
+                for block, entries in grouped_rows(remaining, log.settings["max_rows"]):
                     docs = source.projected_rows(block, entries, side=int(log.run.config.get("df_view","D0")=="D0"))
                     if docs["text"].null_count or pc.any(pc.equal(docs["text"], "")).as_py():
                         raise ContractError("Empty baseline DF document")
@@ -105,14 +127,21 @@ def source_df(log, devices, source, policy, baseline, bloom_ref):
             for work, _, pairs in devices.map_batches("df", requests()):
                 writer.write_table(pairs.cast(PAIR))
                 seen += len(work)
+        if early_pairs is not None:
+            early_pairs.unlink()
+            remaining.unlink()
         if seen != count:
             raise ContractError("DF prefix was not exhausted exactly once")
         threshold = max(rule["source_common_min_abs"], math.floor(min(count, local) * rule["source_common_fraction"]))
-        with log.sql() as db:
+        with log.sql(threads=4 if getattr(log, "p0_feed_drained", False) else 1) as db:
             view(db, "pairs", [pair_path])
             reject(db, f"SELECT ordinal FROM pairs WHERE ordinal<0 OR ordinal>={count}", "Invalid DF position")
             from .candidates import enabled,grouped
-            if enabled(log, lambda: db.sql("SELECT count(*) FROM pairs").fetchone()[0], limit=DF_ROWS):
+            from curator_pretrain.infra import cudf_partitions
+            if cudf_partitions.enabled(log, "df"):
+                cudf_partitions.grouped(log, db, folder/"counts.parquet", "pairs",
+                                        {"local": int(local)}, "SELECT hash,ordinal FROM pairs")
+            elif enabled(log, lambda: db.sql("SELECT count(*) FROM pairs").fetchone()[0], limit=DF_ROWS):
                 grouped(log,db,folder/"counts.parquet","pairs",dict(local=int(local)),"SELECT hash,ordinal FROM pairs")
             else:
                 output(db, folder / "counts.parquet", f"""
@@ -149,7 +178,11 @@ def fold_counts(log, receipts):
             view(db, "contributions", paths)
             support = "coalesce(support,1)" if "support" in db.table("contributions").columns else "1"
             from .candidates import enabled,grouped
-            if enabled(log, lambda: db.sql("SELECT count(*) FROM contributions").fetchone()[0], limit=DF_ROWS):
+            from curator_pretrain.infra import cudf_partitions
+            if cudf_partitions.enabled(log, "df"):
+                cudf_partitions.grouped(log, db, dst/"counts.parquet", "fold", {},
+                    f"SELECT hash,contribution,cast({support} AS BIGINT) AS support FROM contributions")  # noqa: S608
+            elif enabled(log, lambda: db.sql("SELECT count(*) FROM contributions").fetchone()[0], limit=DF_ROWS):
                 grouped(log,db,dst/"counts.parquet","fold",{},f"SELECT hash,contribution,cast({support} AS BIGINT) AS support FROM contributions")
             else:
                 output(db, dst / "counts.parquet", f"""SELECT hash,sum(contribution)::BIGINT AS contribution,
@@ -176,7 +209,7 @@ def global_df(log, policy, required, sources, bloom_ref, folded=None):
                     or proof["local_docs"] != min(proof["global_docs"], rules["source_sample_docs"])):
                 raise ContractError("Source DF identity differs from the frozen union")
             files.append(directory(log.run, ref) / "counts.parquet")
-        with log.sql() as db:
+        with log.sql(threads=4 if getattr(log, "p0_feed_drained", False) else 1) as db:
             view(db, "counts", files)
             if folded is not None:
                 path, membership = folded
@@ -186,14 +219,81 @@ def global_df(log, policy, required, sources, bloom_ref, folded=None):
                 view(db, "reduced", [path / "counts.parquet"])
                 output(db, folder / "global.parquet", "SELECT hash,contribution AS docs,support AS sources FROM reduced")
             else:
-                output(db, folder / "global.parquet", """SELECT hash,sum(contribution)::BIGINT AS docs,
-                    count(*) AS sources FROM counts WHERE contribution>0 GROUP BY hash ORDER BY hash""")
+                from curator_pretrain.infra import cudf_partitions
+                if cudf_partitions.enabled(log, "df"):
+                    partial = log.temp / (uuid.uuid4().hex + "-global-df.parquet")
+                    cudf_partitions.grouped(log, db, partial, "fold", {},
+                        "SELECT hash,contribution,1::BIGINT AS support FROM counts")
+                    view(db, "reduced", [partial])
+                    output(db, folder / "global.parquet",
+                           "SELECT hash,contribution AS docs,support AS sources FROM reduced")
+                    db.execute("DROP VIEW reduced")
+                    partial.unlink()
+                else:
+                    output(db, folder / "global.parquet", """SELECT hash,sum(contribution)::BIGINT AS docs,
+                        count(*) AS sources FROM counts WHERE contribution>0 GROUP BY hash ORDER BY hash""")
             view(db, "totals", [folder / "global.parquet"])
             output(db, folder / "drops.parquet", f"""SELECT hash FROM totals
                 WHERE docs>={int(rules['global_common_min_abs'])}
                 AND sources>={int(rules['global_common_min_sources'])}""")
         return dict(sources=sorted(sources), drops=file_sha256(folder / "drops.parquet"))
     return material(log, "global_df", [sorted(required), rules], [bloom_ref, *map(sources.get, sorted(required))], produce)
+
+
+def mark_work(readers, block, batch, spec, name, exact=None):
+    # Ordinary negatives are scoped. A union can protect additional references.
+    candidates = [r for r in batch if exact is not None or r["possible"]]
+    if candidates:
+        docs = readers[batch[0]["source"]].projected_rows(block, candidates)
+        work = docs.select(["trace_record_id", "text"]).append_column(
+            "trace_source_id", pa.array([r["source"] for r in candidates], pa.string()))
+        needed = {r["source"] for r in candidates}
+        args = {**spec, "_origin": [batch[0]["source"], block, name], "drops": {s: spec["drops"][s] for s in needed}}
+        return work, args, batch
+    else:
+        return None, None, batch
+
+
+def mark_answers(work, batch, response, name, exact=None):
+    import pyarrow.compute as pc
+
+    # Position 0 is reserved for a proven C1 negative. Candidate results stay columnar.
+    clear = dict(contaminated=False, max_overlap=0.0, matched_hashes_uint64=[])
+    values = [pa.array([clear], type=ANSWERS.field("result").type)]
+    if response is not None:
+        if (response["result"].null_count or
+                not work["trace_record_id"].equals(response["trace_record_id"])):
+            raise ContractError("Mark changed occurrence membership or omitted a result")
+        values.extend(response["result"].chunks)
+    indices = []
+    count = 0
+    for item in batch:
+        if exact is not None or item["possible"]:
+            count += 1
+            indices.append(count)
+        else:
+            indices.append(0)
+    results = pa.chunked_array(values)
+    if count + 1 != len(results):
+        raise ContractError("Unmatched Mark candidates after C1 scatter")
+    return pa.Table.from_arrays([
+        pa.array([r["rid"] for r in batch], type=ANSWERS.field("rid").type),
+        pa.array([r["version"] for r in batch], type=ANSWERS.field("version").type),
+        pa.repeat(name, len(batch)), pc.take(results, pa.array(indices, pa.int64())),
+    ], schema=ANSWERS)
+
+
+def mark_spec(log, policy, bloom_ref, global_ref, local, name, evaluation):
+    spec = {**device_spec(log, policy, bloom_ref), "protection": name,
+            "eval_sha256": evaluation["manifest_sha256"], "global_df": global_ref.manifest_sha256}
+
+    def drops(ref):
+        manifest = log.run.store.verify(ref)
+        return str(directory(log.run, ref) / "drops.parquet"), manifest["metadata"]["proof"]["drops"]
+
+    global_pair = drops(global_ref)
+    spec["drops"] = {s: [drops(v), global_pair] for s, v in local.items()}
+    return spec
 
 
 def mark(log, devices, readers, ranges, probes, scope, evaluation, policy, index_ref, bloom_ref, local, global_ref, exact=None, *, partition=False, batch_input=None, precomputed=None):
@@ -207,15 +307,7 @@ def mark(log, devices, readers, ranges, probes, scope, evaluation, policy, index
         source = log.run.store.verify(raw)["metadata"]["proof"]["source"]
         if log.run.store.verify(probe)["inputs"] != [raw.to_dict()]:
             raise ContractError("C1 and Mark use different raw range inventories")
-    spec = {**device_spec(log, policy, bloom_ref), "protection": name,
-            "eval_sha256": evaluation["manifest_sha256"], "global_df": global_ref.manifest_sha256}
-
-    def drops(ref):
-        manifest = log.run.store.verify(ref)
-        return str(directory(log.run, ref) / "drops.parquet"), manifest["metadata"]["proof"]["drops"]
-
-    global_pair = drops(global_ref)
-    spec["drops"] = {s: [drops(v), global_pair] for s, v in local.items()}
+    spec = mark_spec(log, policy, bloom_ref, global_ref, local, name, evaluation)
     parents = [index_ref, bloom_ref, global_ref, *[local[k] for k in sorted(local)], *ranges, *probes]
     if exact:
         parents.append(exact)
@@ -283,45 +375,11 @@ def mark(log, devices, readers, ranges, probes, scope, evaluation, policy, index
         with pq.ParquetWriter(folder / "mark.parquet", ANSWERS, compression="zstd") as writer:
             def requests():
                 for block, batch in planned():
-                    # Ordinary negatives are scoped. A union can protect additional references.
-                    candidates = [r for r in batch if exact is not None or r["possible"]]
-                    if candidates:
-                        docs = readers[batch[0]["source"]].projected_rows(block, candidates)
-                        work = docs.select(["trace_record_id", "text"]).append_column(
-                            "trace_source_id", pa.array([r["source"] for r in candidates], pa.string()))
-                        needed = {r["source"] for r in candidates}
-                        args = {**spec, "_origin": [batch[0]["source"], block, name], "drops": {s: spec["drops"][s] for s in needed}}
-                        yield work, args, batch
-                    else:
-                        yield None, None, batch
+                    yield mark_work(readers, block, batch, spec, name, exact)
 
             for work, batch, response in devices.map_batches("mark", requests()):
-                import pyarrow.compute as pc
+                writer.write_table(mark_answers(work, batch, response, name, exact))
 
-                # Position 0 is reserved for a proven C1 negative. Candidate results stay columnar.
-                clear = dict(contaminated=False, max_overlap=0.0, matched_hashes_uint64=[])
-                values = [pa.array([clear], type=ANSWERS.field("result").type)]
-                if response is not None:
-                    if (response["result"].null_count or
-                            not work["trace_record_id"].equals(response["trace_record_id"])):
-                        raise ContractError("Mark changed occurrence membership or omitted a result")
-                    values.extend(response["result"].chunks)
-                indices = []
-                count = 0
-                for item in batch:
-                    if exact is not None or item["possible"]:
-                        count += 1
-                        indices.append(count)
-                    else:
-                        indices.append(0)
-                results = pa.chunked_array(values)
-                if count + 1 != len(results):
-                    raise ContractError("Unmatched Mark candidates after C1 scatter")
-                writer.write_table(pa.Table.from_arrays([
-                    pa.array([r["rid"] for r in batch], type=ANSWERS.field("rid").type),
-                    pa.array([r["version"] for r in batch], type=ANSWERS.field("version").type),
-                    pa.repeat(name, len(batch)), pc.take(results, pa.array(indices, pa.int64())),
-                ], schema=ANSWERS))
         with log.sql() as db:
             if plan_path is not None:
                 view(db, "planned_rows", [plan_path])
@@ -364,7 +422,7 @@ def seal_mark(log, scope, evaluation, policy, references, pieces, participants):
                 raise ContractError("Foreign mark partition")
             by_source[source] = partition.manifest_sha256
             paths.append(directory(log.run, partition) / "mark.parquet")
-        with log.sql() as db:
+        with log.sql(threads=4) as db:
             view(db, "answers", paths)
             reject(db, "SELECT rid FROM answers GROUP BY rid HAVING count(*)<>1", "Overlapping Mark receipts")
             output(db, folder / "mark.parquet", "SELECT * FROM answers")
