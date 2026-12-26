@@ -63,6 +63,7 @@ _EXPLICIT_END = re.compile(
     r"index|references|bibliography|acknowledg(?:e)?ments)\s*[.\]]*$"
 )
 _TERMINAL_PUNCT = frozenset(".!?\u3002\uff01\uff1f\"'\u201d\u2019)]}\u00bb\u2026:;\u2014-`")
+_TRAILING_EOS_WRAPPER = re.compile(r"(?:\s*(?:</s>|<\|endoftext\|>|<\|im_end\|>))+$")
 _JOIN_MARKER = re.compile(r"</s>\s*<s>")
 _EN_STOP = frozenset(
     {
@@ -480,8 +481,9 @@ def long_context_profile(text: str, metadata: dict[str, Any] | None = None, chun
     explicit_trunc = meta.get("is_truncated")
     if explicit_trunc is not None and not isinstance(explicit_trunc, bool):
         explicit_trunc = None
-    tail = stripped[-120:] if stripped else ""
-    last_ch = stripped[-1] if stripped else ""
+    tail_body = _TRAILING_EOS_WRAPPER.sub("", stripped).rstrip()
+    tail = tail_body[-120:] if tail_body else ""
+    last_ch = tail_body[-1] if tail_body else ""
     tail_closed = (last_ch in _TERMINAL_PUNCT) or bool(_EXPLICIT_END.search(tail))
     join_markers = len(_JOIN_MARKER.findall(raw))
 

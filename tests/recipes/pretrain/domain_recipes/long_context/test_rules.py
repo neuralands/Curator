@@ -180,6 +180,10 @@ def test_long_context_profile_distinguishes_holistic_stitched_repetitive_and_tru
     truncated = holistic[:9003] + " unfinished_word"
     assert rules.long_context_profile(truncated)["tail_closed"] is False
 
+    # Trailing standard EOS wrapper tags (e.g. </s>, <|endoftext|>) should inspect the prose before the tag.
+    assert rules.long_context_profile("<s>Complete sentence ending cleanly.</s>")["tail_closed"] is True
+    assert rules.long_context_profile("<s>Cut off mid sentence</s>")["tail_closed"] is False
+
 
 def test_clean_is_non_destructive_and_json_safe() -> None:
     body = "Intro paragraph with $500 revenue.\n\n| A | B |\n| 1 | 2 |\n"
