@@ -54,11 +54,22 @@ def resolve_hooks(config):
             "minimum_containment",
             "protect_fields",
             "compare_if_present",
+            "context_fields",
         }:
             raise ContractError("Only member containment and pair protection are domain-local verification parameters")
         threshold = params.get("minimum_containment", 0.75)
         fields = params.get("protect_fields", [])
         optional = params.get("compare_if_present", [])
+        context = params.get("context_fields", [])
+        if (
+            not isinstance(context, list)
+            or any(
+                not isinstance(k, str) or not k.strip() or k.startswith("_") or k in {"text", "domain"}
+                for k in context
+            )
+            or len(set(context)) != len(context)
+        ):
+            raise ContractError("Invalid verification context fields")
         if (not isinstance(optional, list) or any(
             not isinstance(k, str) or not k.strip() or k.startswith("_") for k in optional
         ) or len(set(optional)) != len(optional)):
@@ -71,6 +82,8 @@ def resolve_hooks(config):
             or len(set(fields)) != len(fields) or set(fields).intersection(optional)
         ):
             raise ContractError("Invalid domain verification settings")
+        if set(context).intersection([*fields, *optional]):
+            raise ContractError("Context fields must be separate from equality guards")
         value = dict(
             domain=name,
             source_sha256=sha,
@@ -79,6 +92,8 @@ def resolve_hooks(config):
             protect_fields=fields,
             compare_if_present=optional,
         )
+        if context:
+            value["context_fields"] = context
         resolved[name] = {
             **value,
             "default_file_sha256": file_sha256(base_file),

@@ -66,7 +66,13 @@ def compare(member, parent, policy):
                 break
         callback = getattr(hooks(member["domain"], policy["source_sha256"]), "verify", None)
         if callback and action == "propose_drop":
-            keys = {"text", "domain", *policy["protect_fields"], *policy.get("compare_if_present", [])}
+            keys = {
+                "text",
+                "domain",
+                *policy["protect_fields"],
+                *policy.get("compare_if_present", []),
+                *policy.get("context_fields", []),
+            }
             action, reason, extra = callback(
                 *({k: r["fields"].get(k) for k in keys} for r in (member, parent)), hit / n
             )
@@ -213,7 +219,9 @@ def verify(log, db, readers, folder, *, final=False):
                 decide(x, "direct_representative")
 
     allowed = {
-        k for policy in policies.values() for k in [*policy["protect_fields"], *policy.get("compare_if_present", [])]
+        k
+        for policy in policies.values()
+        for k in [*policy["protect_fields"], *policy.get("compare_if_present", []), *policy.get("context_fields", [])]
     }
     # SQL streams one component in frozen order, including isolated vertices.
     sql = """SELECT *,count(*) OVER (PARTITION BY cluster) AS n
