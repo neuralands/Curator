@@ -16,6 +16,7 @@ VERIFY_FIELDS = (
     "metadata_filer",
     "metadata_period",
     "is_truncated",
+    "metadata",
     "report_period",
     "revision",
     "language",
@@ -84,12 +85,95 @@ _CROSS_REF_ZH = re.compile(r"第[一二三四五六七八九十百千\d]+[章节
 _EXPLICIT_END = re.compile(
     r"(?i)(?:the\s+end|end\s+of\s+(?:book|document|report|file|project gutenberg)|"
     r"index|references|bibliography|acknowledg(?:e)?ments)\s*[.\]]*$"
+    r"|(?:全书完|全文完|本[篇章回节]完|完结|参考文献|致谢|后记|版权声明)\s*[。\.\]]*$"
 )
 _TERMINAL_PUNCT = frozenset(".!?\u3002\uff01\uff1f\"'\u201d\u2019)]}\u00bb\u2026:;\u2014-`")
 _TRAILING_EOS_WRAPPER = re.compile(r"(?:\s*(?:</s>|<\|endoftext\|>|<\|im_end\|>))+$")
 _JOIN_MARKER = re.compile(r"</s>\s*<s>")
 _EN_WORD = re.compile(r"[A-Za-z][A-Za-z0-9'-]{3,}")
 _CJK_RUN = re.compile(r"[\u4e00-\u9fff]{2,}")
+_ZH_STOP_BIGRAMS = frozenset(
+    {
+        "我们",
+        "你们",
+        "他们",
+        "她们",
+        "它们",
+        "自己",
+        "大家",
+        "一个",
+        "一些",
+        "一种",
+        "一定",
+        "一般",
+        "一直",
+        "已经",
+        "可以",
+        "可能",
+        "应该",
+        "需要",
+        "必须",
+        "没有",
+        "不是",
+        "就是",
+        "也是",
+        "都是",
+        "只是",
+        "而是",
+        "但是",
+        "然而",
+        "虽然",
+        "不过",
+        "因为",
+        "所以",
+        "因此",
+        "如果",
+        "并且",
+        "而且",
+        "或者",
+        "还是",
+        "以及",
+        "对于",
+        "关于",
+        "通过",
+        "进行",
+        "具有",
+        "成为",
+        "作为",
+        "这个",
+        "那个",
+        "这些",
+        "那些",
+        "这样",
+        "那样",
+        "什么",
+        "怎么",
+        "其中",
+        "此外",
+        "同时",
+        "之间",
+        "之后",
+        "之前",
+        "以上",
+        "以下",
+        "方面",
+        "情况",
+        "问题",
+        "时候",
+        "地方",
+        "过程",
+        "结果",
+        "方式",
+        "内容",
+        "主要",
+        "重要",
+        "不同",
+        "仍然",
+        "依然",
+    }
+)
+_MIN_DUP_PARA_CHARS = 80
+_MIN_PARA_BLOCKS = 4
 _EN_STOP = frozenset(
     {
         "the",
@@ -233,6 +317,43 @@ _GENERIC_IDENTITY_KEYS = (
     "volume",
     "edition",
 )
+_ISO_LANG_MAP = {
+    "eng": "en",
+    "zho": "zh",
+    "chi": "zh",
+    "cmn": "zh",
+    "fra": "fr",
+    "fre": "fr",
+    "deu": "de",
+    "ger": "de",
+    "spa": "es",
+    "ita": "it",
+    "por": "pt",
+    "rus": "ru",
+    "jpn": "ja",
+    "kor": "ko",
+    "ara": "ar",
+    "hin": "hi",
+    "lat": "la",
+    "nld": "nl",
+    "dut": "nl",
+    "pol": "pl",
+    "tur": "tr",
+    "vie": "vi",
+    "tha": "th",
+    "swe": "sv",
+    "nor": "no",
+    "dan": "da",
+    "fin": "fi",
+    "ces": "cs",
+    "cze": "cs",
+    "ell": "el",
+    "gre": "el",
+    "heb": "he",
+    "cym": "cy",
+    "wel": "cy",
+}
+_ARXIV_URL = re.compile(r"arxiv\.org/(?:abs|pdf)/(\d{4}\.\d{4,5}|[a-z-]+/\d{7})", re.IGNORECASE | re.ASCII)
 _MINHASH_PREFIX_CAP = 500_000
 _LENGTH_ASYMMETRY_RATIO = 2.5
 _CONCAT_LENGTH_RATIO = 1.5
@@ -480,7 +601,31 @@ def _chunk_terms(chunk: str) -> Counter[str]:
         for run in _CJK_RUN.findall(chunk):
             for i in range(len(run) - 1):
                 counts[run[i : i + 2]] += 1
+        for stop in _ZH_STOP_BIGRAMS:
+            counts.pop(stop, None)
     return counts
+
+
+def _dup_paragraph_stats(text: str) -> tuple[float, int]:
+    """Compute bounded, structure-safe intra-document repeated-paragraph diagnostics."""
+    blocks = [b for b in text.split("\n\n") if len(b) >= _MIN_DUP_PARA_CHARS]
+    if len(blocks) < _MIN_PARA_BLOCKS:
+        blocks = [b for b in text.split("\n") if len(b) >= _MIN_DUP_PARA_CHARS]
+    counts: Counter[str] = Counter()
+    total_chars = 0
+    for block in blocks:
+        if "|" in block or "\t" in block or block.startswith("    "):
+            continue
+        norm = " ".join(block.split()).casefold()
+        if len(norm) < _MIN_DUP_PARA_CHARS:
+            continue
+        counts[norm] += 1
+        total_chars += len(norm)
+    if not total_chars:
+        return 0.0, 0
+    dup_chars = sum(len(key) * (cnt - 1) for key, cnt in counts.items() if cnt >= _MIN_RECURRING_DOC_FREQ)
+    dup_count = sum(cnt - 1 for cnt in counts.values() if cnt >= _MIN_RECURRING_DOC_FREQ)
+    return round(dup_chars / total_chars, 4), dup_count
 
 
 def _count_cross_refs(text: str) -> int:
@@ -558,6 +703,7 @@ def long_context_profile(
 
     if length < chunk_chars * 2:
         cross_ref_per_10k = round(_count_cross_refs(raw) * 10000.0 / max(length, 1), 3)
+        dup_para_frac, dup_para_count = _dup_paragraph_stats(raw)
         return {
             "chars": length,
             "chunks": max(1, (length + chunk_chars - 1) // chunk_chars),
@@ -566,6 +712,8 @@ def long_context_profile(
             "join_markers": join_markers,
             "zlib_ratio": round(z_ratio, 4),
             "cross_ref_per_10k": cross_ref_per_10k,
+            "dup_para_char_frac": dup_para_frac,
+            "dup_para_count": dup_para_count,
             "entity_long_span_frac": None,
             "adj_sim_mean": None,
             "adj_sim_min": None,
@@ -577,6 +725,7 @@ def long_context_profile(
     sampled_len = sum(len(chunk) for chunk in chunks)
     cross_ref_hits = sum(_count_cross_refs(chunk) for chunk in chunks)
     cross_ref_per_10k = round(cross_ref_hits * 10000.0 / max(sampled_len, 1), 3)
+    dup_para_frac, dup_para_count = _dup_paragraph_stats("\n\n".join(chunks))
     chunk_count = len(chunks)
     term_vecs = [_chunk_terms(chunk) for chunk in chunks]
     doc_freq: Counter[str] = Counter()
@@ -622,6 +771,8 @@ def long_context_profile(
         "join_markers": join_markers,
         "zlib_ratio": round(z_ratio, 4),
         "cross_ref_per_10k": cross_ref_per_10k,
+        "dup_para_char_frac": dup_para_frac,
+        "dup_para_count": dup_para_count,
         "entity_long_span_frac": round(span_frac, 4),
         "adj_sim_mean": round(sim_mean, 4),
         "adj_sim_min": round(sim_min, 4),
@@ -732,6 +883,9 @@ def _long_doc_guard(member: dict[str, Any], representative: dict[str, Any]) -> t
 
     if representative.get("is_truncated") is True and member.get("is_truncated") is not True:
         return "decline", "truncated_rep_vs_intact_member", {"member_len": ml, "rep_len": rl}
+
+    if ml > rl * _LENGTH_ASYMMETRY_RATIO:
+        return "decline", "short_rep_vs_long_member", {"member_len": ml, "rep_len": rl}
 
     if (
         "</s>" in rt
@@ -966,18 +1120,72 @@ def _cross_cik_copy(left: dict[str, Any], right: dict[str, Any]) -> str | None:
     return signal
 
 
+def _norm_lang(value: object) -> str | None:
+    if not isinstance(value, str):
+        return None
+    cleaned = value.strip().lower()
+    if not cleaned:
+        return None
+    primary = re.split(r"[-_]", cleaned, maxsplit=1)[0]
+    return _ISO_LANG_MAP.get(primary, primary)
+
+
+def _norm_identity_value(key: str, value: object) -> object:
+    if value is None:
+        return None
+    if key == "language":
+        return _norm_lang(value)
+    if isinstance(value, str):
+        return value.strip() or None
+    if isinstance(value, (int, float, bool)):
+        return value
+    return None
+
+
+def _meta_dict(row: dict[str, Any]) -> dict[str, Any]:
+    raw = row.get("metadata")
+    if isinstance(raw, dict):
+        return raw
+    if isinstance(raw, str) and raw.startswith("{"):
+        try:
+            parsed = json.loads(raw)
+        except ValueError:
+            return {}
+        return parsed if isinstance(parsed, dict) else {}
+    return {}
+
+
+def _nested_identity(meta: dict[str, Any], key: str) -> object:
+    if key in meta:
+        return _norm_identity_value(key, meta.get(key))
+    if key == "arxiv_id" and isinstance(meta.get("url"), str):
+        match = _ARXIV_URL.search(meta["url"])
+        if match:
+            return match.group(1).lower()
+    return None
+
+
 def _check_generic_identity(
     member: dict[str, Any],
     representative: dict[str, Any],
 ) -> tuple[str, str, dict[str, Any]] | None:
     for key in _GENERIC_IDENTITY_KEYS:
-        mv, rv = member.get(key), representative.get(key)
+        mv = _norm_identity_value(key, member.get(key))
+        rv = _norm_identity_value(key, representative.get(key))
         if mv is None and rv is None:
             continue
         if mv is None or rv is None:
             return "review", "missing_" + key, {key: [mv, rv]}
         if mv != rv:
             return "decline", "distinct_" + key, {key: [mv, rv]}
+
+    m_meta, r_meta = _meta_dict(member), _meta_dict(representative)
+    if m_meta and r_meta:
+        for key in _GENERIC_IDENTITY_KEYS:
+            mv = _nested_identity(m_meta, key)
+            rv = _nested_identity(r_meta, key)
+            if mv is not None and rv is not None and mv != rv:
+                return "decline", "distinct_" + key, {key: [mv, rv], "source": "metadata"}
     return None
 
 

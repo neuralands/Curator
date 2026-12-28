@@ -314,3 +314,74 @@ def test_verify_long_doc_guards_truncation_concat_and_500k_prefix_collision() ->
         0.99,
     )
     assert (action_same, reason_same) == ("propose_drop", "direct_containment")
+
+    # Symmetric reverse length guard: a 2.5x shorter representative must not drop an intact long member.
+    long_member = "Unique comprehensive treatise on atmospheric physics and radiative transfer. " * 200
+    short_rep = long_member[: len(long_member) // 4]
+    assert rules.verify({"text": long_member}, {"text": short_rep}, 0.90)[:2] == (
+        "decline",
+        "short_rep_vs_long_member",
+    )
+
+
+def test_verify_nested_metadata_language_normalization_and_arxiv_url_guard() -> None:
+    body = "Historical maritime expedition log documenting currents, soundings, and navigation. " * 20
+
+    # ISO-639 normalization: Gutenberg 'en' and Pre1929 'eng' agree and allow dedup.
+    assert rules.verify(
+        {"text": body, "metadata": {"language": "en", "title": "Log"}},
+        {"text": body, "metadata": {"language": "eng", "title": "Log"}},
+        1.0,
+    )[:2] == ("propose_drop", "direct_containment")
+
+    # Distinct nested languages veto the pair.
+    assert rules.verify(
+        {"text": body, "metadata": {"language": "en"}},
+        {"text": body, "metadata": {"language": "cy"}},
+        0.95,
+    )[:2] == ("decline", "distinct_language")
+
+    # Distinct arXiv paper URLs veto the pair, while matching base IDs allow dedup.
+    assert rules.verify(
+        {"text": body, "metadata": {"url": "https://arxiv.org/abs/0704.3395"}},
+        {"text": body, "metadata": {"url": "https://arxiv.org/abs/0704.9999"}},
+        0.95,
+    )[:2] == ("decline", "distinct_arxiv_id")
+    assert rules.verify(
+        {"text": body, "metadata": {"url": "https://arxiv.org/abs/0704.3395"}},
+        {"text": body, "metadata": {"url": "https://arxiv.org/abs/0704.3395v2"}},
+        1.0,
+    )[:2] == ("propose_drop", "direct_containment")
+
+    # Plain-text source without metadata dict does not falsely trigger missing-key review.
+    assert rules.verify(
+        {"text": body, "metadata": {"language": "en"}},
+        {"text": body},
+        1.0,
+    )[:2] == ("propose_drop", "direct_containment")
+
+
+def test_profile_dup_paragraphs_and_chinese_stopword_tail_support() -> None:
+    repeated_para = (
+        "Navigation footer repeated verbatim across every exported section of this archive document "
+        "describing legal disclaimers and download terms."
+    )
+    unique_para = (
+        "Substantive analytical discussion examining volcanic sediment layers, thermal gradients, "
+        "and radiocarbon chronologies observed across the basin."
+    )
+    noisy = f"{unique_para}\n\n{repeated_para}\n\n{repeated_para}\n\n{repeated_para}\n\n| A | B |\n| 1 | 2 |"
+    prof_noisy = rules.long_context_profile(noisy)
+    assert prof_noisy["dup_para_count"] == 2
+    assert prof_noisy["dup_para_char_frac"] > 0.3
+
+    clean_varied = _varied_document(("quantum", "entanglement", "photon", "interferometer", "wavefunction"), 4)
+    assert rules.long_context_profile(clean_varied)["dup_para_count"] == 0
+
+    # Chinese natural closing markers and CJK stop-bigram filtering.
+    assert rules.long_context_profile("本文系统分析了长上下文注意力机制的演进脉络。参考文献")["tail_closed"] is True
+    assert rules.long_context_profile("本文系统分析了长上下文注意力机制\uff0c全书完")["tail_closed"] is True
+    zh_terms = rules._chunk_terms("我们可以看到这个问题非常重要\uff0c量子纠缠实验揭示了光子干涉规律。")
+    assert "我们" not in zh_terms
+    assert "可以" not in zh_terms
+    assert "量子" in zh_terms
