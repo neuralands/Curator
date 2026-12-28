@@ -353,7 +353,6 @@ _ISO_LANG_MAP = {
     "cym": "cy",
     "wel": "cy",
 }
-_ARXIV_URL = re.compile(r"arxiv\.org/(?:abs|pdf)/(\d{4}\.\d{4,5}|[a-z-]+/\d{7})", re.IGNORECASE | re.ASCII)
 _MINHASH_PREFIX_CAP = 500_000
 _LENGTH_ASYMMETRY_RATIO = 2.5
 _CONCAT_LENGTH_RATIO = 1.5
@@ -1158,10 +1157,6 @@ def _meta_dict(row: dict[str, Any]) -> dict[str, Any]:
 def _nested_identity(meta: dict[str, Any], key: str) -> object:
     if key in meta:
         return _norm_identity_value(key, meta.get(key))
-    if key == "arxiv_id" and isinstance(meta.get("url"), str):
-        match = _ARXIV_URL.search(meta["url"])
-        if match:
-            return match.group(1).lower()
     return None
 
 

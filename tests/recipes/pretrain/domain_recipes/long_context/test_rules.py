@@ -324,7 +324,7 @@ def test_verify_long_doc_guards_truncation_concat_and_500k_prefix_collision() ->
     )
 
 
-def test_verify_nested_metadata_language_normalization_and_arxiv_url_guard() -> None:
+def test_verify_nested_metadata_language_normalization_and_explicit_keys() -> None:
     body = "Historical maritime expedition log documenting currents, soundings, and navigation. " * 20
 
     # ISO-639 normalization: Gutenberg 'en' and Pre1929 'eng' agree and allow dedup.
@@ -341,16 +341,19 @@ def test_verify_nested_metadata_language_normalization_and_arxiv_url_guard() -> 
         0.95,
     )[:2] == ("decline", "distinct_language")
 
-    # Distinct arXiv paper URLs veto the pair, while matching base IDs allow dedup.
+    # Explicit semantic keys inside nested metadata veto when both sides disagree.
     assert rules.verify(
-        {"text": body, "metadata": {"url": "https://arxiv.org/abs/0704.3395"}},
-        {"text": body, "metadata": {"url": "https://arxiv.org/abs/0704.9999"}},
+        {"text": body, "metadata": {"edition": "1st"}},
+        {"text": body, "metadata": {"edition": "2nd"}},
         0.95,
-    )[:2] == ("decline", "distinct_arxiv_id")
+    )[:2] == ("decline", "distinct_edition")
+
+    # Generic record URLs (e.g. different arXiv submission URLs bundling the same LaTeX template)
+    # must NOT synthesize a per-row primary-key veto that disables intra-source dedup.
     assert rules.verify(
-        {"text": body, "metadata": {"url": "https://arxiv.org/abs/0704.3395"}},
-        {"text": body, "metadata": {"url": "https://arxiv.org/abs/0704.3395v2"}},
-        1.0,
+        {"text": body, "metadata": {"url": "https://arxiv.org/abs/2308.08473"}},
+        {"text": body, "metadata": {"url": "https://arxiv.org/abs/2406.18087"}},
+        0.95,
     )[:2] == ("propose_drop", "direct_containment")
 
     # Plain-text source without metadata dict does not falsely trigger missing-key review.

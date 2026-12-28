@@ -7,7 +7,7 @@
 [单域 Test](../../orchestration/domain_test/README.md) · [Product](../../orchestration/product/README.md) · [共享接口](../../../DOMAIN_RECIPES.md)
 
 1. **Normalize 和清洗**　保留页序、文档边界和章节连续性，分列页眉误删与单条长度超限。[rules.py](rules.py) 中的 `clean` 保持正文无损（`keep=True`），输出结构保护区（`guard_zones`）与长文内聚度/完整性/篇内段落重复画像（`long_context_profile`，支持中英文停用词与自然收尾识别）诊断证据。作用域选 `test_domain=long_context`。先按同一 L0 复核正文和标签，再看域内 Exact 和 Fuzzy。
-2. **核验**　[参数](long_context_parameters.json) 中 `verification.compare_if_present` 默认比较 `report_period`、`revision`、`language`、`document_id`、`book_id`、`doi`、`arxiv_id`、`volume`、`edition`；`verification.context_fields` 向 [rules.py](rules.py) 的 `verify` 传递 `metadata_filer`、`metadata_period`、`is_truncated`、`metadata`，执行嵌套 `metadata` 出版/语言身份提取（自动归一化 ISO-639 语言码 `en`/`eng` 与 arXiv 链接 ID）、长文 >500K 尾部覆盖与双向长度/截断保护、SEC CIK/期次/封面日期保护以及跨 CIK 表面拷贝复核分流（不跨 CIK 自动拟删）。两侧都缺失时对应字段不适用，单侧缺失须复核，值不同则拒绝本对。若业务必须有该证据，配置 `protect_fields`，同时补充定义。纯正文无法保证识别语义差异。
+2. **核验**　[参数](long_context_parameters.json) 中 `verification.compare_if_present` 默认比较 `report_period`、`revision`、`language`、`document_id`、`book_id`、`doi`、`arxiv_id`、`volume`、`edition`；`verification.context_fields` 向 [rules.py](rules.py) 的 `verify` 传递 `metadata_filer`、`metadata_period`、`is_truncated`、`metadata`，执行嵌套 `metadata` 出版/语言身份提取（自动归一化 ISO-639 语言码 `en`/`eng`，不从泛用 `url` 合成主键）、长文 >500K 尾部覆盖与双向长度/截断保护、SEC CIK/期次/封面日期保护以及跨 CIK 表面拷贝复核分流（不跨 CIK 自动拟删）。两侧都缺失时对应字段不适用，单侧缺失须复核，值不同则拒绝本对。若业务必须有该证据，配置 `protect_fields`，同时补充定义。纯正文无法保证识别语义差异。
 3. **正反例**　同一版本的文档重复与同模板不同财报期、修订版和语言版本。分别记录召回、拟删方向、保留理由和证据缺失。到 Product 验证加入其他域时的变化。
 
 ## 接入和验收
