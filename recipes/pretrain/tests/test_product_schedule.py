@@ -86,6 +86,16 @@ class ScheduleTests(unittest.TestCase):
         self.opts["gpu_workers"] = 3
         self.assertLessEqual(plan(self.config, check_host=False).feed_workers, 9)
 
+    def test_single_gpu_with_six_cpus(self) -> None:
+        self.large()
+        self.opts.update(ray_cpus=6, transform_workers=5)
+        schedule = plan(self.config, check_host=False, private_l2=True)
+        self.assertEqual((schedule.feed_workers, schedule.writer_workers), (5, 5))
+        self.assertEqual((schedule.check_workers, schedule.sql_threads), (2, 1))
+        self.assertEqual(schedule.sql_threads * self.opts["reducer_workers"] + schedule.check_workers, 5)
+        self.opts["ray_cpus"] = 4
+        self.assertEqual(plan(self.config, check_host=False).check_workers, 1)
+
     def test_effective_cpu_disk_and_file_limits(self) -> None:
         self.large()
         with (

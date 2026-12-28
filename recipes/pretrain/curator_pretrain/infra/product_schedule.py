@@ -197,7 +197,9 @@ def plan(  # noqa: PLR0913
             reasons.append(f"native L2 writer; parallel export requires a cache and {2 * per_writer} free host bytes")
             writer = 1
     slots = opts["reducer_workers"]
-    checks = min(request.check_workers, max(1, lanes // 3), max(1, files // 4))
+    # Leave at least one lane per simultaneous reducer. The remaining lanes can be
+    # divided between verification and data preparation even on a six-CPU node.
+    checks = min(request.check_workers, max(1, lanes - slots), max(1, lanes // 2), max(1, files // 4))
     sql_lanes = lanes - (checks if checks > 1 else 0)
     sql = max(1, min(request.sql_threads, sql_lanes // slots))
     early_sql = max(1, min(sql, (sql_lanes - feed) // slots))
