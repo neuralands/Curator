@@ -54,11 +54,22 @@ def resolve_hooks(config):
             "minimum_containment",
             "protect_fields",
             "compare_if_present",
+            "context_fields",
         }:
             raise ContractError("Only member containment and pair protection are domain-local verification parameters")
         threshold = params.get("minimum_containment", 0.75)
         fields = params.get("protect_fields", [])
         optional = params.get("compare_if_present", [])
+        context = params.get("context_fields", [])
+        if (
+            not isinstance(context, list)
+            or any(
+                not isinstance(k, str) or not k.strip() or k.startswith("_") or k in {"text", "domain"}
+                for k in context
+            )
+            or len(set(context)) != len(context)
+        ):
+            raise ContractError("Invalid verification context fields")
         if (not isinstance(optional, list) or any(
             not isinstance(k, str) or not k.strip() or k.startswith("_") for k in optional
         ) or len(set(optional)) != len(optional)):
@@ -71,6 +82,8 @@ def resolve_hooks(config):
             or len(set(fields)) != len(fields) or set(fields).intersection(optional)
         ):
             raise ContractError("Invalid domain verification settings")
+        if set(context).intersection([*fields, *optional]):
+            raise ContractError("Context fields must be separate from equality guards")
         value = dict(
             domain=name,
             source_sha256=sha,
@@ -79,6 +92,8 @@ def resolve_hooks(config):
             protect_fields=fields,
             compare_if_present=optional,
         )
+        if context:
+            value["context_fields"] = context
         resolved[name] = {
             **value,
             "default_file_sha256": file_sha256(base_file),
@@ -107,17 +122,53 @@ def selected_verifiers(config: dict) -> dict:
     return dict(policies)
 
 
+def _is_json_primitive_tree(value: object) -> bool:
+    if value is None or type(value) in (str, int, float, bool):
+        return True
+    if type(value) is dict:
+        return all(type(k) is str and _is_json_primitive_tree(v) for k, v in value.items())
+    if type(value) is list:
+        return all(_is_json_primitive_tree(v) for v in value)
+    return False
+
+
 def process(rows, transform, specs):
     """Domain code sees only immutable text and a private copy of the upstream structure."""
+    import copy
     import json
+
+    stage_hooks = {
+        stage: {name: getattr(hooks(name, spec["source_sha256"]), stage, None) for name, spec in specs.items()}
+        for stage in ("normalize", "clean")
+    }
+    has_normalize = any(stage_hooks["normalize"].values())
+    has_clean = any(stage_hooks["clean"].values())
+    payload_cache: dict[int, object] = {}
+
+    def private_payload(row, *, reuse_for_clean: bool):
+        key = id(row)
+        if key in payload_cache:
+            return copy.deepcopy(payload_cache[key])
+        raw = row.get("_source_payload")
+        if raw is not None and _is_json_primitive_tree(raw):
+            if reuse_for_clean:
+                payload_cache[key] = raw
+            return copy.deepcopy(raw)
+        parsed = json.loads(row["source_payload_json"])
+        if reuse_for_clean:
+            payload_cache[key] = parsed
+            return copy.deepcopy(parsed)
+        return parsed
 
     def invoke(row, stage):
         name = row["processing_domain"]
-        spec = specs[name]
-        hook = getattr(hooks(name, spec["source_sha256"]), stage, None)
+        hook = stage_hooks[stage].get(name)
         if not hook:
             return
-        result = hook(row["text"], json.loads(row["source_payload_json"]))
+        spec = specs[name]
+        before_text = row["text"]
+        reuse = stage == "normalize" and bool(stage_hooks["clean"].get(name))
+        result = hook(before_text, private_payload(row, reuse_for_clean=reuse))
         if (
             not isinstance(result, dict)
             or set(result) != {"text", "reason", "keep", "evidence"}
@@ -129,11 +180,14 @@ def process(rows, transform, specs):
             raise ContractError(f"Invalid {name}.{stage} result")
         if not result["keep"]:
             row["trace_rule_decision"] = {"reason_code": result["reason"], "keep": False}
+        after_text = result["text"]
+        before_hash = digest(before_text)
+        after_hash = before_hash if (after_text is before_text or after_text == before_text) else digest(after_text)
         row[f"trace_{stage}_evidence"] = json.dumps(
             dict(
                 policy=spec["digest"],
-                before=digest(row["text"]),
-                after=digest(result["text"]),
+                before=before_hash,
+                after=after_hash,
                 reason=result["reason"],
                 evidence=result["evidence"],
             ),
@@ -141,13 +195,15 @@ def process(rows, transform, specs):
             sort_keys=True,
             allow_nan=False,
         )
-        row["text"] = result["text"]
+        row["text"] = after_text
 
-    for row in rows:
-        invoke(row, "normalize")
+    if has_normalize:
+        for row in rows:
+            invoke(row, "normalize")
     active = [r for r in rows if (r.get("trace_rule_decision") or {}).get("keep", True)]
     if active:
         transform(active)
-    for row in active:
-        if (row.get("trace_rule_decision") or {}).get("keep", True):
-            invoke(row, "clean")
+    if has_clean:
+        for row in active:
+            if (row.get("trace_rule_decision") or {}).get("keep", True):
+                invoke(row, "clean")

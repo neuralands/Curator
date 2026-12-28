@@ -34,17 +34,18 @@
 
 1. **Normalize**。由来源配方先构造题答、仓库或会话。需要额外规范化时实现 `normalize(text, payload)`。保留来源 ID、原字段和标签引用。
 2. **Rule-based Clean**。通过 Normalize 的记录进入共享变换，仍保留的记录再进入 `clean(text, payload)`。两种函数都返回恰含 `text`、布尔 `keep`、非空 `reason`、可序列化 `evidence` 的字典。拒绝时上报证据，不能在读取时静默丢弃。
-3. **Fuzzy Verification**。默认值从 [Default](curator_pretrain/domain_recipes/default/default_parameters.json) 继承。本域参数文件的 `overrides.verification` 只覆盖以下三项。每个变更都在 `definitions` 中写明定义、取值、默认来源和影响。
+3. **Fuzzy Verification**。默认值从 [Default](curator_pretrain/domain_recipes/default/default_parameters.json) 继承。本域参数文件的 `overrides.verification` 只覆盖以下四项。每个变更都在 `definitions` 中写明定义、取值、默认来源和影响。
 
 | 字段 | 含义与边界 |
 | --- | --- |
 | `minimum_containment` | 拟删正文的词三元组被代表覆盖的最低比例，数值范围 `(0, 1]`，默认 0.75。提高阈值会减少可提议删除的直接对 |
+| `context_fields` | 只传给版本化 `verify` 的原始顶层字段，不做自动相等比较。缺省为空，不得与比较字段或 `text`/`domain` 重叠。适用于 SEC `metadata_filer`、`metadata_period` 和非对称截断标记 `is_truncated` 等 |
 | `protect_fields` | 必须比较的原始字段名列表。缺值进入复核，值不同否决本对 |
 | `compare_if_present` | 有条件比较的字段名列表。两边都缺时跳过，单边缺失需复核，值不同则否决 |
 
-`protect_fields` 和 `compare_if_present` 使用不以 `_` 开头的非空字段名，列表内去重，两个列表不能有交集。将可选字段升级为必需时，同时从可选列表移除。见[参数校验](curator_pretrain/registry/domain_hooks.py)。
+`protect_fields`、`compare_if_present` 和 `context_fields` 使用不以 `_` 开头的非空字段名，列表内去重，三者之间不能有交集。将可选字段升级为必需时，同时从可选列表移除。见[参数校验](curator_pretrain/registry/domain_hooks.py)。
 
-只有通过基础覆盖与字段约束的直接对才交给 `verify(member, representative, coverage)`。前两项仅含允许比较的字段，返回 `(action, reason, evidence)`。拒绝当前代表 `decline`、保护成员 `protect`、拟删 `propose_drop`、待复核 `review`。跨域按拟删成员的主域核验。不得把连通分量当作直接删除授权。来源保留政策仍生效。
+只有通过基础覆盖与字段约束的直接对才交给 `verify(member, representative, coverage)`。前两项仅含允许比较的字段及显式 `context_fields`，返回 `(action, reason, evidence)`。拒绝当前代表 `decline`、保护成员 `protect`、拟删 `propose_drop`、待复核 `review`。跨域按拟删成员的主域核验。不得把连通分量当作直接删除授权。来源保留政策仍生效。
 
 ## 对照和提交
 

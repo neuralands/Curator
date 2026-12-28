@@ -6,11 +6,23 @@
         "report_period",
         "revision",
         "language",
-        "document_id"
+        "document_id",
+        "book_id",
+        "doi",
+        "arxiv_id",
+        "volume",
+        "edition"
+      ],
+      "context_fields": [
+        "metadata_filer",
+        "metadata_period",
+        "is_truncated",
+        "metadata"
       ]
     }
   },
   "definitions": {
-    "verification.compare_if_present": "List of top-level source keys for Fuzzy verification. Both absent means not applicable, one absent means review, unequal values veto this pair. More keys may reduce recall. No effect on Exact or Mark."
+    "verification.compare_if_present": "List of top-level source identity keys for Fuzzy verification. Both absent means not applicable, one absent means review, unequal values veto this pair. Extends default period/revision/language/document_id with book/paper publication keys. No effect on Exact or Mark.",
+    "verification.context_fields": "Top-level source fields delivered to versioned long_context/rules.py:verify without raw equality filtering. Used for SEC CIK extraction (metadata_filer), normalized SEC period and cross-CIK review gating (metadata_period), asymmetric truncation protection (is_truncated), and nested publication/language identity extraction from Dolma/Common-Pile metadata dicts (metadata)."
   }
 }

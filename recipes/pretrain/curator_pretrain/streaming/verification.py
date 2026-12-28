@@ -66,7 +66,13 @@ def compare(member, parent, policy):
                 break
         callback = getattr(hooks(member["domain"], policy["source_sha256"]), "verify", None)
         if callback and action == "propose_drop":
-            keys = {"text", "domain", *policy["protect_fields"], *policy.get("compare_if_present", [])}
+            keys = {
+                "text",
+                "domain",
+                *policy["protect_fields"],
+                *policy.get("compare_if_present", []),
+                *policy.get("context_fields", []),
+            }
             action, reason, extra = callback(
                 *({k: r["fields"].get(k) for k in keys} for r in (member, parent)), hit / n
             )
@@ -213,7 +219,9 @@ def verify(log, db, readers, folder, *, final=False):
                 decide(x, "direct_representative")
 
     allowed = {
-        k for policy in policies.values() for k in [*policy["protect_fields"], *policy.get("compare_if_present", [])]
+        k
+        for policy in policies.values()
+        for k in [*policy["protect_fields"], *policy.get("compare_if_present", []), *policy.get("context_fields", [])]
     }
     # SQL streams one component in frozen order, including isolated vertices.
     sql = """SELECT *,count(*) OVER (PARTITION BY cluster) AS n
@@ -222,7 +230,7 @@ def verify(log, db, readers, folder, *, final=False):
         pq.ParquetWriter(folder / (prefix + "pair-evidence.parquet"), PAIR, compression="zstd") as pw,
         pq.ParquetWriter(folder / (prefix + "verification.parquet"), DECISION, compression="zstd") as dw,
     ):
-        batches = db.sql(sql).fetch_record_batch(batch)
+        batches = db.sql(sql).to_arrow_reader(batch_size=batch)
         for _, rows in groupby((r for b in batches for r in b.to_pylist()), key=lambda r: r["cluster"]):
             group_members(rows)
         flush(pw, pairs, PAIR)
