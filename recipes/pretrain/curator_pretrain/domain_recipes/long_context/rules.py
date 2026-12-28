@@ -65,6 +65,8 @@ _EXPLICIT_END = re.compile(
 _TERMINAL_PUNCT = frozenset(".!?\u3002\uff01\uff1f\"'\u201d\u2019)]}\u00bb\u2026:;\u2014-`")
 _TRAILING_EOS_WRAPPER = re.compile(r"(?:\s*(?:</s>|<\|endoftext\|>|<\|im_end\|>))+$")
 _JOIN_MARKER = re.compile(r"</s>\s*<s>")
+_EN_WORD = re.compile(r"[A-Za-z][A-Za-z0-9'-]{3,}")
+_CJK_RUN = re.compile(r"[\u4e00-\u9fff]{2,}")
 _EN_STOP = frozenset(
     {
         "the",
@@ -176,8 +178,13 @@ _EN_STOP = frozenset(
         "within",
     }
 )
-_MAX_ZLIB_SAMPLE_BYTES = 200_000
-_MAX_PROFILE_CHUNKS = 48
+_MAX_ZLIB_SAMPLE_BYTES = 65_536
+_ZLIB_LEVEL = 1
+_MAX_PROFILE_CHUNKS = 24
+_MAX_CLEAN_GUARD_SAMPLE_CHARS = 65_536
+_CLEAN_GUARD_WINDOWS = 16
+_CLEAN_GUARD_WINDOW_CHARS = 4_000
+_TAIL_INSPECT_CHARS = 256
 _MIN_RECURRING_DOC_FREQ = 2
 _MAX_RECURRING_DOC_FRAC = 0.80
 _LONG_SPAN_THRESHOLD = 0.50
@@ -425,13 +432,14 @@ def apply_guarded_edits(
 
 def _chunk_terms(chunk: str) -> Counter[str]:
     counts: Counter[str] = Counter()
-    for word in re.findall(r"[A-Za-z][A-Za-z0-9'-]{3,}", chunk):
+    for word in _EN_WORD.findall(chunk):
         lowered = word.lower()
         if lowered not in _EN_STOP:
             counts[lowered] += 1
-    for run in re.findall(r"[\u4e00-\u9fff]{2,}", chunk):
-        for i in range(len(run) - 1):
-            counts[run[i : i + 2]] += 1
+    if not chunk.isascii():
+        for run in _CJK_RUN.findall(chunk):
+            for i in range(len(run) - 1):
+                counts[run[i : i + 2]] += 1
     return counts
 
 
@@ -447,12 +455,12 @@ def _cosine(left: Counter[str], right: Counter[str], idf: dict[str, float]) -> f
     return dot / (norm_a * norm_b) if norm_a and norm_b else 0.0
 
 
-def _sample_chunks(raw: str, chunk_chars: int) -> list[str]:
+def _sample_chunks(raw: str, chunk_chars: int, max_chunks: int = _MAX_PROFILE_CHUNKS) -> list[str]:
     total_chunks = len(raw) // chunk_chars
-    if total_chunks <= _MAX_PROFILE_CHUNKS:
+    if total_chunks <= max_chunks:
         return [raw[i * chunk_chars : (i + 1) * chunk_chars] for i in range(total_chunks)]
-    step = (len(raw) - chunk_chars) / float(_MAX_PROFILE_CHUNKS - 1)
-    return [raw[round(i * step) : round(i * step) + chunk_chars] for i in range(_MAX_PROFILE_CHUNKS)]
+    step = (len(raw) - chunk_chars) / float(max_chunks - 1)
+    return [raw[round(i * step) : round(i * step) + chunk_chars] for i in range(max_chunks)]
 
 
 def _classify_structure(metrics: dict[str, float | int]) -> str:
@@ -481,17 +489,18 @@ def long_context_profile(text: str, metadata: dict[str, Any] | None = None, chun
     explicit_trunc = meta.get("is_truncated")
     if explicit_trunc is not None and not isinstance(explicit_trunc, bool):
         explicit_trunc = None
-    tail_body = _TRAILING_EOS_WRAPPER.sub("", stripped).rstrip()
+    tail_window = stripped[-_TAIL_INSPECT_CHARS:] if stripped else ""
+    tail_body = _TRAILING_EOS_WRAPPER.sub("", tail_window).rstrip()
     tail = tail_body[-120:] if tail_body else ""
     last_ch = tail_body[-1] if tail_body else ""
     tail_closed = (last_ch in _TERMINAL_PUNCT) or bool(_EXPLICIT_END.search(tail))
-    join_markers = len(_JOIN_MARKER.findall(raw))
+    join_markers = len(_JOIN_MARKER.findall(raw)) if "</s>" in raw else 0
 
     sample_bytes = raw[:_MAX_ZLIB_SAMPLE_BYTES].encode("utf-8")
-    z_ratio = len(zlib.compress(sample_bytes, level=6)) / max(len(sample_bytes), 1) if sample_bytes else 1.0
-    cross_ref_per_10k = round(len(_CROSS_REF.findall(raw)) * 10000.0 / max(length, 1), 3)
+    z_ratio = len(zlib.compress(sample_bytes, level=_ZLIB_LEVEL)) / max(len(sample_bytes), 1) if sample_bytes else 1.0
 
     if length < chunk_chars * 2:
+        cross_ref_per_10k = round(len(_CROSS_REF.findall(raw)) * 10000.0 / max(length, 1), 3)
         return {
             "chars": length,
             "chunks": max(1, (length + chunk_chars - 1) // chunk_chars),
@@ -508,6 +517,9 @@ def long_context_profile(text: str, metadata: dict[str, Any] | None = None, chun
         }
 
     chunks = _sample_chunks(raw, chunk_chars)
+    sampled_len = sum(len(chunk) for chunk in chunks)
+    cross_ref_hits = sum(len(_CROSS_REF.findall(chunk)) for chunk in chunks)
+    cross_ref_per_10k = round(cross_ref_hits * 10000.0 / max(sampled_len, 1), 3)
     chunk_count = len(chunks)
     term_vecs = [_chunk_terms(chunk) for chunk in chunks]
     doc_freq: Counter[str] = Counter()
@@ -562,16 +574,22 @@ def long_context_profile(text: str, metadata: dict[str, Any] | None = None, chun
 
 
 def clean(text: str, payload: dict[str, Any]) -> dict[str, Any]:
-    """Emit non-destructive long-context cohesion and structure-guard diagnostics while preserving text."""
-    zones = guard_zones(text)
+    """Emit bounded-CPU non-destructive cohesion and structure-guard diagnostics while preserving text."""
+    sampled = len(text) > _MAX_CLEAN_GUARD_SAMPLE_CHARS
+    guard_sample = (
+        "\n".join(_sample_chunks(text, _CLEAN_GUARD_WINDOW_CHARS, _CLEAN_GUARD_WINDOWS)) if sampled else text
+    )
+    zones = guard_zones(guard_sample)
     guarded_chars = sum(end - start for start, end in zones)
     profile = long_context_profile(text, payload)
     evidence = {
         "profile": profile,
         "structure_guard": {
+            "sampled": sampled,
+            "sampled_chars": len(guard_sample),
             "guarded_zone_count": len(zones),
             "guarded_chars": guarded_chars,
-            "guarded_char_frac": round(guarded_chars / max(len(text), 1), 4),
+            "guarded_char_frac": round(guarded_chars / max(len(guard_sample), 1), 4),
         },
     }
     return {"text": text, "keep": True, "reason": "long_context_diagnostics", "evidence": evidence}

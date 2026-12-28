@@ -195,7 +195,14 @@ def test_clean_is_non_destructive_and_json_safe() -> None:
     encoded = json.dumps(result["evidence"], allow_nan=False)
     decoded = json.loads(encoded)
     assert decoded["profile"]["chars"] == len(body)
+    assert decoded["structure_guard"]["sampled"] is False
     assert decoded["structure_guard"]["guarded_zone_count"] == 2
+
+    long_body = ("Long narrative paragraph with steady prose and chapter references.\n" * 1500) + "| Col1 | Col2 |\n"
+    long_result = rules.clean(long_body, {})
+    assert long_result["text"] == long_body
+    assert long_result["evidence"]["structure_guard"]["sampled"] is True
+    assert long_result["evidence"]["structure_guard"]["sampled_chars"] <= 65_536
 
 
 def test_verify_true_duplicate_protected_distinct_and_review_cases() -> None:
