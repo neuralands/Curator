@@ -296,7 +296,12 @@ class _Output:
 
 def verify_initial(log: Ledger, db: DuckDBPyConnection, readers: dict[str, Source], folder: Path, domain: str) -> dict:
     """Select the pool only for initial Global verification. Final rechecks use the original caller."""
-    if domain == "global" and os.environ.get("CURATOR_P0_FUZZY_POOL") == "1":
+    schedule = getattr(log, "schedule_plan", None)
+    if domain == "global" and schedule and schedule.feed_workers:
+        from curator_pretrain.infra.product_diagnostic.projections import projected_readers
+
+        readers = projected_readers(log, readers)
+    if domain == "global" and (os.environ.get("CURATOR_P0_FUZZY_POOL") == "1" or (schedule and schedule.request.fuzzy_pool)):
         if _enabled(log):
             return verify_global(log, db, readers, folder)
         log.event(
@@ -551,6 +556,11 @@ def verify_global(
 
 
 def verify_final(log: Ledger, db: DuckDBPyConnection, readers: dict[str, Source], folder: Path) -> dict:
-    if os.environ.get("CURATOR_P0_FUZZY_FINAL_POOL") == "1" and _enabled(log):
+    schedule = getattr(log, "schedule_plan", None)
+    if schedule and schedule.feed_workers:
+        from curator_pretrain.infra.product_diagnostic.projections import projected_readers
+
+        readers = projected_readers(log, readers)
+    if (os.environ.get("CURATOR_P0_FUZZY_FINAL_POOL") == "1" or (schedule and schedule.request.fuzzy_pool)) and _enabled(log):
         return verify_global(log, db, readers, folder, final=True)
     return verify(log, db, readers, folder, final=True)

@@ -5,8 +5,8 @@ import os
 import stat
 import threading
 from collections import OrderedDict
+from contextlib import AbstractContextManager
 from copy import deepcopy
-from functools import wraps
 from pathlib import Path
 
 from curator_pretrain.infra.sealed_files import _identity
@@ -41,38 +41,36 @@ def signature(folder):
     return (_identity(info), tuple(sorted(members)), total)
 
 
-def install():
-    original_init = Ledger.__init__
-    original_verify = Ledger.verify
-
-    @wraps(original_init)
-    def init(self, *args, **kwargs):
-        original_init(self, *args, **kwargs)
-        allowed = os.environ.get("CURATOR_P0_FRAGMENT_CACHE_ROOT")
-        self._receipt_cache_enabled = bool(
-            allowed
-            and self.root.resolve().is_relative_to(Path(allowed).resolve())
-            and self.run.config.get("pipeline_mode") == "product"
-            and self.run.config["evaluation"]["mode"] == "diagnostic"
-            and self.run.config["automation"]["cache_mode"] == "off"
-            and not self.run.resuming
+class PrivateLedger(Ledger):
+    def __init__(self, pipeline: object, identity: list) -> None:
+        super().__init__(pipeline, identity)
+        self._receipt_cache_enabled = (
+            self.root.resolve().is_relative_to((pipeline.private_export.work / "tracking" / "runs").resolve())
+            and pipeline.config.get("pipeline_mode") == "product"
+            and pipeline.config["evaluation"]["mode"] == "diagnostic"
+            and pipeline.config["automation"]["cache_mode"] == "off"
+            and not pipeline.resuming
         )
         self._receipt_versions = OrderedDict()
         self._receipt_lock = threading.Lock()
 
-    @wraps(original_verify)
-    def verify(self, folder, *, fresh=False):
+    def access(self, kind: str, *, reserve: int = 0) -> AbstractContextManager:
+        if kind == "raw_replay":
+            self.run.private_export.report("profile_raw_replay")
+        return super().access(kind, reserve=reserve)
+
+    def verify(self, folder: Path, *, fresh: bool = False) -> dict:
         if fresh or not getattr(self, "_receipt_cache_enabled", False):
-            return original_verify(self, folder, fresh=fresh)
+            return super().verify(folder, fresh=fresh)
         if folder.is_symlink() or not folder.resolve().is_relative_to(self.root.resolve()):
-            return original_verify(self, folder, fresh=fresh)
+            return super().verify(folder, fresh=fresh)
         try:
             with self.access("inventory"):
                 before = signature(folder)
         except OSError:
-            return original_verify(self, folder, fresh=fresh)
+            return super().verify(folder, fresh=fresh)
         if before is None:
-            return original_verify(self, folder, fresh=fresh)
+            return super().verify(folder, fresh=fresh)
         with self._receipt_lock:
             cached = self._receipt_versions.get(folder)
             if cached is not None and cached[0] == before:
@@ -83,7 +81,7 @@ def install():
         if cached is not None:
             self.count(p0_fragment_receipt_hits=1, reused_sha_bytes=before[2])
             return deepcopy(cached[1])
-        value = original_verify(self, folder, fresh=fresh)
+        value = super().verify(folder, fresh=fresh)
         with self.access("inventory"):
             after = signature(folder)
         if before == after:
@@ -94,6 +92,3 @@ def install():
                     self._receipt_versions.popitem(last=False)
         self.count(p0_fragment_receipt_misses=1)
         return value
-
-    Ledger.__init__ = init
-    Ledger.verify = verify

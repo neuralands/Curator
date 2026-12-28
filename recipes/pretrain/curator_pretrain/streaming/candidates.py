@@ -360,6 +360,7 @@ def enabled(
         log.event(
             "candidate_fallback", backend=selected, rows=rows, limit=limit, gpu_workers=log.settings["gpu_workers"],
             fallback="nemo_lsh" if common else "duckdb",
+            reason="worker_count" if log.settings["gpu_workers"] != 1 else "empty" if rows == 0 else "rows",
         )
         return False
     return True

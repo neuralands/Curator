@@ -418,6 +418,7 @@ def load_config(path: Path, *, check_files: bool = True, require_sources: bool =
                     raise ContractError(f"Expected an object for {key}")
                 config[key] = default | config[key]
     allowed = {
+        "product_execution",
         "automation",
         "streaming", "pipeline_mode", "test_domain", "candidate_backend", "verification_limits", "df_view", "release_approval", "diagnostic_pauses",
         "schema_version",
@@ -451,6 +452,10 @@ def load_config(path: Path, *, check_files: bool = True, require_sources: bool =
     from curator_pretrain.orchestration.plans import resolve
     resolve(config)
     resolve_streaming(config)
+    if "product_execution" in config:
+        from curator_pretrain.infra.product_schedule import options
+
+        options(config)
     if not config.get("tracking_root") or (require_sources and not config.get("sources")):
         msg = "tracking_root and a non-empty source list are required"
         raise ContractError(msg)

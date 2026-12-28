@@ -9,7 +9,6 @@ from collections import Counter, deque
 from concurrent.futures import ProcessPoolExecutor
 from contextlib import closing, nullcontext
 from functools import partial
-from pathlib import Path
 
 from curator_pretrain.core.artifacts import Snapshot
 from curator_pretrain.core.contracts import ContractError
@@ -219,7 +218,6 @@ def write(
 
     if staged:
         return publication._write(log, snapshot, readers, ranges, logical, decisions, staged)
-    cache = cache or Path(os.environ["CURATOR_F_L2_BODY_DIR"])
     settings = log.settings
     workers = min(workers, max(1, len(os.sched_getaffinity(0)) - 1), settings["open_files"] // 8)
     if workers < 2:
@@ -227,7 +225,7 @@ def write(
     # Per-worker writer budget is retained. The group byte cap bounds queued task descriptors;
     # each worker recovers a single frame at a time and owns its private output snapshot.
     pins = getattr(log, "l2_clean_pins", {})
-    if not pins:
+    if not pins or cache is None:
         return publication._write(log, snapshot, readers, ranges, logical, decisions, staged)
     if workers * (settings["writer_bytes"] + 4 * MAX_FRAME) > settings["host_budget_bytes"]:
         raise ContractError("Insufficient bounded host budget for L2 workers")

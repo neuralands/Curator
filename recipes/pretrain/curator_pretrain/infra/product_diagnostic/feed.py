@@ -1,9 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Round-1 Product CPU feed candidate: worker direct Parquet read, exact JSON length reuse,
-local encode/block-digest, lean Arrow IPC handoff, column-backed C1 probes, and on-demand BodyCache spill.
-
-Strictly restricted to fresh Product diagnostic runs on the pinned control tree.
-"""
+"""Parallel Product Parquet readers with ordered handoff and bounded IPC."""
 
 from __future__ import annotations
 
@@ -18,18 +14,21 @@ import time
 import traceback
 from collections import OrderedDict
 from contextlib import ExitStack, asynccontextmanager
-from functools import wraps
 from pathlib import Path
 from types import SimpleNamespace
+from typing import TYPE_CHECKING
 
 import pyarrow as pa
 import pyarrow.parquet as pq
 
 from curator_pretrain.core.contracts import ContractError, digest
-from curator_pretrain.orchestration.product.plan import Product
-from curator_pretrain.streaming.graph import Engine
-from curator_pretrain.streaming.ledger import BodyCache
 from curator_pretrain.streaming.source import C1, KEYS, Source, _probe, _probe_key, encode, text_table
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterable
+
+    from curator_pretrain.infra.feed_waves import Waves
+    from curator_pretrain.streaming.graph import Engine
 
 _WORKERS: OrderedDict[str, Source] = OrderedDict()
 _REJECTED_SCHEMA = pa.schema(
@@ -79,7 +78,8 @@ def _measure_row_json(row: dict, policy: dict) -> tuple[str, int]:
     # ensure_ascii=True produces pure ASCII, so len(encoded) == len(encoded.encode("utf-8")).
     size = len(encoded)
     if size > policy["max_record_bytes"]:
-        raise ContractError("Decoded Parquet record exceeds reader.max_record_bytes; no partial L1 is published")
+        msg = "Decoded Parquet record exceeds reader.max_record_bytes; no partial L1 is published"
+        raise ContractError(msg)
     return encoded, size
 
 
@@ -123,7 +123,7 @@ def _get_worker_reader(spec: dict) -> Source:
     return reader
 
 
-def _iter_sized_parquet_frames(reader: Source, task, batch_rows: int, decoded_limit: int):
+def _iter_sized_parquet_frames(reader: Source, task, batch_rows: int, decoded_limit: int, *, native: bool = False):
     """Stream exact raw_batches() frames from a Parquet task with single-pass JSON measurement.
 
     Yields (start, rows, measured_bytes).
@@ -135,10 +135,12 @@ def _iter_sized_parquet_frames(reader: Source, task, batch_rows: int, decoded_li
     from curator_pretrain.stages.s01_normalize.source_readers import ParquetRecordBudget, reject_eval_reference
 
     if len(task.data) != 1:
-        raise ContractError("The provenance adapter reads one complete raw file without column projection")
+        msg = "The provenance adapter reads one complete raw file without column projection"
+        raise ContractError(msg)
     path = Path(task.data[0]).resolve(strict=True)
     if raw_layout(path) != ("parquet", None):
-        raise ContractError(f"Direct worker reader requires uncompressed Parquet: {path}")
+        msg = f"Direct worker reader requires uncompressed Parquet: {path}"
+        raise ContractError(msg)
 
     norm_reader = reader.reader
     if not hasattr(norm_reader, "_source_file_index"):
@@ -148,7 +150,8 @@ def _iter_sized_parquet_frames(reader: Source, task, batch_rows: int, decoded_li
         }
     inventory = norm_reader._source_file_index
     if path not in inventory:
-        raise ContractError("Reader task is outside the sealed raw source inventory")
+        msg = "Reader task is outside the sealed raw source inventory"
+        raise ContractError(msg)
     item = inventory[path]
 
     non_doc = False
@@ -171,7 +174,10 @@ def _iter_sized_parquet_frames(reader: Source, task, batch_rows: int, decoded_li
             groups = range(parquet.num_row_groups) if row_groups is None else row_groups
             expected_rows = sum(parquet.metadata.row_group(i).num_rows for i in groups)
             for group in groups:
+                # Only the base-10 row index changes within a group. Keep the exact stdlib
+                # escaping, separators, field order and byte accounting for the envelope.
                 index = 0
+                overhead = None
                 for arrow_batch in ParquetReaderStage.iter_file_batches(
                     parquet,
                     batch_size=budget.batch_rows(norm_reader.batch_rows),
@@ -182,9 +188,8 @@ def _iter_sized_parquet_frames(reader: Source, task, batch_rows: int, decoded_li
                         _, row_len = _measure_row_json(row, policy)
                         budget.decoded_bytes += row_len
                         if budget.enforce_file_budget and budget.decoded_bytes > policy["max_decoded_bytes"]:
-                            raise ContractError(
-                                "Expanded Parquet record payloads exceed reader.max_decoded_bytes; no partial L1 is published"
-                            )
+                            msg = "Expanded Parquet record payloads exceed reader.max_decoded_bytes; no partial L1 is published"
+                            raise ContractError(msg)
                         locator = {
                             "file_order": item["file_order"],
                             "file": item["name"],
@@ -192,11 +197,15 @@ def _iter_sized_parquet_frames(reader: Source, task, batch_rows: int, decoded_li
                             "row_index": index,
                         }
                         index += 1
-                        measured = _envelope_json_bytes(locator, row_len, None)
+                        if native:
+                            if overhead is None:
+                                overhead = _envelope_json_bytes(locator, 0) - 1  # index starts at 0
+                            measured = overhead + row_len + len(str(locator["row_index"]))
+                        else:
+                            measured = _envelope_json_bytes(locator, row_len, None)
                         if measured > decoded_limit:
-                            raise ContractError(
-                                "A raw record exceeds the batch byte budget; repair its source contract or resources"
-                            )
+                            msg = "A raw record exceeds the batch byte budget; repair its source contract or resources"
+                            raise ContractError(msg)
                         if batch and (len(batch) >= batch_rows or size + measured > decoded_limit):
                             yield start, batch, size
                             start += len(batch)
@@ -211,7 +220,8 @@ def _iter_sized_parquet_frames(reader: Source, task, batch_rows: int, decoded_li
                 yield start, batch, size
                 start += len(batch)
         if start != expected_rows:
-            raise ContractError(f"Unexpected Parquet EOF in {path}/{task._metadata.get('project_output_order')}")
+            msg = f"Unexpected Parquet EOF in {path}/{task._metadata.get('project_output_order')}"
+            raise ContractError(msg)
         norm_reader._raw_statistics = {
             "file_order": item["file_order"],
             "decoded_payload_bytes": budget.decoded_bytes,
@@ -249,11 +259,12 @@ def _build_frame_packet(
     if original:
         clean, baseline, rejected = reader.transform(span, original)
         if len(clean) + len(rejected) != len(original) or len(original) != span[2]:
-            raise ValueError("CPU worker changed occurrence coverage")
+            msg = "CPU worker changed occurrence coverage"
+            raise ValueError(msg)
     else:
         clean, baseline, rejected = [], [], []
 
-    clean_pin = None
+    clean_pin = baseline_pin = None
     clean_table = None
     if spill_body:
         payload = encode([clean, baseline])
@@ -263,10 +274,12 @@ def _build_frame_packet(
     else:
         from curator_pretrain.infra.frame_digest import measure_body
 
-        if os.environ.get("CURATOR_F_L2_BODY_DIR"):
+        if spec.get("storage") is not None:
             from .body_cache import capture
 
-            encoded_cache_bytes, block, clean_pin, clean_table = capture(clean, baseline, return_table=True)
+            encoded_cache_bytes, block, clean_pin, baseline_pin, clean_table = capture(
+                clean, baseline, spec["storage"]
+            )
         else:
             encoded_cache_bytes, block = measure_body(clean, baseline)
         cached_payload = None
@@ -339,6 +352,12 @@ def _build_frame_packet(
         schema=_REJECTED_SCHEMA,
     )
 
+    compact = spec.get("native_batches", False) and bool(clean)
+    if compact:
+        from curator_pretrain.infra.feed_columns import pack_text
+
+        clean_text = pack_text(clean_keys, clean_text, probe_domains)
+        probe_domains = None
     blobs = {
         "clean_text": _pack_table(clean_text),
         "baseline_text": _pack_table(baseline_text),
@@ -353,7 +372,9 @@ def _build_frame_packet(
     return {
         "span": span,
         "block": block,
+        "compact_text": compact,
         "clean_pin": clean_pin,
+        "baseline_pin": baseline_pin,
         "rejected_sha256": rejected_sha256,
         "encoded_cache_bytes": encoded_cache_bytes,
         "measured_bytes": measured_bytes,
@@ -377,7 +398,9 @@ def _frames(task_key, task, spec, spill_body):
     reader = _get_worker_reader(spec)
     reader.tasks = {task_key: task}
     limit = min(spec["settings"]["ready_bytes"], spec["config"]["execution"]["batch_decoded_bytes"])
-    gen = _iter_sized_parquet_frames(reader, task, spec["options"]["batch_rows"], limit)
+    gen = _iter_sized_parquet_frames(
+        reader, task, spec["options"]["batch_rows"], limit, native=spec.get("native_batches", False)
+    )
     try:
         while True:
             t0 = time.monotonic()
@@ -394,7 +417,8 @@ def _frames(task_key, task, spec, spill_body):
             del rows
             size = packet["ipc_bytes"] + len(packet["body_payload"] or b"")
             if size > spec["ipc_limit"]:
-                raise ContractError(f"Direct feed packet exceeds reserved transport bytes: {size}")
+                msg = f"Direct feed packet exceeds reserved transport bytes: {size}"
+                raise ContractError(msg)
             yield packet
             del packet
     finally:
@@ -411,7 +435,8 @@ def _serve(pipe):
                 break
             if command != "next":
                 if frames is not None:
-                    raise RuntimeError("unfinished feed task")
+                    msg = "unfinished feed task"
+                    raise RuntimeError(msg)
                 frames = _frames(*command)
             try:
                 packet = next(frames)
@@ -436,17 +461,16 @@ def _probe_from_columns(log, devices, key, sid, text_tbl: pa.Table, domain_tbl: 
     """Column-backed equivalent of source._probe() without requiring BodyCache.recover()."""
     import pyarrow.compute as pc
 
-    domain_values = domain_tbl["domain"].to_pylist()
-    by_domain: dict[str, list[int]] = {}
-    for i, domain in enumerate(domain_values):
-        by_domain.setdefault(domain, []).append(i)
+    from curator_pretrain.infra.feed_columns import domain_groups
+
+    by_domain = domain_groups(domain_tbl)
     scopes = {domain: policies[domain] for domain in by_domain}
     single_domain = len(by_domain) == 1
 
     def write(folder):
         def requests():
             for domain, indices in sorted(by_domain.items()):
-                sub = text_tbl if single_domain else text_tbl.take(pa.array(indices, pa.int64()))
+                sub = text_tbl if single_domain else text_tbl.take(indices)
                 yield (
                     sub,
                     {
@@ -462,7 +486,8 @@ def _probe_from_columns(log, devices, key, sid, text_tbl: pa.Table, domain_tbl: 
         for table, domain, result in devices.map_batches("c1", requests()):
             possible = result["possible"]
             if possible.null_count or not result["trace_record_id"].equals(table["trace_record_id"]):
-                raise ContractError("C1 changed occurrence order or returned a missing bit")
+                msg = "C1 changed occurrence order or returned a missing bit"
+                raise ContractError(msg)
             columns.append(
                 pa.Table.from_arrays(
                     [
@@ -526,7 +551,7 @@ def _stage_prepared(reader: Source, packet: dict, devices, policies: dict):
     block = packet["block"]
     blobs = packet["blobs"]
     clean_text = _unpack_table(blobs["clean_text"])
-    baseline_text = clean_text if packet["same_baseline"] else _unpack_table(blobs["baseline_text"])
+    baseline_text = _unpack_table(blobs["baseline_text"])
     fields = _unpack_table(blobs["fields"])
     probe_domains = _unpack_table(blobs["probe_domains"])
     clean_keys = _unpack_table(blobs["clean_keys"])
@@ -535,6 +560,13 @@ def _stage_prepared(reader: Source, packet: dict, devices, policies: dict):
     blobs.clear()
 
     log = reader.log
+    if packet["compact_text"]:
+        from curator_pretrain.infra.feed_columns import restore_text
+
+        clean_text, probe_domains = restore_text(clean_keys, clean_text)
+        log.count(feed_native_frames=1, feed_native_rows=packet["clean_rows"])
+    if packet["same_baseline"]:
+        baseline_text = clean_text
     log.count(
         body_utf8_bytes=packet["utf8_bytes"],
         encoded_cache_bytes=packet["encoded_cache_bytes"],
@@ -549,15 +581,21 @@ def _stage_prepared(reader: Source, packet: dict, devices, policies: dict):
     )
 
     reader.frames[block] = span
+    if getattr(reader, "shared_bodies", None) is not None:
+        reader.shared_bodies.bind(reader.sid, block, packet["clean_pin"], packet["baseline_pin"])
+        if packet["clean_rows"] and not packet["clean_pin"]:
+            log.count(shared_body_uncached_frames=1)
     if packet.get("clean_pin") is not None:
         pin = packet["clean_pin"]
         if pin["block"] != block or pin["rows"] != packet["clean_rows"]:
-            raise ValueError("Clean cache receipt is detached from frame")
+            msg = "Clean cache receipt is detached from frame"
+            raise ValueError(msg)
         with log.lock:
             if not hasattr(log, "l2_clean_pins"):
                 log.l2_clean_pins = {}
             if log.l2_clean_pins.setdefault(block, pin) != pin:
-                raise ValueError("Conflicting clean cache receipts")
+                msg = "Conflicting clean cache receipts"
+                raise ValueError(msg)
     if clean_text is not None:
         reader.cache.remember((block, 0), clean_text)
     if baseline_text is not None:
@@ -615,7 +653,8 @@ def _stage_prepared(reader: Source, packet: dict, devices, policies: dict):
 
             with log.lock:
                 if (reader.sid, block) in log.prekeys:
-                    raise ContractError("Repeated prepared occurrence batch")
+                    msg = "Repeated prepared occurrence batch"
+                    raise ContractError(msg)
                 log.prekeys[reader.sid, block] = log.key_writer.submit(early_keys)
         log.event(
             "range_dispatched",
@@ -633,11 +672,10 @@ def _stage_prepared(reader: Source, packet: dict, devices, policies: dict):
     def write(folder):
         log.table(folder, "clean", clean_keys)
         if len(domains) > 1:
-            by_domain: dict[str, list[int]] = {}
-            for position, domain in enumerate(clean_keys["domain"].to_pylist()):
-                by_domain.setdefault(domain, []).append(position)
-            offsets = [by_domain[d] for d in sorted(by_domain)]
-            positions = pa.array([pos for group in offsets for pos in group], pa.int64())
+            from curator_pretrain.infra.feed_columns import domain_groups
+
+            offsets = list(domain_groups(clean_keys).values())
+            positions = pa.concat_arrays(offsets)
             log.table(
                 folder,
                 "routes",
@@ -650,16 +688,16 @@ def _stage_prepared(reader: Source, packet: dict, devices, policies: dict):
             bkeys = baseline_keys
         log.table(folder, "baseline", bkeys)
         log.table(folder, "rejected", rejected_table)
-        return dict(
-            raw=packet["raw_rows"],
-            clean=packet["clean_rows"],
-            baseline=packet["baseline_rows"],
-            rejected=packet["rejected_rows"],
-            max_record_utf8_bytes=packet["max_record_utf8_bytes"],
-            domains=domains,
-            probe_policy=probe_policy,
-            errors=packet["errors"],
-        )
+        return {
+            "raw": packet["raw_rows"],
+            "clean": packet["clean_rows"],
+            "baseline": packet["baseline_rows"],
+            "rejected": packet["rejected_rows"],
+            "max_record_utf8_bytes": packet["max_record_utf8_bytes"],
+            "domains": domains,
+            "probe_policy": probe_policy,
+            "errors": packet["errors"],
+        }
 
     part = log.build("range", key, write)
     reader.range_blocks[part] = block
@@ -683,10 +721,12 @@ class _FeedActor:
         try:
             self.pipe.send(command)
             if not self.pipe.poll(self.timeout):
-                raise TimeoutError(f"{self.proc.name} did not return a frame")
+                msg = f"{self.proc.name} did not return a frame"
+                raise TimeoutError(msg)
             kind, value = self.pipe.recv()
         except (EOFError, OSError) as exc:
-            raise RuntimeError(f"{self.proc.name} lost, exit={self.proc.exitcode}") from exc
+            msg = f"{self.proc.name} lost, exit={self.proc.exitcode}"
+            raise RuntimeError(msg) from exc
         if kind == "error":
             raise RuntimeError(value)
         return kind, value
@@ -696,6 +736,8 @@ class _FeedPool:
     def __init__(self, workers, timeout):
         self.actors = []
         self.available = asyncio.Queue()
+        self.lease = asyncio.Lock()
+        self.failed = False
         try:
             for i in range(workers):
                 actor = _FeedActor(mp.get_context("spawn"), i, timeout)
@@ -705,7 +747,15 @@ class _FeedPool:
             self.close()
             raise
 
+    async def acquire(self) -> _FeedActor:
+        # asyncio.Queue alone permits later tasks to overtake a waiting frontier.
+        async with self.lease:
+            return await self.available.get()
+
     def abort(self):
+        if self.failed:
+            return
+        self.failed = True
         # Product drains sibling source tasks after failure. Wake any source
         # queued for a lease, including a source which registers after the loss.
         loop = asyncio.get_running_loop()
@@ -714,7 +764,8 @@ class _FeedPool:
         class FailedLease:
             def pull(self, command):
                 loop.call_soon_threadsafe(available.put_nowait, self)
-                raise RuntimeError("shared feed worker pool failed")
+                msg = "shared feed worker pool failed"
+                raise RuntimeError(msg)
 
         available.put_nowait(FailedLease())
         for actor in self.actors:
@@ -759,7 +810,8 @@ async def _frame_credit(engine, reserve):
 def _admit(engine, packet):
     count = packet["span"][2]
     if count != packet["raw_rows"] or count < 0 or engine.raw_count + count > engine.pipeline.max_records:
-        raise ContractError("Declared candidate record admission quota exceeded")
+        msg = "Declared candidate record admission quota exceeded"
+        raise ContractError(msg)
     engine.raw_count += count
 
 
@@ -774,14 +826,15 @@ def _all_parquet_tasks(reader: Source) -> bool:
     return True
 
 
-async def _read_direct(self, reader, pool, spec, spill_body_cache):
+async def _read_direct(
+    self: Engine, reader: Source, pool: _FeedPool, spec: dict, tasks: Iterable[tuple], sequence: int, gate: Waves
+) -> list[Path]:
     loop = asyncio.get_running_loop()
     sid = reader.sid
     # Each task owns a reader process until verified EOF. A later task can stage
     # at most one prefetch window of receipts ahead of the ordered source frontier.
-    tasks = iter(enumerate(reader.tasks.items()))
+    tasks = iter(enumerate(tasks))
     frontier = 0
-    sequence = 0
     changed = asyncio.Condition()
     parts = []
     checkpoints = []
@@ -796,8 +849,8 @@ async def _read_direct(self, reader, pool, spec, spill_body_cache):
         async with changed:
             while frontier in staged:
                 ready = staged[frontier]
-                for part in ready:
-                    self.dispatch_range(reader, sequence, part)
+                for part, charge in ready:
+                    await gate.dispatch(self, reader, sequence, part, charge)
                     parts.append(part)
                     sequence += 1
                 ready.clear()
@@ -805,15 +858,17 @@ async def _read_direct(self, reader, pool, spec, spill_body_cache):
                     break
                 key, count, file_parts = closed.pop(frontier)
                 reader.eof[key] = count
-                checkpoints.append(self.schedule(self.call("commit", reader.checkpoint, key, file_parts)))
+                checkpoint = self.schedule(self.call("commit", reader.checkpoint, key, file_parts))
+                checkpoints.append(checkpoint)
+                gate.checkpoint(checkpoint)
                 del staged[frontier]
                 frontier += 1
             changed.notify_all()
 
     async def process(index, key, task):
-        actor = await pool.available.get()
+        actor = await pool.acquire()
         self.log.count(read_tasks=1, planned_read_bytes=int(task._metadata.get("task_weight") or 0))
-        command = (key, task, spec, spill_body_cache)
+        command = (key, task, spec, False)
         staged[index] = []
         file_parts = []
         while True:
@@ -837,10 +892,11 @@ async def _read_direct(self, reader, pool, spec, spill_body_cache):
                 )
                 self.log.count(read_packages=1, input_ranges=1, p0_feed_raw_envelope_bytes=packet["measured_bytes"])
                 part = await self.call("transform", _stage_prepared, reader, packet, self.devices, self.policies)
+                charge = packet["measured_bytes"]
                 del packet
-                staged[index].append(part)
-                file_parts.append(part)
-                await flush()
+            staged[index].append((part, charge))
+            file_parts.append(part)
+            await flush()
         pool.available.put_nowait(actor)
 
     try:
@@ -865,7 +921,8 @@ async def _read_direct(self, reader, pool, spec, spill_body_cache):
                     future.result()
                 active = pending
         if frontier != launched or staged or closed:
-            raise ContractError(f"Direct feed closed before ordered EOF for {sid}")
+            msg = f"Direct feed closed before ordered EOF for {sid}"
+            raise ContractError(msg)
         self.checkpoints.extend(checkpoints)
         return parts
     except BaseException:
@@ -878,137 +935,106 @@ async def _read_direct(self, reader, pool, spec, spill_body_cache):
             await asyncio.gather(*active, return_exceptions=True)
 
 
-def install(*, spill_body_cache: bool | None = None):
-    """Install Round-1 direct CPU feed candidate for fresh Product diagnostic runs."""
-    if spill_body_cache is None:
-        spill_body_cache = os.environ.get("CURATOR_F_SPILL_BODY", "0") == "1"
+class FeedSession:
+    """One pool, one body budget and one ordered wave plan per Product run."""
 
-    state = SimpleNamespace(pool=None, remaining=set(), field_bytes=0, spill_body_cache=spill_body_cache)
-    original_cache_init = BodyCache.__init__
-    original_init = Product.__init__
-    original_prepare = Product.prepare
-    original_read = Engine.read
+    def __init__(self, engine: Engine) -> None:
+        self.engine = engine
+        self.log = engine.log
+        self.plan = self.log.schedule_plan
+        self.remaining = set()
+        self.pool = None
+        self.bodies = None
+        self.waves = None
 
-    def close():
-        if state.pool is not None:
-            state.pool.close()
-            state.pool = None
+    def start(self, sources: Iterable[dict]) -> None:
+        from curator_pretrain.infra.feed_waves import Waves
 
-    @wraps(original_cache_init)
-    def cache_init(self, log):
-        original_cache_init(self, log)
-        if (
-            log.run.config.get("pipeline_mode") == "product"
-            and log.run.config["evaluation"]["mode"] == "diagnostic"
-            and not log.run.resuming
-        ):
-            # When 101 GB encoded JSON payloads are not cached in RAM, dedicate nearly all
-            # memory_bytes to Arrow projections (leaving bounded headroom for any rare replay).
-            reserve = min(1 << 30, log.settings["memory_bytes"] // 4)
-            self.column_limit = max(self.column_limit, log.settings["memory_bytes"] - reserve)
-            log.event(
-                "p0_feed_projection_cache",
-                limit=self.column_limit,
-                body_limit=log.settings["memory_bytes"] - self.column_limit,
-                spill_body_cache=spill_body_cache,
-            )
+        from .body_cache import SharedBodies, Storage
 
-    @wraps(original_init)
-    def init(self, *args, **kw):
-        original_init(self, *args, **kw)
-        if self.pipeline.resuming or self.pipeline.config["evaluation"]["mode"] != "diagnostic":
-            raise ValueError("Feed candidate is restricted to fresh diagnostics")
-        cpus = min(len(os.sched_getaffinity(0)), self.opts["ray_cpus"])
-        default_workers = min(3, self.opts["transform_workers"], cpus // 3)
-        req = os.environ.get("CURATOR_F_WORKERS")
-        workers = int(req) if req else default_workers
-        # Reserve cores for GPU service and coordinator/verification work.
-        # The existing host budget and active frame credits still apply.
-        reserve = 1 if os.environ.get("CURATOR_F_FEED_DENSE") == "1" else 2
-        available_feed = (
-            max(1, cpus - max(1, self.opts["gpu_workers"]))
-            if os.environ.get("CURATOR_F_FEED_DENSE") == "1"
-            else max(1, cpus - max(reserve + 1, self.opts["gpu_workers"] + reserve))
-        )
-        workers = min(
-            workers,
-            self.opts["transform_workers"],
-            available_feed,
-            self.opts["open_files"],
-            self.opts["prefetch_depth"],
-            self.opts["ready_batches"],
-        )
-        decoded = self.pipeline.config["execution"]["batch_decoded_bytes"]
-        # Reserve process overhead, single-frame working buffers, and prefilled field projections.
-        state.field_bytes = min(4 << 20, decoded // 16)
-        state.worker_reserved = workers * ((1 << 30) + 12 * decoded + (128 << 20))
-        extra = state.worker_reserved + 3 * self.opts["ready_batches"] * state.field_bytes
-        if workers < 2 or extra > self.log.global_fuzzy_headroom:
-            raise ValueError("insufficient reserved CPU or memory for the requested diagnostic")
-        self.log.global_fuzzy_headroom -= extra
-        state.remaining = {s["source_id"] for s in self.pipeline.config["sources"]}
-        state.ipc_limit = 3 * decoded
-        state.pool = _FeedPool(workers, self.opts["stall_timeout_s"])
-        self.stack.callback(close)
+        self.remaining = {s["source_id"] for s in sources}
+        if not self.remaining:
+            return
+        self.waves = Waves(self.remaining, self.log)
+        engine = self.engine
+        opts = engine.opts
+        self.log.global_fuzzy_headroom -= self.plan.feed_reserved_bytes + self.plan.projection_reserved_bytes
+        if self.plan.cache_bytes:
+            self.log.body_root = self.log.temp / "shared-body"
+            self.log.body_root.mkdir(mode=0o700)
+            reserve = opts["free_reserve_bytes"] + opts["reducer_workers"] * opts["reducer_spill_bytes"]
+            self.bodies = SharedBodies(self.log, Storage(self.log.body_root, self.plan.cache_bytes, reserve))
+            engine.cache.column_limit = opts["memory_bytes"] - min(1 << 30, opts["memory_bytes"] // 4)
         self.log.event(
             "p0_feed_pool",
-            workers=workers,
-            max_inflight=workers,
-            ipc_limit_per_worker=state.ipc_limit,
-            reserved_bytes=extra,
-            spill_body_cache=spill_body_cache,
-            field_bytes=state.field_bytes,
+            workers=self.plan.feed_workers,
+            reserved_bytes=self.plan.feed_reserved_bytes,
+            cache_bytes=self.plan.cache_bytes,
         )
+        self.pool = _FeedPool(self.plan.feed_workers, opts["stall_timeout_s"])
+        engine.stack.callback(self.pool.close)
 
-    @wraps(original_prepare)
-    async def prepare(self, sid):
-        try:
-            return await original_prepare(self, sid)
-        finally:
-            state.remaining.discard(sid)
-            if not state.remaining:
-                if state.pool is not None:
-                    close()
-                    self.log.p0_feed_drained = True
-                    from concurrent.futures import ThreadPoolExecutor
+    def abort(self, error: BaseException) -> None:
+        self.waves.abort(error)
+        if self.pool is not None:
+            self.pool.abort()
 
-                    self.log.p0_range_checks = self.stack.enter_context(
-                        ThreadPoolExecutor(max_workers=8, thread_name_prefix="late-range-check")
-                    )
-                    self.log.global_fuzzy_headroom += state.worker_reserved
-                    self.log.event("p0_feed_worker_memory_released", bytes=state.worker_reserved)
-                    from .material_labels import feed_drained
+    def done(self, sid: str) -> None:
+        self.remaining.remove(sid)
+        if self.remaining or self.pool is None:
+            return
+        self.pool.close()
+        self.pool = None
+        self.log.p0_feed_drained = True
+        self.log.global_fuzzy_headroom += self.plan.feed_reserved_bytes
+        self.log.event("p0_feed_worker_memory_released", bytes=self.plan.feed_reserved_bytes)
+        store = self.log.run.store
+        late = getattr(store, "stream_raw_late_verifier", None)
+        if late is not None:
+            store.stream_raw_verifier = late
+        pool = getattr(self.log.run, "private_material_pool", None)
+        if pool is not None:
+            pool.expand(self.log)
 
-                    feed_drained(self.log)
-                store = self.log.run.store
-                late = getattr(store, "stream_raw_late_verifier", None)
-                if late is not None:
-                    store.stream_raw_verifier = late
-                    self.log.event("p0_feed_drained_raw_audit_expanded")
+    async def read(self, reader: Source, native: Callable) -> list[Path]:
+        from curator_pretrain.infra.feed_waves import describe_tasks
 
-    @wraps(original_read)
-    async def direct_read(self, reader: Source):
-        if state.pool is None or reader.sid not in state.remaining or not _all_parquet_tasks(reader):
-            return await original_read(self, reader)
-
-        pool = state.pool
-        spec = dict(
-            options=reader.options,
-            profile=reader.profile,
-            layout=reader.layout,
-            priority=reader.priority,
-            settings=reader.log.settings,
-            field_bytes=state.field_bytes,
-            ipc_limit=state.ipc_limit,
-            config={
+        engine = self.engine
+        weights = await engine.call("reader", describe_tasks, reader.tasks) if _all_parquet_tasks(reader) else None
+        pieces = await self.waves.register(reader.sid, weights)
+        if pieces is None:
+            return await native(reader)
+        reader.shared_bodies = self.bodies
+        decoded = min(engine.opts["ready_bytes"], engine.pipeline.config["execution"]["batch_decoded_bytes"])
+        spec = {
+            "options": reader.options,
+            "profile": reader.profile,
+            "layout": reader.layout,
+            "priority": reader.priority,
+            "settings": reader.log.settings,
+            "field_bytes": min(4 << 20, decoded // 16),
+            "ipc_limit": 3 * decoded,
+            "storage": self.bodies.storage if self.bodies else None,
+            "native_batches": self.plan.request.native_batches,
+            "config": {
                 k: reader.log.run.config[k]
                 for k in ("pipeline_mode", "domain_hooks", "test_domain", "df_view", "execution")
                 if k in reader.log.run.config
             },
-        )
-        return await _read_direct(self, reader, pool, spec, spill_body_cache)
+        }
+        from itertools import islice
 
-    BodyCache.__init__ = cache_init
-    Product.__init__ = init
-    Product.prepare = prepare
-    Engine.read = direct_read
+        tasks = iter(reader.tasks.items())
+        parts = []
+        for wave, count in pieces:
+            await self.waves.enter(wave)
+            parts.extend(
+                await _read_direct(engine, reader, self.pool, spec, islice(tasks, count), len(parts), self.waves)
+            )
+            self.waves.finish(reader.sid)
+        if next(tasks, None) is not None:
+            msg = "Feed wave plan did not cover all source tasks"
+            raise ContractError(msg)
+        if not self.waves.active:
+            await self.waves.drained()
+        return parts

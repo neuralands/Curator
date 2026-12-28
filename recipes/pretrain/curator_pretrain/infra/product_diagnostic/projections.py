@@ -2,12 +2,9 @@
 """Diagnostic-only bounded reuse of immutable text and verifier field projections."""
 
 import json
-from functools import wraps
 
 import pyarrow as pa
 
-from curator_pretrain.infra import fuzzy_pool
-from curator_pretrain.streaming import verification
 from curator_pretrain.streaming.ledger import BodyCache
 from curator_pretrain.streaming.source import encode, text_table
 
@@ -66,7 +63,10 @@ class VerificationReader:
                 cache.columns.move_to_end(fields_key)
                 self.log.count(p0_verify_projection_hits=1)
                 return (VerificationRows(table, fields),)
-        clean = self.reader.recover(block)[0]
+        shared = getattr(self.reader, "shared_bodies", None)
+        clean = shared.verification_rows(self.reader.sid, block) if shared is not None else None
+        if clean is None:
+            clean = self.reader.recover(block)[0]
         try:
             fields = verification_fields(clean, self.names)
         except (ValueError, TypeError):
@@ -98,41 +98,3 @@ def projected_readers(log, readers):
         else reader
         for sid, reader in readers.items()
     }
-
-
-def install(column_fraction=2):
-    original_init = BodyCache.__init__
-
-    @wraps(original_init)
-    def init(self, log):
-        original_init(self, log)
-        if (
-            log.run.config.get("pipeline_mode") != "product"
-            or log.run.config["evaluation"]["mode"] != "diagnostic"
-            or log.run.resuming
-        ):
-            raise ValueError("cache candidate is restricted to fresh Product diagnostics")
-        self.column_limit = log.settings["memory_bytes"] // column_fraction
-        log.event(
-            "p0_projection_cache", limit=self.column_limit, body_limit=log.settings["memory_bytes"] - self.column_limit
-        )
-
-    BodyCache.__init__ = init
-
-    initial = fuzzy_pool.verify_initial
-
-    @wraps(initial)
-    def verify_initial(log, db, readers, folder, domain):
-        return initial(log, db, projected_readers(log, readers), folder, domain)
-
-    fuzzy_pool.verify_initial = verify_initial
-
-    original = verification.verify
-
-    @wraps(original)
-    def verify(log, db, readers, folder, *, final=False):
-        if final:
-            readers = projected_readers(log, readers)
-        return original(log, db, readers, folder, final=final)
-
-    verification.verify = verify

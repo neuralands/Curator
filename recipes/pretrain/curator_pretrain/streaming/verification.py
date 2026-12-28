@@ -251,7 +251,8 @@ def recheck(log, db, readers, folder):
     db.execute("CREATE TEMP VIEW verification_input AS SELECT * FROM eligible_inputs")
     import os
 
-    if os.environ.get("CURATOR_P0_FUZZY_FINAL_POOL") == "1":
+    schedule = getattr(log, "schedule_plan", None)
+    if os.environ.get("CURATOR_P0_FUZZY_FINAL_POOL") == "1" or (schedule and schedule.request.fuzzy_pool):
         from curator_pretrain.infra.fuzzy_pool import verify_final
 
         verify_final(log, db, readers, folder)

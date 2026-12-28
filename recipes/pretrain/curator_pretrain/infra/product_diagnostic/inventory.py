@@ -36,7 +36,7 @@ def _parallel_ordered(items, fn, workers=6):
             yield pending.popleft().result()
 
 
-def inventory(snapshot, metadata, *, receipts=None):
+def inventory(snapshot, metadata, *, receipts=None, workers=6):
     import pyarrow.parquet as pq
 
     from curator_pretrain.infra.route_index import route_inventory
@@ -61,7 +61,7 @@ def inventory(snapshot, metadata, *, receipts=None):
         return item
 
     files = (p for p in sorted(snapshot.work.rglob("*")) if p.is_file())
-    result = list(_parallel_ordered(files, one))
+    result = list(_parallel_ordered(files, one, workers))
     with (snapshot.work / "files.jsonl").open("xb") as f:
         for item in result:
             f.write(canonical_json(item) + b"\n")
@@ -119,7 +119,7 @@ def publish_verified_copy(source, out, items):
 class PipelinedCopy:
     """Bounded asynchronous copy of closed private shards; commit requires all original audits."""
 
-    def __init__(self, source, out, workers=4):
+    def __init__(self, source: Path, out: Path, workers: int = 4) -> None:
         self.source = source
         self.out = out
         self.workers = workers

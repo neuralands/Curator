@@ -144,6 +144,7 @@ def source_df(log, devices, source, policy, baseline, bloom_ref, *, prefetched=(
             elif enabled(log, lambda: db.sql("SELECT count(*) FROM pairs").fetchone()[0], limit=DF_ROWS):
                 grouped(log,db,folder/"counts.parquet","pairs",dict(local=int(local)),"SELECT hash,ordinal FROM pairs")
             else:
+                log.event("candidate_execution", operator="pairs", actual_backend="duckdb")
                 output(db, folder / "counts.parquet", f"""
                     SELECT hash, count(*) FILTER (ordinal<{int(local)}) AS local_df,
                            count(*) AS contribution
@@ -185,6 +186,7 @@ def fold_counts(log, receipts):
             elif enabled(log, lambda: db.sql("SELECT count(*) FROM contributions").fetchone()[0], limit=DF_ROWS):
                 grouped(log,db,dst/"counts.parquet","fold",{},f"SELECT hash,contribution,cast({support} AS BIGINT) AS support FROM contributions")
             else:
+                log.event("candidate_execution", operator="fold", actual_backend="duckdb")
                 output(db, dst / "counts.parquet", f"""SELECT hash,sum(contribution)::BIGINT AS contribution,
                     sum({support})::BIGINT AS support FROM contributions
                     WHERE contribution>0 GROUP BY hash ORDER BY hash""")
@@ -230,6 +232,7 @@ def global_df(log, policy, required, sources, bloom_ref, folded=None):
                     db.execute("DROP VIEW reduced")
                     partial.unlink()
                 else:
+                    log.event("candidate_execution", operator="fold", actual_backend="duckdb")
                     output(db, folder / "global.parquet", """SELECT hash,sum(contribution)::BIGINT AS docs,
                         count(*) AS sources FROM counts WHERE contribution>0 GROUP BY hash ORDER BY hash""")
             view(db, "totals", [folder / "global.parquet"])

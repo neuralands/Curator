@@ -222,7 +222,7 @@ def audit_target(folder, target, item, manifest, verified):
             raise ContractError("Per-file labels differ from their actual file, artifact, row IDs or label values")
 
 
-def audit(snapshot, metadata, inventory, *, pool=None):
+def audit(snapshot, metadata, inventory, *, pool=None, workers: int | None = None):
     """Independently hash all sealed files and run the original label validator per file.
 
     The original global ordered index schema and exact sidecar coverage are validated first;
@@ -236,7 +236,7 @@ def audit(snapshot, metadata, inventory, *, pool=None):
         raise ContractError("Parallel audit is restricted to the private L2 rehearsal")
     if metadata.get("file_label_schema_version") != labels.SCHEMA:
         raise ContractError("Missing current file-label schema")
-    workers = min(11, max(1, len(os.sched_getaffinity(0)) - 1))
+    workers = workers or min(11, max(1, len(os.sched_getaffinity(0)) - 1))
     with ThreadPoolExecutor(max_workers=min(4, workers)) as digest_pool:
         pending = deque()
         for item in inventory:

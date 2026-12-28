@@ -112,6 +112,9 @@ def install(log, stack, cpus):
     ):
         return
     workers = min(4, max(1, cpus // 3), log.settings["open_files"] // 2)
+    schedule = getattr(log, "schedule_plan", None)
+    if schedule:
+        workers = min(workers, schedule.check_workers)
     if workers < 2:
         return
     store = log.run.store
@@ -121,6 +124,8 @@ def install(log, stack, cpus):
     stack.callback(delattr, store, "stream_raw_verifier")
     if os.environ.get("CURATOR_P0_RAW_AUDIT_LATE") == "1":
         late_workers = min(8, max(1, cpus - log.settings["gpu_workers"] - 2), log.settings["open_files"] // 4)
+        if schedule:
+            late_workers = min(late_workers, schedule.check_workers)
         if late_workers > workers:
             # The feed driver switches only after all of its CPU processes have
             # returned their final frames. In-flight early audits retain their pool.

@@ -123,7 +123,9 @@ def _vote_partitions(log, db, folder, protection, inputs):
     buckets = min(log.settings["join_max_partitions"], max(1, (rows + target - 1) // target))
     if buckets == 1:
         from .candidates import enabled
-        _decide(db, folder / "votes.parquet", limit, protection, log=log if enabled(log,rows) else None)
+        use_gpu = enabled(log, rows)
+        _decide(db, folder / "votes.parquet", limit, protection, log=log if use_gpu else None)
+        log.event("candidate_execution", operator="vote", actual_backend="cudf" if use_gpu else "duckdb", rows=rows)
         view(db, "votes", [folder / "votes.parquet"])
         return
     root = log.temp / uuid.uuid4().hex
@@ -197,6 +199,8 @@ def _vote_partitions(log, db, folder, protection, inputs):
     results.sort(key=lambda pair: pair[1]["bucket"])
     partitions = [p for p, _ in results]
     index = [row for _, row in results]
+    log.event("candidate_execution", operator="vote", actual_backend="duckdb", rows=rows,
+              partitions=len(results), dispatch="ray" if worker else "driver")
     if sum(row["rows"] for row in index) != rows:
         raise ContractError("Missing or overlapping Build L2 partitions")
     log.table(folder, "partition-index", pa.Table.from_pylist(index))
@@ -215,7 +219,10 @@ def _resolve(log, db, scratch, destination):
     # After >=N steps each path ends at a terminal, a missing node, or a cycle.
     # Inspect only the cycle's own eligibility and minimum, never the incoming tail.
     count = db.execute("SELECT count(*) FROM votes").fetchone()[0]
-    local = count <= log.settings["join_partition_rows"]
+    plan = getattr(log, "schedule_plan", None)
+    local = plan is not None and plan.request.local_join and count <= log.settings["join_partition_rows"]
+    log.event("reconcile_storage", rows=count, threshold=log.settings["join_partition_rows"],
+              storage="duckdb_temp" if local else "parquet")
     if local:
         # DuckDB's configured memory and temporary spill bounds apply to these tables.
         log.event("p0_reconcile_local_temp", rows=count)
@@ -315,11 +322,8 @@ def vote_scope(log, domain, scope, selection, exact, fuzzy, mark):
 def reconcile(log, ranges, logical, exact, fuzzy, marks, votes, readers=None):
     protection = log.run.config["domain_routing"].get("exact_protection", "pending_review")
     def produce(folder):
-        import os
-
-        threads = 1
-        if (os.environ.get("CURATOR_P0_TAIL_PARALLEL") == "1" or os.environ.get("CURATOR_P0_RECONCILE_THREADS") == "1") and log.run.config.get("pipeline_mode") == "product":
-            threads = max(1, min(8, log.global_fuzzy_cpus - 3)) if getattr(log, "p0_feed_drained", False) else max(1, min(6, log.global_fuzzy_cpus - log.settings["gpu_workers"] - 5))
+        plan = getattr(log, "schedule_plan", None)
+        threads = plan.sql_threads if plan else 1
         log.event("p0_reconcile_threads", threads=threads)
         with log.sql(threads=threads) as db:
             def read(name, refs, path):

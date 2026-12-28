@@ -127,6 +127,8 @@ class MainPipeline(NativePipelineIO, NormalizeOperations, CurationOperations, Do
         report = preflight(
             self.config,
             until="normalize" if deferred else until,
+            private_l2=getattr(self, "private_export", None) is not None,
+            resuming=self.resuming,
             input_artifacts=[ref.artifact_id for ref in self.l1_refs],
             raw_artifacts=[ref.artifact_id for ref in self.l0_refs],
         )

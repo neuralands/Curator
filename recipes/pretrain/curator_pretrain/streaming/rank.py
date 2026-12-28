@@ -193,12 +193,15 @@ def seal_logical(log, selection):
 def ranges_for(log, src, parts, side="clean", keys=None, prefixes=None):
     keyed = keys or {}
     parts = sorted(parts)
-    from concurrent.futures import ThreadPoolExecutor
     from curator_pretrain.infra.parallel_checks import checked_map
-    from contextlib import nullcontext
-    shared=getattr(log,"p0_range_checks",None)
-    with (nullcontext(shared) if shared is not None else ThreadPoolExecutor(max_workers=3)) as checks:
-        seals=list(checked_map(checks,log.verify,parts,width=8 if shared is not None else 4))
+
+    def verify_parts(values):
+        shared = getattr(log, "p0_range_checks", None)
+        if shared is None:
+            return [log.verify(value) for value in values]
+        return list(checked_map(shared, log.verify, values, width=log.schedule_plan.check_workers))
+
+    seals = verify_parts(parts)
     if not seals:
         raise ContractError(f"No raw ranges in {src.sid}")
     if hasattr(src, "eof"):
@@ -225,8 +228,7 @@ def ranges_for(log, src, parts, side="clean", keys=None, prefixes=None):
     sequence = sorted(range(len(parts)), key=physical)
     key_seals = []
     if side != "probe":
-        with (nullcontext(shared) if shared is not None else ThreadPoolExecutor(max_workers=3)) as checks:
-            responses=list(checked_map(checks,log.verify,(keyed[parts[i]] for i in sequence),width=8 if shared is not None else 4))
+        responses = verify_parts(keyed[parts[i]] for i in sequence)
         for i,response in zip(sequence,responses,strict=True):
             if (response["metadata"]["parent"] != seals[i]["seal"]
                     or response["metadata"]["rows"] != seals[i]["metadata"][side]

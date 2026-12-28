@@ -35,9 +35,9 @@ def _check_with_context(path, root, read_rows, row_cap, byte_cap, sources, raw, 
     return _check(path)
 
 
-def audit(snapshot, sources, raw, logical, *, pool=None):
+def audit(snapshot, sources, raw, logical, *, pool=None, workers: int | None = None):
     store = snapshot.store
-    workers = min(11, max(1, len(os.sched_getaffinity(0)) - 1))
+    workers = workers or min(11, max(1, len(os.sched_getaffinity(0)) - 1))
     pending = deque()
     with (
         nullcontext(pool)

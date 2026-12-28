@@ -85,4 +85,37 @@ python -m curator_pretrain.infra.product_diagnostic \
 
 入口要求空闲单 GPU 节点、`evaluation.mode=diagnostic`、`automation.cache_mode=off` 和 `streaming.gpu_workers=1`。工作目录与私有 L2 目录都必须是新目录，放在源码树外。显式选择此入口才启用整套候选。生产发布仍由标准 Product 入口及其准入条件负责。
 
-进料进程按 CPU、在途请求和可用内存额度准入，12 核可分配至多 11 个。先按现有模板配置并核对节点的 Ray CPU、容器内存、流式主机预算和磁盘空间。余量不足时诊断停止并报告资源条件。三路和 L2 的事件记录在工作目录中，`gpu.csv` 包含实际采样。入口自带计时包含 Product 内部读取、转换、三路、合流和私有 L2 审计与校验复制。镜像准备和跨轮独立对照应另计。
+诊断启动器在独立子进程内设置实验开关和文件权限。普通 Product 与 Domain Test 继续使用原有发布器。工作目录下的 `progress.jsonl` 记录三路里程碑、正文回放及导出边界，`gpu.csv` 每 200 毫秒采样一次，`result.json` 的 `product_s` 从构造 MainPipeline 计到私有 L2 提交和 Product 返回。外部 L0 镜像复制、准备环境和跨轮逐 ID 比对单列。此导出不能作为训练发布凭据。
+
+### 普通 Product 的分波进料和资源预检
+
+普通流式 Product 可在配置顶层增加以下字段，调用方式仍为 `curator-pretrain run`。以下示例按任务权重分三波。三波共用一个 Product 和一套全局归约。
+
+```json
+{
+  "product_execution": {
+    "parallel_feed": true,
+    "waves": 3,
+    "body_cache_bytes": 120259084288,
+    "native_batches": true,
+    "sql_threads": 4,
+    "check_workers": 3,
+    "local_join": true,
+    "fuzzy_pool": true
+  }
+}
+```
+
+| 选项 | 未配置时的普通入口 | 启用时的范围 |
+| --- | --- | --- |
+| `parallel_feed` | 原读取器 | 新任务并行读取 Parquet，沿用原逐行清洗和分帧，按各来源原顺序提交。恢复任务、混合格式或空来源走原读取器 |
+| `waves` | 1 | 按记录数和 Parquet 未压缩字节量共同估算任务权重。也可保持 1 并指定 `wave_rows` 或 `wave_bytes`，先达到的目标触发下一波。任务本身不再拆分，单任务可能超过目标 |
+| `body_cache_bytes` | 0 | 为所有来源共用的本地临时缓存设置压缩后字节上限。按来源、块、视图和摘要校验。缺块按需重放，损坏的块拒用。写盘和回读量通过 `shared_body_bytes` 和 `shared_body_read_bytes` 统计 |
+| `native_batches` | 关 | 用 PyArrow 列投影复用 ID、版本和域，按原 JSON 字节口径复用定位信息长度 |
+| `sql_threads`、`check_workers` | 1、1 | 仅限制请求并发的连接和校验池。正常路径按阶段和本机配额降档 |
+| `local_join` | 关 | 小分区使用 DuckDB 临时表，超过 `join_partition_rows` 走 Parquet |
+| `fuzzy_pool` | 关 | 仅在支持的全局诊断模式启用多进程核验，历史 Reader 仍保留完整比较。正式入口保留原核验 |
+
+每波结束前等本波键、C1、MinHash 及任务检查点完成。全局代表、跨来源候选、全局 DF、去污决策和合流仍覆盖所有获准来源。每个 Product 只在驱动节点建立一组进料进程和一份缓存，增加 GPU 不会按卡复制。多节点吞吐、逻辑 L2 的历史消费和 L3 成对发布需单独验收。
+
+预检查看 `product_reducer_budget` 及 `product_schedule`。每个 DuckDB 连接分别保留 `reducer_memory_bytes` 和 `reducer_spill_bytes`，总量按 `reducer_workers` 计算。预检会考虑 CPU、文件句柄、解码批量、主存和临时盘，报告实际申请值与降档原因。运行时还会核对 Ray 实际 CPU。进料结束才释放进料进程预算，写入阶段另算，每个并行 Writer 按 `writer_bytes + 4 × 768 MiB` 预留。小配额可退回单路写入。基础窗口或 DuckDB 最低预算不足时拒绝启动。在多卡扩大规模前，先核对真实分支事件、回放、临时盘和容器内存峰值。

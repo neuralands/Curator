@@ -30,7 +30,7 @@ class WriteTests(unittest.TestCase):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.cache = self.root / "cache"
         self.cache.mkdir()
-        self.enterContext(patch.dict("os.environ", {"CURATOR_F_L2_BODY_DIR": str(self.cache)}))
+        storage = body_cache.Storage(self.cache, 16 << 30, 0)
         self.enterContext(patch.object(write.os, "sched_getaffinity", return_value=set(range(3)), create=True))
         self.decision = self.material("decision")
         self.keys = self.material("keys")
@@ -58,7 +58,7 @@ class WriteTests(unittest.TestCase):
                 "text": text,
                 "metadata": {"date": "2024-01-02 03:04:05"},
             }
-            _, block, pin, _ = body_cache.capture([row], [], return_table=True)
+            _, block, pin, _, _ = body_cache.capture([row], [], storage)
             self.rows[block] = row
             self.pins[block] = pin
             key = dict(rid=rid, version=version, source="source", block=block, pos=0)

@@ -395,6 +395,8 @@ def preflight(
     raw_artifacts: list[str] | None = None,
     input_artifacts: list[str] | None = None,
     static_only: bool = False,
+    private_l2: bool = False,
+    resuming: bool = False,
 ) -> dict[str, Any]:
     if until not in STOPS:
         msg = "Unknown preflight stopping boundary"
@@ -478,6 +480,17 @@ def preflight(
         else:
             errors.extend(resource_errors)
             resource_report["product_reducer_budget"] = budget
+            if not resource_errors:
+                from curator_pretrain.infra.product_schedule import plan as schedule_plan
+
+                try:
+                    schedule = schedule_plan(
+                        config, check_host=not static_only, private_l2=private_l2, resuming=resuming, budget=budget
+                    )
+                    resource_report["product_schedule"] = schedule.describe(inspected)
+                    warnings.extend(schedule.reasons)
+                except (OSError, ValueError, KeyError) as exc:
+                    errors.append(f"Product scheduling: {exc}")
     if not static_only:
         from curator_pretrain.infra.domain_environment import domain_environment_errors
 

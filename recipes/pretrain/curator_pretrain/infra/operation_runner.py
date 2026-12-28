@@ -146,6 +146,11 @@ class OperationRunner:
             if (ref := self._published(app)) is not None:
                 return self._accepted(node, request, ref, "recovered_after_publication")
             snapshot = self.store.start_attempt(app)
+            pool = getattr(self.run, "private_material_pool", None)
+            if pool is not None and app.operation.startswith("stream:"):
+                from curator_pretrain.infra.product_diagnostic.material_labels import MaterialSnapshot
+
+                snapshot = MaterialSnapshot(snapshot, pool)
 
             def guard() -> None:
                 self.run.assert_publishable()

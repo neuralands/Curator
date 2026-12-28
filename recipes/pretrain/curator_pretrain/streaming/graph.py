@@ -24,6 +24,7 @@ from curator_pretrain.streaming.source import Source, seal_probes
 
 
 class Engine:
+    ledger_type = Ledger
     _ingest = MainGraph._ingest
     _domain_step = MainGraph._domain_step
 
@@ -65,13 +66,15 @@ class Engine:
 
     def __init__(self, pipeline, stack):
         self.pipeline, self.stack = pipeline, stack
+        self.feed_session = None
+        self.private_publisher = None
         from curator_pretrain.streaming.observations import Observations
 
         self.until = "decontam"
         self.opts = pipeline.config["streaming"]
         if not all(s.get("resolved_l0_labels") and s.get("input_root") for s in pipeline.config["sources"]):
             raise ContractError("Logical execution requires pre-existing upstream receipts")
-        self.log = Ledger(pipeline, [pipeline.run_id, pipeline.config, pipeline.store.run_info(pipeline.run_id)["code"]])
+        self.log = self.ledger_type(pipeline, [pipeline.run_id, pipeline.config, pipeline.store.run_info(pipeline.run_id)["code"]])
         stack.enter_context(Observations(self.log))
         import os
         import ray
@@ -112,7 +115,21 @@ class Engine:
         if admitted > ceiling:
             raise ContractError("Configured host windows exceed host_budget_bytes or the container memory limit")
         self.log.event("host_admission", window_bytes=admitted, limit_bytes=ceiling)
-        self.log.global_fuzzy_headroom, self.log.global_fuzzy_cpus = ceiling - admitted, cpus
+        self.log.global_fuzzy_headroom, self.log.global_fuzzy_cpus = ceiling - admitted, min(cpus, local)
+        if pipeline.config.get("pipeline_mode") == "product":
+            from curator_pretrain.infra.product_schedule import plan as schedule_plan
+
+            schedule = schedule_plan(
+                pipeline.config, check_host=True, ray_cpus=available,
+                private_l2=getattr(pipeline, "private_export", None) is not None, resuming=pipeline.resuming,
+            )
+            self.log.schedule_plan = schedule
+            self.log.event("product_schedule", **schedule.describe(),
+                           configured_backend=pipeline.config["candidate_backend"])
+            if schedule.check_workers > 1:
+                self.log.p0_range_checks = stack.enter_context(
+                    ThreadPoolExecutor(schedule.check_workers, thread_name_prefix="product-range-check")
+                )
         from curator_pretrain.infra.raw_audit import install as install_raw_audit
 
         install_raw_audit(self.log, stack, cpus)
@@ -657,6 +674,8 @@ class Engine:
         from curator_pretrain.streaming.publication import publish
 
         sources, fixed, input_bytes = await self.call("admission", self._candidates)
+        if self.feed_session is not None:
+            self.feed_session.start(sources)
         self.log.count(candidate_input_bytes=input_bytes, candidate_sources=len(sources))
         # Index and Bloom depend on the Eval seal alone, including during a large history scan.
         for domain in sorted({d for source in sources for d in source["annotation_routes"]}):
@@ -835,7 +854,7 @@ class Engine:
         await asyncio.gather(*self.checkpoints)
         await self.call("writer", self.log.flush_audit)
         await self.call("commit", self.log.registrations.barrier)
-        return await self.call("writer", publish, self.log, self.readers, ranges, sealed, exact, fuzzy, marks,
+        return await self.call("writer", self.private_publisher or publish, self.log, self.readers, ranges, sealed, exact, fuzzy, marks,
                                decisions, self.frozen, staged)
 
     async def drain(self):
