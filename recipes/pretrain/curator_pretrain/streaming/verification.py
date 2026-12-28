@@ -230,7 +230,7 @@ def verify(log, db, readers, folder, *, final=False):
         pq.ParquetWriter(folder / (prefix + "pair-evidence.parquet"), PAIR, compression="zstd") as pw,
         pq.ParquetWriter(folder / (prefix + "verification.parquet"), DECISION, compression="zstd") as dw,
     ):
-        batches = db.sql(sql).fetch_record_batch(batch)
+        batches = db.sql(sql).to_arrow_reader(batch_size=batch)
         for _, rows in groupby((r for b in batches for r in b.to_pylist()), key=lambda r: r["cluster"]):
             group_members(rows)
         flush(pw, pairs, PAIR)

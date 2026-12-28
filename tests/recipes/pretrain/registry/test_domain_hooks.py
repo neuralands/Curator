@@ -97,6 +97,41 @@ def test_long_context_recipe_resolves_and_process_emits_non_destructive_clean_ev
 
     clean_ev = json.loads(row["trace_clean_evidence"])
     assert clean_ev["reason"] == "long_context_diagnostics"
-    assert clean_ev["before"] == clean_ev["after"]
+    assert clean_ev["before"] == clean_ev["after"] == digest(text)
     assert clean_ev["evidence"]["profile"]["explicit_truncated"] is False
     assert clean_ev["evidence"]["structure_guard"]["guarded_zone_count"] == 3
+
+
+def test_process_private_payload_isolation_with_preparsed_source_payload() -> None:
+    original = {"is_truncated": False, "nested": {"flag": 1}}
+    seen: list[dict] = []
+
+    class _MutatingHook:
+        VERSION = "test-v1"
+
+        @staticmethod
+        def clean(text: str, payload: dict) -> dict:
+            payload["nested"]["flag"] = 999
+            seen.append(payload)
+            return {"text": text, "keep": True, "reason": "ok", "evidence": {}}
+
+    specs = {
+        "long_context": {
+            "domain": "long_context",
+            "source_sha256": "fake",
+            "digest": "pol-digest",
+        }
+    }
+    row = {
+        "processing_domain": "long_context",
+        "text": "Sample text.",
+        "source_payload_json": json.dumps(original),
+        "_source_payload": original,
+    }
+    with patch.object(domain_hooks, "hooks", return_value=_MutatingHook):
+        domain_hooks.process([row], lambda _rows: None, specs)
+
+    assert original["nested"]["flag"] == 1
+    assert seen[0]["nested"]["flag"] == 999
+    ev = json.loads(row["trace_clean_evidence"])
+    assert ev["before"] == ev["after"] == digest("Sample text.")

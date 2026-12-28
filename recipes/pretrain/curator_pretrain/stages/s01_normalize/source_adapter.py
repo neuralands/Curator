@@ -331,7 +331,13 @@ def normalize_records(
                     "id": content_id(original_text),
                 })
     if transform is not None:
-        transform(rows)
+        for row, original in zip(rows, originals, strict=True):
+            row["_source_payload"] = original
+        try:
+            transform(rows)
+        finally:
+            for row in rows:
+                row.pop("_source_payload", None)
     else:
         for row in rows:
             row["text"] = limit_whitespace(row["text"], policy["max_whitespace_run_chars"])
