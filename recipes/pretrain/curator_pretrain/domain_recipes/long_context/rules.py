@@ -42,6 +42,28 @@ _CODE_LINE = re.compile(
     r"^\s*(?:def |async def |class |public |private |protected |function |const |let |var |"
     r"SELECT |INSERT |UPDATE |#include\b|import |from \S+ import |package |func |fn )"
 )
+_CODE_HEADS = frozenset(
+    {
+        "def",
+        "async",
+        "class",
+        "public",
+        "private",
+        "protected",
+        "function",
+        "const",
+        "let",
+        "var",
+        "SELECT",
+        "INSERT",
+        "UPDATE",
+        "import",
+        "from",
+        "package",
+        "func",
+        "fn",
+    }
+)
 _CODE_SYNTAX = re.compile(r"[{};()=<>]|\b(?:return|if|else|for|while|try|catch)\b")
 _INLINE_MATH = re.compile(r"(?<!\\)\$(?!\s)([^$\n]{1,120}?)(?<!\s)(?<!\\)\$")
 _PURE_CURRENCY = re.compile(
@@ -53,11 +75,12 @@ _INLINE_MATH_EXPR = re.compile(r"[A-Za-z]\s*[+\-*/]\s*[A-Za-z0-9]")
 _MAX_SHORT_MATH_EXPR = 24
 
 # Long-context cohesion & completeness constants.
-_CROSS_REF = re.compile(
+_CROSS_REF_EN = re.compile(
     r"\b(?:Section|Sec\.|Chapter|Ch\.|Appendix|Table|Figure|Fig\.|Theorem|Lemma|Proposition|"
-    r"Equation|Eq\.|Exhibit|Schedule|Item|Note)\s+(?:[A-Z]|\d+(?:\.\d+)*)\b"
-    r"|第[一二三四五六七八九十百千\d]+[章节篇节条项表图]"
+    r"Equation|Eq\.|Exhibit|Schedule|Item|Note)\s+(?:[A-Z]|\d+(?:\.\d+)*)\b",
+    re.ASCII,
 )
+_CROSS_REF_ZH = re.compile(r"第[一二三四五六七八九十百千\d]+[章节篇节条项表图]")
 _EXPLICIT_END = re.compile(
     r"(?i)(?:the\s+end|end\s+of\s+(?:book|document|report|file|project gutenberg)|"
     r"index|references|bibliography|acknowledg(?:e)?ments)\s*[.\]]*$"
@@ -180,7 +203,7 @@ _EN_STOP = frozenset(
 )
 _MAX_ZLIB_SAMPLE_BYTES = 65_536
 _ZLIB_LEVEL = 1
-_MAX_PROFILE_CHUNKS = 24
+_MAX_PROFILE_CHUNKS = 16
 _MAX_CLEAN_GUARD_SAMPLE_CHARS = 65_536
 _CLEAN_GUARD_WINDOWS = 16
 _CLEAN_GUARD_WINDOW_CHARS = 4_000
@@ -257,16 +280,15 @@ _SIGNATURE = re.compile(
     re.IGNORECASE | re.ASCII,
 )
 _HARD_INV = re.compile(
-    r"(?:"
-    r"[$€£%]\s*\d[\d,.]*|\d[\d,.]*\s*%|"
-    r"(?<!\d)\d{2}-\d{7}(?!\d)|"
-    r"\b\d+(?:[.,:/-]\d+)*\b|"
-    r"\b(?:JAN(?:UARY)?|FEB(?:RUARY)?|MAR(?:CH)?|APR(?:IL)?|MAY|JUN(?:E)?|JUL(?:Y)?|AUG(?:UST)?|"
-    r"SEP(?:T(?:EMBER)?)?|OCT(?:OBER)?|NOV(?:EMBER)?|DEC(?:EMBER)?|MILLION|BILLION|THOUSAND|"
-    r"USD|EUR|GBP|DOLLARS?|CUSIP|ISIN|SERIES|CLASS|TRANCHE|TICKER|SECURITY|SHARES?|EXHIBIT|SCHEDULE)\b"
-    r")",
-    re.IGNORECASE,
+    r"[$€£%]\s*\d[\d,.]*|\d[\d,.]*\s*%|\b\d+(?:[.,:/-]\d+)*\b|"
+    r"\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|"
+    r"sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?|million|billion|thousand|"
+    r"usd|eur|gbp|dollars?|cusip|isin|series|class|tranche|ticker|security|shares?|exhibit|schedule)\b",
+    re.ASCII,
 )
+_LOWER_WORDS = re.compile(r"[a-z]+", re.ASCII)
+_UPPER_ACRONYMS = re.compile(r"\b[A-Z]{2,}\b", re.ASCII)
+_TRIGRAM_WORDS = re.compile(r"[a-z0-9]+|[\u4e00-\u9fff]{2}")
 _FUNCTION_WORDS = frozenset(
     {
         "a",
@@ -357,43 +379,63 @@ def _has_paired_inline_math(line: str) -> bool:
     return False
 
 
+def _is_guarded_line(line: str, stripped: str, *, prev_math: bool, in_math: bool, has_inline: bool) -> bool:
+    is_table = ("|" in line) or ("\t" in line)
+    is_indented = line.startswith("    ")
+    is_math = (
+        prev_math
+        or in_math
+        or has_inline
+        or (not line.isascii() and bool(_MATH_UNICODE.search(line)))
+        or ("\\" in line and bool(_LATEX_CMD.search(line)))
+    )
+    head = stripped.split(None, 1)[0]
+    is_code = ((head in _CODE_HEADS or head.startswith("#include")) and bool(_CODE_LINE.search(line))) or (
+        is_indented and bool(_CODE_SYNTAX.search(stripped))
+    )
+    return is_table or is_indented or is_math or is_code
+
+
+def _update_math_state(line: str, stripped: str, *, in_math: bool) -> tuple[bool, bool]:
+    has_inline = False
+    if "$" in line:
+        if "$$" in stripped and stripped.count("$$") % 2:
+            in_math = not in_math
+        has_inline = _has_paired_inline_math(line)
+    if "\\" in line:
+        if _MATH_BEGIN.search(line):
+            in_math = True
+        if _MATH_END.search(line):
+            in_math = False
+    return in_math, has_inline
+
+
 def guard_zones(text: str) -> list[tuple[int, int]]:
     """Return half-open character spans for structural zones (code, math, tables) protected from rewrites."""
     zones: list[tuple[int, int]] = []
     fence: str | None = None
     in_math = False
-    for match in re.finditer(r"[^\n]+", text):
-        line = match.group(0)
-        stripped = line.strip()
-        start, end = match.span()
-        fence_match = _FENCE.match(stripped)
-        if fence or fence_match:
-            if not fence and fence_match:
-                fence = fence_match.group(1)
-            elif fence and stripped.startswith(fence) and not stripped.strip(fence[0]):
-                fence = None
-            zones.append((start, end))
+    pos = 0
+    for line in text.split("\n"):
+        length = len(line)
+        start, end = pos, pos + length
+        pos = end + 1
+        stripped = line.strip() if length else ""
+        if not stripped:
             continue
+        if fence or stripped[0] in ("`", "~"):
+            fence_match = _FENCE.match(stripped)
+            if fence or fence_match:
+                if not fence and fence_match:
+                    fence = fence_match.group(1)
+                elif fence and stripped.startswith(fence) and not stripped.strip(fence[0]):
+                    fence = None
+                zones.append((start, end))
+                continue
 
         prev_math = in_math
-        if stripped.count("$$") % 2:
-            in_math = not in_math
-        if _MATH_BEGIN.search(line):
-            in_math = True
-        if _MATH_END.search(line):
-            in_math = False
-
-        is_table = ("|" in line) or ("\t" in line)
-        is_indented = line.startswith("    ") and bool(stripped)
-        is_math = (
-            prev_math
-            or in_math
-            or bool(_MATH_UNICODE.search(line))
-            or bool(_LATEX_CMD.search(line))
-            or _has_paired_inline_math(line)
-        )
-        is_code = bool(_CODE_LINE.search(line)) or (is_indented and bool(_CODE_SYNTAX.search(stripped)))
-        if is_table or is_indented or is_math or is_code:
+        in_math, has_inline = _update_math_state(line, stripped, in_math=in_math)
+        if _is_guarded_line(line, stripped, prev_math=prev_math, in_math=in_math, has_inline=has_inline):
             zones.append((start, end))
     return zones
 
@@ -431,11 +473,9 @@ def apply_guarded_edits(
 
 
 def _chunk_terms(chunk: str) -> Counter[str]:
-    counts: Counter[str] = Counter()
-    for word in _EN_WORD.findall(chunk):
-        lowered = word.lower()
-        if lowered not in _EN_STOP:
-            counts[lowered] += 1
+    counts: Counter[str] = Counter(_EN_WORD.findall(chunk.lower()))
+    for stop in _EN_STOP:
+        counts.pop(stop, None)
     if not chunk.isascii():
         for run in _CJK_RUN.findall(chunk):
             for i in range(len(run) - 1):
@@ -443,16 +483,27 @@ def _chunk_terms(chunk: str) -> Counter[str]:
     return counts
 
 
-def _cosine(left: Counter[str], right: Counter[str], idf: dict[str, float]) -> float:
-    if not left or not right:
-        return 0.0
-    common = set(left) & set(right)
-    if not common:
-        return 0.0
-    dot = sum(left[t] * right[t] * (idf.get(t, 1.0) ** 2) for t in common)
-    norm_a = math.sqrt(sum((v * idf.get(t, 1.0)) ** 2 for t, v in left.items()))
-    norm_b = math.sqrt(sum((v * idf.get(t, 1.0)) ** 2 for t, v in right.items()))
-    return dot / (norm_a * norm_b) if norm_a and norm_b else 0.0
+def _count_cross_refs(text: str) -> int:
+    hits = len(_CROSS_REF_EN.findall(text))
+    if not text.isascii():
+        hits += len(_CROSS_REF_ZH.findall(text))
+    return hits
+
+
+def _adjacent_cosines(term_vecs: list[Counter[str]], idf: dict[str, float]) -> list[float]:
+    idf_sq = {t: w * w for t, w in idf.items()}
+    norms = [math.sqrt(sum(v * v * idf_sq.get(t, 1.0) for t, v in vec.items())) for vec in term_vecs]
+    sims: list[float] = []
+    for i in range(len(term_vecs) - 1):
+        left, right = term_vecs[i], term_vecs[i + 1]
+        norm_a, norm_b = norms[i], norms[i + 1]
+        if not norm_a or not norm_b:
+            sims.append(0.0)
+            continue
+        smaller, larger = (left, right) if len(left) <= len(right) else (right, left)
+        dot = sum(v * larger[t] * idf_sq.get(t, 1.0) for t, v in smaller.items() if t in larger)
+        sims.append(dot / (norm_a * norm_b) if dot else 0.0)
+    return sims
 
 
 def _sample_chunks(raw: str, chunk_chars: int, max_chunks: int = _MAX_PROFILE_CHUNKS) -> list[str]:
@@ -479,7 +530,13 @@ def _classify_structure(metrics: dict[str, float | int]) -> str:
     return "moderate_cohesion"
 
 
-def long_context_profile(text: str, metadata: dict[str, Any] | None = None, chunk_chars: int = 4000) -> dict[str, Any]:
+def long_context_profile(
+    text: str,
+    metadata: dict[str, Any] | None = None,
+    chunk_chars: int = 4000,
+    *,
+    sampled_chunks: list[str] | None = None,
+) -> dict[str, Any]:
     """Compute bounded CPU completeness, compression, and long-range structural cohesion diagnostics."""
     meta = metadata if isinstance(metadata, dict) else {}
     raw = text or ""
@@ -500,7 +557,7 @@ def long_context_profile(text: str, metadata: dict[str, Any] | None = None, chun
     z_ratio = len(zlib.compress(sample_bytes, level=_ZLIB_LEVEL)) / max(len(sample_bytes), 1) if sample_bytes else 1.0
 
     if length < chunk_chars * 2:
-        cross_ref_per_10k = round(len(_CROSS_REF.findall(raw)) * 10000.0 / max(length, 1), 3)
+        cross_ref_per_10k = round(_count_cross_refs(raw) * 10000.0 / max(length, 1), 3)
         return {
             "chars": length,
             "chunks": max(1, (length + chunk_chars - 1) // chunk_chars),
@@ -516,9 +573,9 @@ def long_context_profile(text: str, metadata: dict[str, Any] | None = None, chun
             "structure_class": "short_doc",
         }
 
-    chunks = _sample_chunks(raw, chunk_chars)
+    chunks = sampled_chunks if sampled_chunks is not None else _sample_chunks(raw, chunk_chars)
     sampled_len = sum(len(chunk) for chunk in chunks)
-    cross_ref_hits = sum(len(_CROSS_REF.findall(chunk)) for chunk in chunks)
+    cross_ref_hits = sum(_count_cross_refs(chunk) for chunk in chunks)
     cross_ref_per_10k = round(cross_ref_hits * 10000.0 / max(sampled_len, 1), 3)
     chunk_count = len(chunks)
     term_vecs = [_chunk_terms(chunk) for chunk in chunks]
@@ -540,7 +597,7 @@ def long_context_profile(text: str, metadata: dict[str, Any] | None = None, chun
     ]
     span_frac = len(long_span) / max(len(recurring), 1)
 
-    sims = [_cosine(term_vecs[i], term_vecs[i + 1], idf) for i in range(chunk_count - 1)]
+    sims = _adjacent_cosines(term_vecs, idf)
     sim_mean = sum(sims) / max(len(sims), 1)
     sim_min = min(sims) if sims else 0.0
     cliff_thresh = min(_CLIFF_ABS_THRESHOLD, sim_mean * _CLIFF_REL_FACTOR)
@@ -576,12 +633,11 @@ def long_context_profile(text: str, metadata: dict[str, Any] | None = None, chun
 def clean(text: str, payload: dict[str, Any]) -> dict[str, Any]:
     """Emit bounded-CPU non-destructive cohesion and structure-guard diagnostics while preserving text."""
     sampled = len(text) > _MAX_CLEAN_GUARD_SAMPLE_CHARS
-    guard_sample = (
-        "\n".join(_sample_chunks(text, _CLEAN_GUARD_WINDOW_CHARS, _CLEAN_GUARD_WINDOWS)) if sampled else text
-    )
+    chunks = _sample_chunks(text, _CLEAN_GUARD_WINDOW_CHARS, _CLEAN_GUARD_WINDOWS) if sampled else None
+    guard_sample = "\n".join(chunks) if chunks is not None else text
     zones = guard_zones(guard_sample)
     guarded_chars = sum(end - start for start, end in zones)
-    profile = long_context_profile(text, payload)
+    profile = long_context_profile(text, payload, sampled_chunks=chunks)
     evidence = {
         "profile": profile,
         "structure_guard": {
@@ -620,10 +676,51 @@ def _norm_date(value: str) -> str:
 
 
 def _word_trigrams(text: str, max_words: int = 4000) -> set[tuple[str, str, str]]:
-    words = re.findall(r"[a-z0-9]+|[\u4e00-\u9fff]{2}", text.casefold())[:max_words]
+    words = _TRIGRAM_WORDS.findall(text.casefold())[:max_words]
     if len(words) < _MIN_TRIGRAM_WORDS:
         return set()
     return {(words[i], words[i + 1], words[i + 2]) for i in range(len(words) - 2)}
+
+
+def _check_long_overlap(mt: str, rt: str) -> tuple[str, str, dict[str, Any]] | None:
+    ml, rl = len(mt), len(rt)
+    seg_size = min(_MAX_SEG_CHARS, max(_MIN_SEG_CHARS, ml // 6))
+    m_mid = _word_trigrams(mt[max(0, ml // 2 - seg_size // 2) : ml // 2 + seg_size // 2])
+    m_tail = _word_trigrams(mt[max(0, ml - seg_size) :])
+    if not m_tail:
+        return None
+
+    # Fast-path: check corresponding local mid/tail windows of representative first.
+    # Because local trigrams are a strict subset of full-document trigrams, passing here guarantees full coverage.
+    local_tris = _word_trigrams(rt[max(0, rl - seg_size * 3) :], max_words=_WINDOW_MAX_WORDS)
+    if m_mid:
+        local_tris.update(
+            _word_trigrams(rt[max(0, rl // 2 - seg_size * 2) : rl // 2 + seg_size * 2], max_words=_WINDOW_MAX_WORDS)
+        )
+    if len(m_tail & local_tris) / max(len(m_tail), 1) >= _MIN_TAIL_COVERAGE and (
+        not m_mid or len(m_mid & local_tris) / len(m_mid) >= _MIN_MID_COVERAGE
+    ):
+        return None
+
+    # Overlapping windows guarantee zero coverage gaps on representatives >1.6M chars.
+    if rl <= _DIRECT_TRIGRAM_CHAR_LIMIT:
+        r_tris = _word_trigrams(rt, max_words=_DIRECT_TRIGRAM_MAX_WORDS)
+    else:
+        r_tris = set()
+        for pos in range(0, rl, _WINDOW_STEP):
+            r_tris.update(_word_trigrams(rt[pos : pos + _WINDOW_CHARS], max_words=_WINDOW_MAX_WORDS))
+            if pos + _WINDOW_CHARS >= rl:
+                break
+
+    tail_cov = len(m_tail & r_tris) / max(len(m_tail), 1)
+    mid_cov = len(m_mid & r_tris) / len(m_mid) if m_mid else 1.0
+    if tail_cov < _MIN_TAIL_COVERAGE or mid_cov < _MIN_MID_COVERAGE:
+        return (
+            "decline",
+            "prefix_only_long_overlap",
+            {"member_len": ml, "rep_len": rl, "mid_cov": round(mid_cov, 3), "tail_cov": round(tail_cov, 3)},
+        )
+    return None
 
 
 def _long_doc_guard(member: dict[str, Any], representative: dict[str, Any]) -> tuple[str, str, dict[str, Any]] | None:
@@ -636,39 +733,16 @@ def _long_doc_guard(member: dict[str, Any], representative: dict[str, Any]) -> t
     if representative.get("is_truncated") is True and member.get("is_truncated") is not True:
         return "decline", "truncated_rep_vs_intact_member", {"member_len": ml, "rep_len": rl}
 
-    if _JOIN_MARKER.search(rt) and not _JOIN_MARKER.search(mt) and rl > ml * _CONCAT_LENGTH_RATIO:
+    if (
+        "</s>" in rt
+        and _JOIN_MARKER.search(rt)
+        and not ("</s>" in mt and _JOIN_MARKER.search(mt))
+        and rl > ml * _CONCAT_LENGTH_RATIO
+    ):
         return "review", "concat_rep_vs_standalone_member", {"member_len": ml, "rep_len": rl}
 
     if max(ml, rl) > _MINHASH_PREFIX_CAP or (rl / max(ml, 1)) > _LENGTH_ASYMMETRY_RATIO:
-        seg_size = min(_MAX_SEG_CHARS, max(_MIN_SEG_CHARS, ml // 6))
-        m_mid = _word_trigrams(mt[max(0, ml // 2 - seg_size // 2) : ml // 2 + seg_size // 2])
-        m_tail = _word_trigrams(mt[max(0, ml - seg_size) :])
-        if not m_tail:
-            return None
-
-        # Overlapping windows guarantee zero coverage gaps on representatives >1.6M chars.
-        if rl <= _DIRECT_TRIGRAM_CHAR_LIMIT:
-            r_tris = _word_trigrams(rt, max_words=_DIRECT_TRIGRAM_MAX_WORDS)
-        else:
-            r_tris = set()
-            for pos in range(0, rl, _WINDOW_STEP):
-                r_tris.update(_word_trigrams(rt[pos : pos + _WINDOW_CHARS], max_words=_WINDOW_MAX_WORDS))
-                if pos + _WINDOW_CHARS >= rl:
-                    break
-
-        tail_cov = len(m_tail & r_tris) / max(len(m_tail), 1)
-        mid_cov = len(m_mid & r_tris) / max(len(m_mid), 1) if m_mid else 1.0
-        if tail_cov < _MIN_TAIL_COVERAGE or mid_cov < _MIN_MID_COVERAGE:
-            return (
-                "decline",
-                "prefix_only_long_overlap",
-                {
-                    "member_len": ml,
-                    "rep_len": rl,
-                    "mid_cov": round(mid_cov, 3),
-                    "tail_cov": round(tail_cov, 3),
-                },
-            )
+        return _check_long_overlap(mt, rt)
     return None
 
 
@@ -726,7 +800,7 @@ def _signature_key(row: dict[str, Any], text: str) -> tuple[str, str, str] | Non
 
 
 def _invariant_skeleton(text: str) -> list[str]:
-    return [m.group(0).casefold() for m in _HARD_INV.finditer(text)]
+    return _HARD_INV.findall(text.casefold())
 
 
 def _signatories(text: str) -> list[str]:
@@ -783,8 +857,8 @@ def _classify_word_diffs(left: str, right: str, wa: list[str], wb: list[str]) ->
     if diff_total == 0 or diff_total > max_diffs:
         return None
 
-    acronyms_a = Counter(re.findall(r"\b[A-Z]{2,}\b", left))
-    acronyms_b = Counter(re.findall(r"\b[A-Z]{2,}\b", right))
+    acronyms_a = Counter(_UPPER_ACRONYMS.findall(left))
+    acronyms_b = Counter(_UPPER_ACRONYMS.findall(right))
     acr_diff = (acronyms_a - acronyms_b) + (acronyms_b - acronyms_a)
     diff_a, diff_b = list(only_a.elements()), list(only_b.elements())
     if (
@@ -808,13 +882,15 @@ def _invariant_surface_triage(left: str, right: str) -> str | None:
     if (
         min(len(left), len(right)) < _MIN_CROSS_CIK_CHARS
         or min(len(left), len(right)) / max(len(left), len(right)) < _MIN_CROSS_CIK_LEN_RATIO
-        or _invariant_skeleton(left) != _invariant_skeleton(right)
         or _signatories(left) != _signatories(right)
     ):
         return None
+    left_cf, right_cf = left.casefold(), right.casefold()
+    if _HARD_INV.findall(left_cf) != _HARD_INV.findall(right_cf):
+        return None
 
-    wa = re.findall(r"[a-z]+", left.casefold())
-    wb = re.findall(r"[a-z]+", right.casefold())
+    wa = _LOWER_WORDS.findall(left_cf)
+    wb = _LOWER_WORDS.findall(right_cf)
     if not wa or not wb:
         return None
     if wa == wb:
@@ -855,7 +931,10 @@ def _has_joint_cover(ac: str, bc: str) -> bool:
 
 
 def _has_joint_signatory(left: dict[str, Any], right: dict[str, Any], a: str, b: str) -> bool:
-    if "thereunto duly authorized." not in a.lower() or "thereunto duly authorized." not in b.lower():
+    if (
+        "thereunto duly authorized." not in a[max(0, len(a) - 1600) :].lower()
+        or "thereunto duly authorized." not in b[max(0, len(b) - 1600) :].lower()
+    ):
         return False
     first, second = _signature_key(left, a), _signature_key(right, b)
     return bool(first and second and first[:2] == second[:2] and first[2] != second[2])
