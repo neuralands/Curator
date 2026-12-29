@@ -784,6 +784,9 @@ class Engine:
                     for sid, routes in self.routes.items() if d in routes}
         if not expected <= votes.keys():
             raise ContractError(f"Missing protected partition handoffs: {expected - votes.keys()}")
+        late = getattr(self.log, "private_late_cpu", None)
+        if late is not None:
+            late.release_branches(self.log, results)
         completed = await asyncio.gather(*(votes[key] for key in sorted(votes)), return_exceptions=True)
         failures = [e for e in (*results, *completed) if isinstance(e, BaseException)]
         if failures:
@@ -847,6 +850,8 @@ class Engine:
         marks = [t.result() for t in mark_tasks.values()]
         ranges = [t.result() for t in self.ranges.values()]
         logical = [t.result() for t in self.logical.values()]
+        if late is not None:
+            late.release_votes(self.log, [*seals.values(), *staging, *self.checkpoints])
         decisions = await self.call("reduce", reconcile, self.log, ranges, logical, exact, fuzzy, marks, vote_parts, self.readers)
         sealed = await asyncio.gather(*seals.values())
         groups = await asyncio.gather(*staging)

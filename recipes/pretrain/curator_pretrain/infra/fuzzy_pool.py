@@ -21,6 +21,8 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from curator_pretrain.core.contracts import ContractError, digest, file_sha256
+from curator_pretrain.infra.product_diagnostic.late_cpu import FuzzySlots
+from curator_pretrain.infra.product_diagnostic.projections import VerificationReader, VerificationRows
 from curator_pretrain.streaming.material import same, view
 from curator_pretrain.streaming.verification import DECISION, PAIR, verify
 
@@ -35,6 +37,7 @@ if TYPE_CHECKING:
 MiB = 1 << 20
 _MAX_PROJECTIONS = 8192
 _MIN_WORKERS = 2
+_WINDOW_ROW_BYTES = 2048
 _FIELDS = ("trace_record_id", "id", "text", "source_payload_json")
 _SELECT = "SELECT rid,version,source,domain,block,pos,exempt,cluster,numeric_id,blocked,guard FROM verification_input"
 # One pool belongs to the Global driver. Never reserve a full pool for each actor or domain.
@@ -43,6 +46,55 @@ _driver = threading.Lock()
 
 class _Rows(Protocol):
     def __getitem__(self, pos: int, /) -> dict: ...
+
+
+class _Window:
+    """Gather future positions on a cold block's first demand, never reorder a component."""
+
+    def __init__(self, groups: list[list[dict]], limit: int, info: Counter) -> None:
+        self.limit, self.info = limit, info
+        self.held = 0
+        self.positions: dict[tuple[str, str], set[int]] = {}
+        self.slices: dict[tuple[str, str], tuple[object, dict[int, int], VerificationRows]] = {}
+        for group in groups:
+            for row in group:
+                if row["cluster"] is not None and not row["blocked"]:
+                    self.positions.setdefault((row["source"], row["block"]), set()).add(row["pos"])
+
+    def get(self, key: tuple[str, str], reader: object, pos: int) -> dict | None:
+        if key in self.positions:
+            self.positions[key].discard(pos)
+        if key in self.slices:
+            owner, index, rows = self.slices[key]
+            if owner is reader and pos in index:
+                self.info["gather_hits"] += 1
+                return rows[index[pos]]
+        return None
+
+    def gather(self, key: tuple[str, str], reader: object, rows: VerificationRows) -> None:
+        future = self.positions.pop(key, None)
+        if not future:
+            return
+        # Failures on unused locations must remain lazy (e.g. a component budget
+        # may suppress subsequent comparisons). Decode and validate only on get.
+        if any(not isinstance(p, int) or not 0 <= p < min(len(rows), len(rows.fields)) for p in future):
+            return
+        remaining = self.limit - self.held
+        if rows.table.nbytes + rows.fields.nbytes > remaining:
+            for p in future:
+                remaining -= rows.table.slice(p, 1).nbytes + rows.fields.slice(p, 1).nbytes + 32
+                if remaining < 0:
+                    self.info["gather_budget_skips"] += 1
+                    return
+        offsets = {pos: i for i, pos in enumerate(future)}
+        indices = pa.array(list(offsets), type=pa.int64())
+        compact = VerificationRows(rows.table.take(indices), rows.fields.take(indices))
+        size = compact.table.get_total_buffer_size() + compact.fields.get_total_buffer_size()
+        if self.held + size <= self.limit:
+            self.slices[key] = reader, offsets, compact
+            self.held += size
+            self.info["gathered_rows"] += len(offsets)
+            self.info["peak_gather_bytes"] = max(self.info["peak_gather_bytes"], self.held)
 
 
 def _compact(rows: _Rows, limit: int) -> tuple[_Rows, int] | None:
@@ -78,6 +130,24 @@ class _Projection:
         self.blocks = OrderedDict()
         self.held = 0
         self.current = None
+        self.projected = any(isinstance(reader, VerificationReader) for reader in readers.values())
+        self.window = None
+
+    def _make_space(self, charge: int) -> None:
+        while self.blocks and (self.held + charge > self.limit or len(self.blocks) >= _MAX_PROJECTIONS):
+            self.held -= self.blocks.popitem(last=False)[1][1]
+            self.info["evictions"] += 1
+
+    def reserve_window(self, reserve: int) -> None:
+        self.limit -= reserve
+        self._make_space(0)
+        self.info["gather_reserved_bytes"] = reserve
+        self._peak()
+
+    def _peak(self) -> None:
+        self.info["peak_cache_bytes"] = max(self.held, self.info["peak_cache_bytes"])
+        admitted = self.held + self.info["gather_reserved_bytes"]
+        self.info["peak_reserved_cache_bytes"] = max(admitted, self.info["peak_reserved_cache_bytes"])
 
     def read(self, sid: str, block: str) -> _Rows:
         reader = self.readers[sid]
@@ -90,10 +160,21 @@ class _Projection:
             self.blocks.move_to_end(key)
             self.info["reused_rows"] += 1
             return self.blocks[key][0]
+        # The Product cache already owns these buffers. A second LRU entry for
+        # every hit displaces cold blocks and can pin text evicted by the owner.
+        if isinstance(reader, VerificationReader):
+            lookup_start = time.perf_counter()
+            resident = reader.resident(block)
+            self.info["resident_lookup_s"] += time.perf_counter() - lookup_start
+            if resident is not None:
+                self.info["resident_hits"] += 1
+                return resident
         start = time.perf_counter()
         rows = reader.recover(block)[0]
         self.info["recover_s"] += time.perf_counter() - start
         self.info["recovered_blocks"] += 1
+        if self.window is not None and isinstance(rows, VerificationRows):
+            self.window.gather((sid, block), reader, rows)
         retained = _compact(rows, self.limit)
         if retained is None:
             # Match the serial verifier's single active block. Release it before
@@ -102,17 +183,18 @@ class _Projection:
             self.info["uncached_blocks"] += 1
             return rows
         rows, charge = retained
-        while self.blocks and (self.held + charge > self.limit or len(self.blocks) >= _MAX_PROJECTIONS):
-            self.held -= self.blocks.popitem(last=False)[1][1]
-            self.info["evictions"] += 1
+        self._make_space(charge)
         self.blocks[key] = rows, charge
         self.held += charge
-        self.info["peak_cache_bytes"] = max(self.held, self.info["peak_cache_bytes"])
+        self._peak()
         return rows
 
     def fetch(self, row: dict) -> dict:
-        rows = self.read(row["source"], row["block"])
-        doc = rows[row["pos"]]
+        sid, block, pos = row["source"], row["block"], row["pos"]
+        doc = None if self.window is None else self.window.get((sid, block), self.readers[sid], pos)
+        if doc is None:
+            rows = self.read(sid, block)
+            doc = rows[pos]
         if (doc["trace_record_id"], doc["id"]) != (row["rid"], row["version"]):
             msg = "Stale verification payload"
             raise ContractError(msg)
@@ -301,7 +383,9 @@ def verify_initial(log: Ledger, db: DuckDBPyConnection, readers: dict[str, Sourc
         from curator_pretrain.infra.product_diagnostic.projections import projected_readers
 
         readers = projected_readers(log, readers)
-    if domain == "global" and (os.environ.get("CURATOR_P0_FUZZY_POOL") == "1" or (schedule and schedule.request.fuzzy_pool)):
+    if domain == "global" and (
+        os.environ.get("CURATOR_P0_FUZZY_POOL") == "1" or (schedule and schedule.request.fuzzy_pool)
+    ):
         if _enabled(log):
             return verify_global(log, db, readers, folder)
         log.event(
@@ -396,11 +480,49 @@ def _project_group(group: list[dict], limits: dict, projection: _Projection, bud
     return new, charge, direct
 
 
+def _windowed(
+    groups: Iterator[list[dict]], batch: int, limits: dict, projection: _Projection, budget: int
+) -> Iterator[list[dict]]:
+    """Only look ahead under pressure, inside the existing driver cache budget."""
+    reserve = min(projection.limit // 4, 4 * budget)
+    width = min(batch, reserve // (2 * _WINDOW_ROW_BYTES))
+    if not projection.projected or width <= 1:
+        yield from groups
+        return
+    pending, count, occupied = [], 0, 0
+    for group in groups:
+        if not projection.info["evictions"] and not projection.info["uncached_blocks"]:
+            yield group
+            continue
+        direct = (
+            group[0]["cluster"] is None or len(group) > width or len(group) * (len(group) - 1) // 2 > limits["pairs"]
+        )
+        # Bound the lookup index and the streamed metadata, including long IDs.
+        charge = 0 if direct else sum(_WINDOW_ROW_BYTES + sum(sys.getsizeof(v) for v in row.values()) for row in group)
+        if pending and (direct or count + len(group) > width or occupied + charge > reserve):
+            projection.window = _Window(pending, reserve - occupied, projection.info)
+            yield from pending
+            projection.window = None
+            pending, count, occupied = [], 0, 0
+        if direct or charge > reserve:
+            yield group
+        else:
+            if not projection.info["gather_reserved_bytes"]:
+                projection.reserve_window(reserve)
+            pending.append(group)
+            count += len(group)
+            occupied += charge
+    if pending:
+        projection.window = _Window(pending, reserve - occupied, projection.info)
+        yield from pending
+        projection.window = None
+
+
 def _chunks(
     db: DuckDBPyConnection, batch: int, limits: dict, projection: _Projection, budget: int
 ) -> Iterator[tuple[list, dict | None, int]]:
     pending, payload, size = [], {}, 0
-    for group in _ordered(db, batch):
+    for group in _windowed(_ordered(db, batch), batch, limits, projection, budget):
         new, charge, direct = _project_group(group, limits, projection, budget)
         if pending and (direct or size + charge > budget or len(pending) + len(group) > batch):
             yield pending, payload, size
@@ -460,6 +582,7 @@ def _run(
     capacity: tuple[int, int],
     *,
     final: bool = False,
+    slots: FuzzySlots | None = None,
 ) -> dict:
     workers, cache = capacity
     start, cpu = time.perf_counter(), time.thread_time()
@@ -467,9 +590,10 @@ def _run(
     config = {k: log.run.config[k] for k in ("domain_hooks", "verification_limits")}
     limits = config["verification_limits"]
     batch = min(4096, opt["max_rows"])
-    depth = min(workers + 1, opt["ready_batches"], opt["max_requests"])
-    budget = min(16 * MiB, opt["ready_bytes"] // (8 * depth), opt["writer_bytes"] // depth)
-    stats, info = Counter(), Counter()
+    slots = slots or FuzzySlots(opt, workers)
+    budget = slots.budget
+    stats = Counter()
+    info = Counter(resident_hits=0, gather_hits=0, evictions=0, recovered_blocks=0, recover_s=0, peak_cache_bytes=0)
     lookup = _Projection(readers, cache, info)
     schema = db.sql(_SELECT + " LIMIT 0").arrow().schema
     prefix = "final-" if final else ""
@@ -477,7 +601,7 @@ def _run(
         tempfile.TemporaryDirectory(dir=log.temp, prefix="verify-") as working,
         pq.ParquetWriter(folder / (prefix + "pair-evidence.parquet"), PAIR, compression="zstd") as pw,
         pq.ParquetWriter(folder / (prefix + "verification.parquet"), DECISION, compression="zstd") as dw,
-        ProcessPoolExecutor(max_workers=workers, mp_context=mp.get_context("spawn"), initializer=_init) as pool,
+        ProcessPoolExecutor(max_workers=slots.capacity, mp_context=mp.get_context("spawn"), initializer=_init) as pool,
     ):
         sinks = [
             _Output(prefix + "pair-evidence.parquet", pw, PAIR, batch),
@@ -486,7 +610,7 @@ def _run(
 
         results = _OrderedResults(sinks, info, stats)
         for rows, payload, charge in _chunks(db, batch, limits, lookup, budget):
-            if len(results.pending) >= depth:
+            if len(results.pending) >= slots.window():
                 results.collect()
             table = pa.Table.from_pylist(rows, schema=schema)
             directory = tempfile.TemporaryDirectory(dir=working)
@@ -498,6 +622,7 @@ def _run(
                 results.collect()
                 info["serial_components"] += 1
             else:
+                slots.admit(results.pending)
                 job = pool.submit(_work, (config, batch), table, payload, directory.name, None, final)
                 results.pending.append((job, directory))
                 info["tasks"] += 1
@@ -517,15 +642,18 @@ def _run(
     elapsed = time.perf_counter() - start
     info.update(
         {
-            "workers": workers,
+            "workers": slots.capacity,
             "actual_workers": len(results.pids),
             "byte_limit": budget,
             "cache_limit": cache,
             "logical_blocks": stats["decoded_blocks"],
             "elapsed_s": elapsed,
             "parent_thread_s": time.thread_time() - cpu,
+            **slots.metrics(),
         }
     )
+    if info["resident_hits"]:
+        log.count(p0_verify_projection_hits=info["resident_hits"])
     log.event("p0_fuzzy_pool", final=final, **dict(info))
     log.event("direct_fuzzy_verification", final=final, stats=dict(stats), policy=digest(config["domain_hooks"]))
     return dict(stats)
@@ -550,6 +678,12 @@ def verify_global(
         ).fetchone():
             log.event("p0_fuzzy_fallback", reason="component_limit")
             return verify(log, db, readers, folder, final=final)
+        late = getattr(log, "private_late_cpu", None)
+        if late is not None and getattr(log, "p0_feed_drained", False):
+            released = late.votes_done if final else late.marks_done
+            slots = FuzzySlots(log.settings, workers, late.ceiling(limits), released)
+            with late.verification(db, final=final):
+                return _run(log, db, readers, folder, (workers, cache), final=final, slots=slots)
         return _run(log, db, readers, folder, (workers, cache), final=final)
     finally:
         _driver.release()
@@ -561,6 +695,8 @@ def verify_final(log: Ledger, db: DuckDBPyConnection, readers: dict[str, Source]
         from curator_pretrain.infra.product_diagnostic.projections import projected_readers
 
         readers = projected_readers(log, readers)
-    if (os.environ.get("CURATOR_P0_FUZZY_FINAL_POOL") == "1" or (schedule and schedule.request.fuzzy_pool)) and _enabled(log):
+    if (
+        os.environ.get("CURATOR_P0_FUZZY_FINAL_POOL") == "1" or (schedule and schedule.request.fuzzy_pool)
+    ) and _enabled(log):
         return verify_global(log, db, readers, folder, final=True)
     return verify(log, db, readers, folder, final=True)

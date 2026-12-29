@@ -46,6 +46,10 @@ class OperationRunner:
             self.store, self.run.run_id, operation, parameters, inputs, callback, code_verified=True,
             executor=executor,
         )
+        # Identity can use the caller's operation-local manifest. Only independent
+        # input checks and the fresh pre-publication audit may borrow idle workers.
+        if executor is None and (checks := getattr(self.run, "private_parent_checks", None)) is not None:
+            executor = checks(operation)
         node = "node_" + request.fingerprint
         self.journal.record(
             node,

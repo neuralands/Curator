@@ -33,9 +33,16 @@ PROFILE_SWITCHES = (
 )
 
 
-def run(config_path: Path, work: Path, output: Path) -> None:
+def run(
+    config_path: Path, work: Path, output: Path, *, lend_tail_cpus: bool = False, single_lsh_lease: bool = False
+) -> None:
     env = {k: v for k, v in os.environ.items() if not k.startswith(("CURATOR_P0_", "CURATOR_F_"))}
     env.update({f"CURATOR_P0_{switch}": "1" for switch in PROFILE_SWITCHES})
+    if lend_tail_cpus:
+        env["CURATOR_P0_LEND_TAIL_CPUS"] = "1"
+    if single_lsh_lease:
+        # The original NeMo executor still creates and cleans actors for each band iteration.
+        env["CURATOR_P0_LSH_BAND_LEASES"] = "0"
     cmd = [
         sys.executable,
         "-m",
@@ -55,8 +62,22 @@ def main() -> None:
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--work-dir", type=Path, required=True)
     parser.add_argument("--l2-output", type=Path, required=True)
+    parser.add_argument(
+        "--lend-tail-cpus",
+        action="store_true",
+        help="Borrow idle CPUs after Mark. Requires admitted parallel_feed, native_batches and fuzzy_pool.",
+    )
+    parser.add_argument(
+        "--single-lsh-lease", action="store_true", help="Run native LSH iterations under one private device lease."
+    )
     args = parser.parse_args()
-    run(args.config.resolve(), args.work_dir.absolute(), args.l2_output.absolute())
+    run(
+        args.config.resolve(),
+        args.work_dir.absolute(),
+        args.l2_output.absolute(),
+        lend_tail_cpus=args.lend_tail_cpus,
+        single_lsh_lease=args.single_lsh_lease,
+    )
 
 
 if __name__ == "__main__":

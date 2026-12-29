@@ -10,9 +10,11 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from curator_pretrain.core.contracts import ContractError
+from curator_pretrain.infra import resident_dedup
 from curator_pretrain.infra.product_diagnostic import __main__ as cli
 from curator_pretrain.infra.product_diagnostic.session import PrivateExport, validate
 from curator_pretrain.streaming.ledger import Ledger
@@ -94,4 +96,39 @@ class SessionTests(unittest.TestCase):
         self.assertNotIn("CURATOR_P0_OTHER", invocation["env"])
         self.assertNotIn("CURATOR_F_WORKERS", invocation["env"])
         self.assertEqual(invocation["env"]["CURATOR_P0_EVAL_GROUP"], "1")
+        self.assertNotIn("CURATOR_P0_LEND_TAIL_CPUS", invocation["env"])
+        self.assertEqual(invocation["env"]["CURATOR_P0_LSH_BAND_LEASES"], "1")
         self.assertEqual(before, dict(os.environ))
+
+    def test_private_flags_are_independent_and_preserve_every_lsh_iteration(self) -> None:
+        paths = ["a", "b", "c"]
+        spans = [(0, 5), (5, 10), (10, 13)]
+        stage = SimpleNamespace(actor_kwargs={}, output_paths=paths, get_band_iterations=lambda: iter(spans))
+        config = SimpleNamespace(config=self.cfg, resuming=False)
+        log = SimpleNamespace(run=config, settings={"audit_mode": "on"})
+        inputs = ["s1", "s2"]
+        calls = []
+
+        def run_stage(name: str, op: SimpleNamespace, tasks: list[str]) -> list[tuple[tuple[int, int], str]]:
+            self.assertIs(tasks, inputs)
+            calls.append(name)
+            return list(zip(op.get_band_iterations(), op.output_paths, strict=True))
+
+        for borrow in (False, True):
+            for single in (False, True):
+                calls.clear()
+                with patch.object(cli.subprocess, "run") as child:
+                    cli.run(
+                        self.root / "config",
+                        self.root / "work",
+                        self.root / "out",
+                        lend_tail_cpus=borrow,
+                        single_lsh_lease=single,
+                    )
+                env = child.call_args.kwargs["env"]
+                self.assertEqual(env.get("CURATOR_P0_LEND_TAIL_CPUS") == "1", borrow)
+                with patch.dict(os.environ, env, clear=True):
+                    result = resident_dedup.native_lsh(log, stage, inputs, run_stage)
+                self.assertEqual(calls, ["lsh"] if single else ["lsh_band_0", "lsh_band_1", "lsh_band_2"])
+                self.assertEqual(result, list(zip(spans, paths, strict=True)))
+                self.assertEqual(stage.output_paths, paths)
