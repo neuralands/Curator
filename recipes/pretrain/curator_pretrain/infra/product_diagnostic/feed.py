@@ -22,6 +22,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from curator_pretrain.core.contracts import ContractError, digest
+from curator_pretrain.infra.product_diagnostic.frame_json import FrameJSON
 from curator_pretrain.streaming.source import C1, KEYS, Source, _probe, _probe_key, encode, text_table
 
 if TYPE_CHECKING:
@@ -72,15 +73,12 @@ def _unpack_table(data: bytes | None) -> pa.Table | None:
     return pa.ipc.open_stream(data).read_all()
 
 
-def _measure_row_json(row: dict, policy: dict) -> tuple[str, int]:
-    """Exact equivalent of check_record_budget(), returning the serialized JSON string for reuse."""
-    encoded = json.dumps(row, ensure_ascii=True, default=str)
-    # ensure_ascii=True produces pure ASCII, so len(encoded) == len(encoded.encode("utf-8")).
-    size = len(encoded)
+def _row_size(row: dict, policy: dict, codec: FrameJSON | None) -> int:
+    size = codec.size(row) if codec is not None else len(json.dumps(row, ensure_ascii=True, default=str))
     if size > policy["max_record_bytes"]:
         msg = "Decoded Parquet record exceeds reader.max_record_bytes; no partial L1 is published"
         raise ContractError(msg)
-    return encoded, size
+    return size
 
 
 def _envelope_json_bytes(locator: dict, row_json_len: int, issue=None) -> int:
@@ -123,7 +121,9 @@ def _get_worker_reader(spec: dict) -> Source:
     return reader
 
 
-def _iter_sized_parquet_frames(reader: Source, task, batch_rows: int, decoded_limit: int, *, native: bool = False):
+def _iter_sized_parquet_frames(
+    reader: Source, task, batch_rows: int, decoded_limit: int, *, codec: FrameJSON | None = None
+):
     """Stream exact raw_batches() frames from a Parquet task with single-pass JSON measurement.
 
     Yields (start, rows, measured_bytes).
@@ -185,7 +185,7 @@ def _iter_sized_parquet_frames(reader: Source, task, batch_rows: int, decoded_li
                     use_threads=norm_reader.arrow_use_threads,
                 ):
                     for row in arrow_batch.to_pylist():
-                        _, row_len = _measure_row_json(row, policy)
+                        row_len = _row_size(row, policy, codec)
                         budget.decoded_bytes += row_len
                         if budget.enforce_file_budget and budget.decoded_bytes > policy["max_decoded_bytes"]:
                             msg = "Expanded Parquet record payloads exceed reader.max_decoded_bytes; no partial L1 is published"
@@ -197,7 +197,7 @@ def _iter_sized_parquet_frames(reader: Source, task, batch_rows: int, decoded_li
                             "row_index": index,
                         }
                         index += 1
-                        if native:
+                        if codec is not None:
                             if overhead is None:
                                 overhead = _envelope_json_bytes(locator, 0) - 1  # index starts at 0
                             measured = overhead + row_len + len(str(locator["row_index"]))
@@ -253,17 +253,19 @@ def _build_frame_packet(
     measured_bytes: int,
     *,
     spill_body: bool,
+    codec: FrameJSON | None = None,
 ) -> dict:
     from .projections import field_names, verification_fields
 
     if original:
-        clean, baseline, rejected = reader.transform(span, original)
+        clean, baseline, rejected = reader.transform(span, original, frame_json=codec)
         if len(clean) + len(rejected) != len(original) or len(original) != span[2]:
             msg = "CPU worker changed occurrence coverage"
             raise ValueError(msg)
     else:
         clean, baseline, rejected = [], [], []
 
+    hits, reused = codec.release() if codec is not None else (0, 0)
     clean_pin = baseline_pin = None
     clean_table = None
     if spill_body:
@@ -315,7 +317,7 @@ def _build_frame_packet(
     if clean and spec.get("field_bytes"):
         names = field_names(spec["config"]["domain_hooks"])
         try:
-            fields = verification_fields(clean, names, max_bytes=spec["field_bytes"])
+            fields = verification_fields(clean, names, max_bytes=spec["field_bytes"], native=codec is not None)
         except (ValueError, TypeError):
             fields = None
 
@@ -372,6 +374,8 @@ def _build_frame_packet(
     return {
         "span": span,
         "block": block,
+        "literal_hits": hits,
+        "literal_bytes": reused,
         "compact_text": compact,
         "clean_pin": clean_pin,
         "baseline_pin": baseline_pin,
@@ -398,9 +402,8 @@ def _frames(task_key, task, spec, spill_body):
     reader = _get_worker_reader(spec)
     reader.tasks = {task_key: task}
     limit = min(spec["settings"]["ready_bytes"], spec["config"]["execution"]["batch_decoded_bytes"])
-    gen = _iter_sized_parquet_frames(
-        reader, task, spec["options"]["batch_rows"], limit, native=spec.get("native_batches", False)
-    )
+    codec = FrameJSON(limit) if spec.get("native_batches", False) else None
+    gen = _iter_sized_parquet_frames(reader, task, spec["options"]["batch_rows"], limit, codec=codec)
     try:
         while True:
             t0 = time.monotonic()
@@ -410,7 +413,7 @@ def _frames(task_key, task, spec, spill_body):
                 return end.value
             t1 = time.monotonic()
             packet = _build_frame_packet(
-                reader, spec, (task_key, start, len(rows)), rows, measured, spill_body=spill_body
+                reader, spec, (task_key, start, len(rows)), rows, measured, spill_body=spill_body, codec=codec
             )
             packet["worker_decode_s"] = t1 - t0
             packet["worker_transform_s"] = time.monotonic() - t1
@@ -572,6 +575,8 @@ def _stage_prepared(reader: Source, packet: dict, devices, policies: dict):
         encoded_cache_bytes=packet["encoded_cache_bytes"],
         source_input_rows=packet["raw_rows"],
         source_clean_rows=packet["clean_rows"],
+        p0_feed_literal_hits=packet.get("literal_hits", 0),
+        p0_feed_literal_bytes=packet.get("literal_bytes", 0),
         p0_feed_frames=1,
         p0_feed_rows=packet["raw_rows"],
         p0_feed_ipc_bytes=packet["ipc_bytes"],
@@ -601,10 +606,9 @@ def _stage_prepared(reader: Source, packet: dict, devices, policies: dict):
     if baseline_text is not None:
         reader.cache.remember((block, 1), baseline_text)
     if fields is not None:
-        from .projections import field_names
+        from .projections import remember_fields
 
-        names = field_names(log.run.config["domain_hooks"])
-        reader.cache.remember((block, 2, reader.sid, names), fields)
+        remember_fields(reader, block, fields)
         log.count(
             p0_field_prefill_frames=1,
             p0_field_prefill_rows=len(fields),
@@ -948,6 +952,7 @@ class FeedSession:
         self.remaining = set()
         self.pool = None
         self.bodies = None
+        self.field_cache = None
         self.waves = None
 
     def start(self, sources: Iterable[dict]) -> None:
@@ -968,11 +973,18 @@ class FeedSession:
             reserve = opts["free_reserve_bytes"] + opts["reducer_workers"] * opts["reducer_spill_bytes"]
             self.bodies = SharedBodies(self.log, Storage(self.log.body_root, self.plan.cache_bytes, reserve))
             engine.cache.column_limit = opts["memory_bytes"] - min(1 << 30, opts["memory_bytes"] // 4)
+        if self.plan.field_cache_bytes:
+            from .projections import FieldCache, field_names
+
+            self.field_cache = FieldCache(
+                self.plan.field_cache_bytes, field_names(self.log.run.config["domain_hooks"])
+            )
         self.log.event(
             "p0_feed_pool",
             workers=self.plan.feed_workers,
             reserved_bytes=self.plan.feed_reserved_bytes,
             cache_bytes=self.plan.cache_bytes,
+            field_cache_bytes=self.plan.field_cache_bytes,
         )
         self.pool = _FeedPool(self.plan.feed_workers, opts["stall_timeout_s"])
         engine.stack.callback(self.pool.close)
@@ -1008,6 +1020,7 @@ class FeedSession:
         if pieces is None:
             return await native(reader)
         reader.shared_bodies = self.bodies
+        reader.verification_fields = self.field_cache
         decoded = min(engine.opts["ready_bytes"], engine.pipeline.config["execution"]["batch_decoded_bytes"])
         spec = {
             "options": reader.options,

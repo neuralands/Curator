@@ -324,8 +324,12 @@ def reconcile(log, ranges, logical, exact, fuzzy, marks, votes, readers=None):
     def produce(folder):
         plan = getattr(log, "schedule_plan", None)
         threads = plan.sql_threads if plan else 1
-        log.event("p0_reconcile_threads", threads=threads)
         with log.sql(threads=threads) as db:
+            late = getattr(log, "private_late_cpu", None)
+            if late is not None:
+                threads = late.reconcile(log, db)
+            log.event("p0_reconcile_threads", threads=threads)
+
             def read(name, refs, path):
                 view(db, name, [directory(log.run, ref) / path for ref in refs])
             read("raw_clean", ranges, "clean.parquet")

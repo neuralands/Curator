@@ -7,6 +7,7 @@ import json
 from contextlib import ExitStack
 from itertools import islice
 from threading import local
+from typing import TYPE_CHECKING
 
 import pyarrow as pa
 
@@ -18,6 +19,9 @@ from curator_pretrain.registry.source_recipes import source_binding, validate_so
 from curator_pretrain.stages.s01_normalize.raw_objects import raw_file_path
 from curator_pretrain.stages.s01_normalize.source_adapter import normalize_records
 from curator_pretrain.stages.s01_normalize.source_preparation import PreparedSourceRecord, source_cohort
+
+if TYPE_CHECKING:
+    from curator_pretrain.infra.product_diagnostic.frame_json import FrameJSON
 
 KEYS = pa.schema([
     ("rid", pa.string()), ("version", pa.string()), ("source", pa.string()), ("domain", pa.string()),
@@ -239,7 +243,7 @@ class Source:
             if not start:
                 yield (key, 0, 0), []
 
-    def transform(self, span, original):
+    def transform(self, span, original, *, frame_json: FrameJSON | None = None):
         import pandas as pd
         from nemo_curator.tasks import DocumentBatch
 
@@ -248,14 +252,15 @@ class Source:
             dict(trace_raw_locator=loc, trace_raw_payload=raw, trace_raw_issue=issue)
             for loc, raw, issue in original
         ]))
-        expected = source_cohort(iter(original))
+        cohort = source_cohort if frame_json is None else frame_json.cohort
+        expected = cohort(iter(original))
         stages[0]._post_process_task_ids([self.tasks[span[0]]], [frame], output_index_offset=span[1])
         for stage in stages:
             (frame,) = stage.process_batch([frame])
         prepared = [(r.trace_raw_locator, r.trace_source_prepared, r.trace_raw_issue)
                     for r in frame.to_pandas().itertuples(index=False)]
         if (any(not isinstance(v, PreparedSourceRecord) or (err and v.issue != err) for _, v, err in prepared)
-                or source_cohort((loc, v.original, err) for loc, v, err in prepared) != expected):
+                or cohort((loc, v.original, err) for loc, v, err in prepared) != expected):
             raise ContractError("Source preparation changed raw occurrence membership or order")
         baseline = []
         config=self.log.run.config

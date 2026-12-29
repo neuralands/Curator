@@ -44,10 +44,15 @@ class Product(OccurrenceEngine):
         super().__init__(pipeline, stack)
         plan = self.log.schedule_plan
         if private is not None:
+            from curator_pretrain.infra.product_diagnostic.late_cpu import install
             from curator_pretrain.infra.product_diagnostic.material_labels import MaterialPool
             from curator_pretrain.infra.product_diagnostic.rehearsal import rehearse
 
             self.private_publisher = rehearse
+            install(self.log)
+            if (late := getattr(self.log, "private_late_cpu", None)) is not None:
+                pipeline.private_parent_checks = late.parent_checks
+                stack.callback(delattr, pipeline, "private_parent_checks")
             if plan.check_workers > 1:
                 pipeline.private_material_pool = MaterialPool(plan.check_workers)
                 stack.callback(delattr, pipeline, "private_material_pool")

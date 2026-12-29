@@ -96,6 +96,30 @@ class ScheduleTests(unittest.TestCase):
         self.opts["ray_cpus"] = 4
         self.assertEqual(plan(self.config, check_host=False).check_workers, 1)
 
+    def test_field_cache_is_one_driver_reservation_with_no_worker_displacement(self) -> None:
+        self.large()
+        base = plan(self.config, check_host=False)
+        self.assertEqual(base.field_cache_bytes, 0)
+        self.config["product_execution"]["fuzzy_pool"] = True
+        plan_one = plan(self.config, check_host=False)
+        self.assertGreater(plan_one.field_cache_bytes, 0)
+        self.assertEqual(plan_one.feed_workers, base.feed_workers)
+        self.assertEqual(
+            plan_one.projection_reserved_bytes, base.projection_reserved_bytes + plan_one.field_cache_bytes
+        )
+        self.opts["gpu_workers"] = 3
+        plan_many = plan(self.config, check_host=False)
+        self.assertEqual(plan_many.field_cache_bytes, plan_one.field_cache_bytes)
+        self.assertEqual(plan(self.config, check_host=False, resuming=True).field_cache_bytes, 0)
+        self.opts["gpu_workers"] = 1
+        budget = {
+            "scratch_free_bytes": None,
+            "effective_driver_host_budget_bytes": base.feed_reserved_bytes + base.projection_reserved_bytes,
+            "driver_host_windows_bytes": 0,
+        }
+        tight = plan(self.config, check_host=False, budget=budget)
+        self.assertEqual((tight.feed_workers, tight.field_cache_bytes), (base.feed_workers, 0))
+
     def test_effective_cpu_disk_and_file_limits(self) -> None:
         self.large()
         with (
