@@ -99,6 +99,7 @@ class Plan:
     sql_threads: int
     feed_sql_threads: int
     reasons: tuple[str, ...]
+    field_cache_bytes: int = 0
 
     def describe(self, inputs: Iterable[dict] = ()) -> dict:
         files = [entry for item in inputs for entry in item.get("files", ()) if isinstance(entry, dict)]
@@ -119,6 +120,13 @@ def _cache_capacity(cache: int, feed: int, opts: dict, budget: dict, reasons: li
             reasons.append(f"body cache reduced from {cache} to {capacity} bytes after scratch reservations")
             cache = capacity
     return cache
+
+
+def _field_capacity(opts: dict, decoded: int, spare: int) -> int:
+    # A smaller reservation than one possible feed frame would displace the
+    # original shared-column cache without reliably admitting even one block.
+    limit = min(256 * MIB, opts["memory_bytes"] // 64, spare)
+    return limit if limit >= min(4 * MIB, decoded // 16) + 1024 else 0
 
 
 def _limits(opts: dict, check_host: bool, ray_cpus: int | None) -> tuple[int, int]:
@@ -205,13 +213,17 @@ def plan(  # noqa: PLR0913
     early_sql = max(1, min(sql, (sql_lanes - feed) // slots))
     if sql < request.sql_threads or checks < request.check_workers:
         reasons.append(f"bounded SQL to {sql} threads per reducer and checks to {checks} workers")
+    # A single, run-scoped field projection survives the waves and both verifier
+    # passes. Never take space from an admitted feed or export worker.
+    spare = room - projection - max(feed * worker_bytes, writer * per_writer)
+    field_cache = _field_capacity(opts, decoded, spare) if cache and request.fuzzy_pool else 0
     return Plan(
         request,
         cpus,
         files,
         feed,
         feed * worker_bytes,
-        projection if feed else 0,
+        projection + field_cache if feed else 0,
         cache,
         writer,
         writer * per_writer if writer > 1 else 0,
@@ -219,4 +231,5 @@ def plan(  # noqa: PLR0913
         sql,
         early_sql,
         tuple(reasons),
+        field_cache,
     )
