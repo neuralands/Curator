@@ -88,6 +88,7 @@ class Partition:
     files: dict[str, list[Path]]
     rows: int
     queries: dict[str, str] | None = None
+    fanouts: tuple[int, ...] = ()
 
     def bind(self, db: DuckDBPyConnection, prefix: str) -> None:
         if self.queries is not None:
@@ -116,24 +117,33 @@ def _scatter(  # noqa: PLR0913
     root: Path,
     queries: dict[str, str],
     key_column: str,
-    buckets: int,
-    depth: int,
+    fanouts: tuple[int, ...],
 ) -> None:
     root.mkdir()
+    buckets = fanouts[-1]
+    if key_column == "rid":
+        # Changing the second hash argument can just permute already fixed low bits.
+        # Read the next mixed-radix digit instead. Even 64**MAX_DEPTH fits in UBIGINT.
+        stride = math.prod(fanouts[:-1])
+        bucket = f"(hash(rid,0) // {stride}::UBIGINT) % {buckets}"
+    else:
+        bucket = f"hash({key_column},{len(fanouts) - 1}) % {buckets}"
     for name, query in queries.items():
         # The partition function is purely physical. Equal logical keys always travel together.
-        relation = db.sql(f"SELECT t.*,hash({key_column},{depth})%{buckets} AS gpu_bucket FROM ({query}) t")
+        relation = db.sql(f"SELECT t.*,{bucket} AS gpu_bucket FROM ({query}) t")
         with log.access("cudf_scatter", reserve=1):
             relation.write_parquet(str(root / name), compression="zstd", partition_by=["gpu_bucket"])
         log.count(cudf_scatter_bytes=sum(p.stat().st_size for p in (root / name).rglob("*.parquet")))
 
 
-def _children(root: Path, empty: dict[str, Path], primary: str, parent_key: tuple[int, ...]) -> Iterator[Partition]:
+def _children(
+    root: Path, empty: dict[str, Path], primary: str, parent_key: tuple[int, ...], fanouts: tuple[int, ...]
+) -> Iterator[Partition]:
     for part in sorted((root / primary).glob("gpu_bucket=*")):
         files = {}
         for name, zero in empty.items():
             files[name] = sorted((root / name / part.name).glob("*.parquet")) or [zero]
-        yield Partition((*parent_key, int(part.name.split("=")[1])), files, _rows(files[primary]))
+        yield Partition((*parent_key, int(part.name.split("=")[1])), files, _rows(files[primary]), fanouts=fanouts)
 
 
 def _leaves(  # noqa: PLR0913
@@ -146,14 +156,15 @@ def _leaves(  # noqa: PLR0913
     key_column: str,
     rows: int,
     target: int,
-    parent: tuple[int, ...] = (),
     previous: Partition | None = None,
 ) -> Iterator[Partition]:
+    parent = previous.key if previous else ()
     depth = len(parent)
     fanout = min(MAX_FANOUT, log.settings["join_max_partitions"], max(1, math.ceil(rows / target)))
+    fanouts = (*previous.fanouts, fanout) if previous else (fanout,)
     level = root / uuid.uuid4().hex
-    _scatter(log, db, level, queries, key_column, fanout, depth)
-    children = list(_children(level, empty, primary, parent))
+    _scatter(log, db, level, queries, key_column, fanouts)
+    children = list(_children(level, empty, primary, parent, fanouts))
     if sum(part.rows for part in children) != rows:
         msg = "cuDF scatter changed partition coverage"
         raise ContractError(msg)
@@ -161,6 +172,12 @@ def _leaves(  # noqa: PLR0913
         previous.discard()
     for part in children:
         if part.rows <= target or depth >= MAX_DEPTH or fanout == 1:
+            yield part
+            continue
+        if key_column == "rid" and part.rows == rows:
+            # Keep the existing SQL fallback for an unsplittable range. Do not write
+            # the same four large relations at every remaining depth.
+            log.count(cudf_vote_stalled_splits=1, cudf_vote_stalled_rows=rows)
             yield part
             continue
         part.bind(db, "scatter_")
@@ -173,7 +190,7 @@ def _leaves(  # noqa: PLR0913
             yield part
             continue
         nested = {name: "SELECT * FROM scatter_" + name for name in queries}
-        yield from _leaves(log, db, root, nested, empty, primary, key_column, part.rows, target, part.key, part)
+        yield from _leaves(log, db, root, nested, empty, primary, key_column, part.rows, target, part)
 
 
 @contextmanager
@@ -415,7 +432,7 @@ def _seal_vote(  # noqa: PLR0913
     from curator_pretrain.streaming.join import _decide
 
     part.bind(db, "cu_part_")
-    key = ["cudf-rid-v1", inputs, protection, list(part.key)]
+    key = ["cudf-rid-v2", inputs, protection, list(part.key), list(part.fanouts)]
     limit = log.settings["max_rows"]
 
     def compute(dst: Path) -> dict:
@@ -453,11 +470,20 @@ def vote(log: Ledger, db: DuckDBPyConnection, folder: Path, protection: str, inp
     if not rows:
         _decide(db, folder / "votes.parquet", log.settings["max_rows"], protection)
         view(db, "votes", [folder / "votes.parquet"])
-        log.event("cudf_partition_summary", operator="vote", rows=0, gpu_partitions=0, cpu_partitions=0)
+        log.event(
+            "cudf_partition_summary",
+            operator="vote",
+            rows=0,
+            gpu_partitions=0,
+            cpu_partitions=0,
+            gpu_rows=0,
+            cpu_rows=0,
+            max_depth=0,
+        )
         return
     started = time.monotonic()
     results = []
-    calls, fallbacks = 0, 0
+    calls = fallbacks = gpu_rows = cpu_rows = max_depth = 0
     with partitions(log, db, VOTE_QUERIES, "selected", "rid", window.rows) as leaves:
 
         def requests() -> Iterator[tuple]:
@@ -470,10 +496,16 @@ def vote(log: Ledger, db: DuckDBPyConnection, folder: Path, protection: str, inp
             results.append(_seal_vote(log, db, part, sent, received, protection, inputs))
             calls += int(sent is not None)
             fallbacks += int(sent is None)
+            if sent is None:
+                cpu_rows += part.rows
+            else:
+                gpu_rows += part.rows
+            max_depth = max(max_depth, len(part.fanouts))
             log.event(
                 "cudf_partition",
                 operator="vote",
                 partition=list(part.key),
+                fanouts=list(part.fanouts),
                 rows=part.rows,
                 backend="duckdb" if sent is None else "cudf",
                 request_bytes=0 if sent is None else sent.nbytes,
@@ -501,5 +533,8 @@ def vote(log: Ledger, db: DuckDBPyConnection, folder: Path, protection: str, inp
         rows=rows,
         gpu_partitions=calls,
         cpu_partitions=fallbacks,
+        gpu_rows=gpu_rows,
+        cpu_rows=cpu_rows,
+        max_depth=max_depth,
         elapsed_s=time.monotonic() - started,
     )
