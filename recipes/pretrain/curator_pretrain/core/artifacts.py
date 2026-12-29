@@ -1028,7 +1028,7 @@ class ArtifactStore:
         return ref
 
     @contextmanager
-    def verified_inputs(self, refs: tuple[ArtifactRef, ...]) -> Iterator[Callable[[], None]]:
+    def verified_inputs(self, refs: tuple[ArtifactRef, ...], *, executor=None) -> Iterator[Callable[[], None]]:
         """Check immutable direct parents on entry and once more immediately before publishing.
 
         The calling operation installs the yielded guard on its own snapshot. Other
@@ -1036,12 +1036,22 @@ class ArtifactStore:
         Callers receive private manifest copies and cannot mutate a cached proof.
         """
         previous = getattr(self._operation_inputs, "parents", None)
-        parents = {ref: self._verify_full(ref) for ref in dict.fromkeys(refs)}
+        unique = tuple(dict.fromkeys(refs))
+        if executor is None:
+            parents = {ref: self._verify_full(ref) for ref in unique}
+        else:
+            from curator_pretrain.infra.parallel_checks import checked_map
+
+            parents = dict(zip(unique, checked_map(executor, self._verify_full, unique), strict=True))
         self._operation_inputs.parents = parents
 
         def recheck() -> None:
-            for ref in parents:
-                self.audit(ref)
+            if executor is None:
+                for ref in parents:
+                    self.audit(ref)
+            else:
+                # All original independent fresh audits finish before publication.
+                list(checked_map(executor, self.audit, parents))
 
         try:
             yield recheck
@@ -1075,20 +1085,24 @@ class ArtifactStore:
     def _verify_full(self, ref: ArtifactRef, *, fresh: bool = False) -> dict[str, Any]:
         started = time.perf_counter()
         checked_bytes = reused_bytes = reads = hits = 0
+        # Stream scheduling may parallelize independent external raw file reads.
+        # The same checksum function and all existing label checks remain authoritative.
+        counters_lock = threading.Lock()
 
         def checksum(path: Path) -> str:
             nonlocal checked_bytes, reused_bytes, reads, hits
             if self._file_checks is None:
-                checked_bytes += path.stat().st_size
-                reads += 1
-                return file_sha256(path)
-            actual, reused, size = self._file_checks.checksum(path, fresh=fresh)
-            if reused:
-                reused_bytes += size
-                hits += 1
+                size = path.stat().st_size
+                actual, reused = file_sha256(path), False
             else:
-                checked_bytes += size
-                reads += 1
+                actual, reused, size = self._file_checks.checksum(path, fresh=fresh)
+            with counters_lock:
+                if reused:
+                    reused_bytes += size
+                    hits += 1
+                else:
+                    checked_bytes += size
+                    reads += 1
             return actual
 
         folder = _sealed_member(self.root, ref.relative_path)
@@ -1148,7 +1162,8 @@ class ArtifactStore:
             raise ContractError(msg)
         from curator_pretrain.stages.s01_normalize.raw_objects import verify_reference_manifest
 
-        verify_reference_manifest(folder, manifest, checksum=checksum)
+        raw_verifier = getattr(self, "stream_raw_verifier", verify_reference_manifest)
+        raw_verifier(folder, manifest, checksum=checksum)
         self._check_labels(folder, manifest_sha, manifest, verified_files, fresh=fresh)
         self._record_checks(reads, hits, (reused_bytes, checked_bytes), fresh, started)
         return manifest

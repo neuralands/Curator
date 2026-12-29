@@ -24,8 +24,9 @@ if TYPE_CHECKING:
 
 class Writer:
     """One snapshot owner. Key by source as schemas may differ. Charge queued and buffered bytes."""
-    def __init__(self, snapshot, log):
+    def __init__(self, snapshot, log, *, size_of=None):
         self.snapshot = snapshot
+        self.size_of = size_of or (lambda row: len(encode(row)))
         self.log = log
         settings = log.settings
         self.cap = settings["writer_bytes"]
@@ -36,7 +37,7 @@ class Writer:
 
     def write(self, channel, source, row):
         k = channel, source
-        size = len(encode(row))
+        size = self.size_of(row)
         while self.total and self.total + size > self.cap:
             if not self.pending:
                 self.flush(max(self.bytes, key=self.bytes.get))
@@ -129,30 +130,65 @@ def stage_closed(log, reader, part, parent, inventory):
     return packets
 
 
+def _append_row(writer, refs, parent, row, action, reason, attrs, adopted=False):
+    rid, source = row["trace_record_id"], row["trace_source_id"]
+    reference = refs[source]
+    edge = dict(output_record_id=rid, input_record_id=rid, input_artifact_id=reference.artifact_id,
+                input_manifest_sha256=reference.manifest_sha256, trace_source_locator=row["trace_source_locator"],
+                logical_parent=parent[source].artifact_id, relation="normalized_from")
+    edge.update(trace_source_id=source, input_snapshot_id=row["trace_source_snapshot_id"],
+                logical_manifest_sha256=parent[source].manifest_sha256)
+    writer.write("lineage", source, edge)
+    writer.write("decisions", source, dict(trace_record_id=rid, trace_content_hash=row.get("trace_content_hash"),
+                 trace_source_id=source, action=action, reason_code=reason, evidence=encode(attrs).decode()))
+    row["trace_logical_parent"] = parent[source].artifact_id
+    if action == "keep":
+        if not adopted:
+            _accepted(row, reason)
+            writer.write("data", source, row)
+    else:
+        row.update(trace_clean_keep=False, trace_selection_reason=reason, trace_decision_status=action)
+        writer.write("rejected", source, row)
+
+
+def _emit_block(block, entries, readers, append):
+    clean = None
+    for entry in entries:
+        if entry["adopted"]:
+            row = dict(trace_record_id=entry["rid"], trace_source_id=entry["source"],
+                       trace_content_hash=entry["version"], trace_source_snapshot_id=entry["snapshot"],
+                       trace_source_locator=entry["locator"])
+        else:
+            if clean is None:
+                clean, _ = readers[entry["source"]].recover(block)
+            row = clean[entry["pos"]]
+            if (entry["rid"], entry["version"]) != (row["trace_record_id"], content_id(row["text"])):
+                raise ContractError("Build L2 received stale content")
+            row.update(trace_native_exact_md5=entry["md5"], trace_md5_content_hash=entry["version"])
+        attrs = json.loads(entry["attrs"] or "{}")
+        attrs["trace_resolved_representative"] = entry["terminal"]
+        reason = entry["note"] or next(iter(attrs.get("trace_decision_reasons", [])), "kept")
+        append(row, entry["action"], reason, attrs, entry["adopted"])
+
+
+_FINAL_QUERY = """WITH final AS (SELECT rid,source,version,block,pos,action,attrs,note,terminal
+     FROM decided WHERE role='candidate'
+     UNION ALL SELECT rid,source,version,block,pos,'exclude',NULL,'source_exact',local_rep
+     FROM local_excluded WHERE role='candidate')
+     SELECT f.*, k.md5,k.locator,k.snapshot,a.rid IS NOT NULL AS adopted FROM final f
+     JOIN raw_keys k USING(rid,version,source,block,pos) LEFT JOIN early_data a USING(rid,version)
+     ORDER BY f.block,f.pos"""
+
+
 def _write(log, snapshot, readers, ranges, logical, decisions, staged):
     base = directory(log.run, decisions)
     parent = {log.run.store.verify(ref)["metadata"]["proof"]["source"]: ref for ref in logical}
     writer = Writer(snapshot, log)
 
+    refs = {source: reader.ref for source, reader in readers.items()}
+
     def append(row, action, reason, attrs, adopted=False):
-        rid, source = row["trace_record_id"], row["trace_source_id"]
-        reference = readers[source].ref
-        edge = dict(output_record_id=rid, input_record_id=rid, input_artifact_id=reference.artifact_id,
-                    input_manifest_sha256=reference.manifest_sha256, trace_source_locator=row["trace_source_locator"],
-                    logical_parent=parent[source].artifact_id, relation="normalized_from")
-        edge.update(trace_source_id=source, input_snapshot_id=row["trace_source_snapshot_id"],
-                    logical_manifest_sha256=parent[source].manifest_sha256)
-        writer.write("lineage", source, edge)
-        writer.write("decisions", source, dict(trace_record_id=rid, trace_content_hash=row.get("trace_content_hash"),
-                     trace_source_id=source, action=action, reason_code=reason, evidence=encode(attrs).decode()))
-        row["trace_logical_parent"] = parent[source].artifact_id
-        if action == "keep":
-            if not adopted:
-                _accepted(row, reason)
-                writer.write("data", source, row)
-        else:
-            row.update(trace_clean_keep=False, trace_selection_reason=reason, trace_decision_status=action)
-            writer.write("rejected", source, row)
+        _append_row(writer, refs, parent, row, action, reason, attrs, adopted)
 
     try:
         with log.sql() as db:
@@ -169,31 +205,9 @@ def _write(log, snapshot, readers, ranges, logical, decisions, staged):
                     "Premature keep was not confirmed")
             else:
                 db.execute("CREATE VIEW early_data AS SELECT rid,version FROM decided WHERE false")
-            query = """WITH final AS (SELECT rid,source,version,block,pos,action,attrs,note,terminal
-                 FROM decided WHERE role='candidate'
-                 UNION ALL SELECT rid,source,version,block,pos,'exclude',NULL,'source_exact',local_rep
-                 FROM local_excluded WHERE role='candidate')
-                 SELECT f.*, k.md5,k.locator,k.snapshot,a.rid IS NOT NULL AS adopted FROM final f
-                 JOIN raw_keys k USING(rid,version,source,block,pos) LEFT JOIN early_data a USING(rid,version)
-                 ORDER BY f.block,f.pos"""
+            query = _FINAL_QUERY
             for block, entries in groups(db, query, log.settings["max_rows"]):
-                clean = None
-                for entry in entries:
-                    if entry["adopted"]:
-                        row = dict(trace_record_id=entry["rid"], trace_source_id=entry["source"],
-                                   trace_content_hash=entry["version"], trace_source_snapshot_id=entry["snapshot"],
-                                   trace_source_locator=entry["locator"])
-                    else:
-                        if clean is None:
-                            clean, _ = readers[entry["source"]].recover(block)
-                        row = clean[entry["pos"]]
-                        if (entry["rid"], entry["version"]) != (row["trace_record_id"], content_id(row["text"])):
-                            raise ContractError("Build L2 received stale content")
-                        row.update(trace_native_exact_md5=entry["md5"], trace_md5_content_hash=entry["version"])
-                    attrs = json.loads(entry["attrs"] or "{}")
-                    attrs["trace_resolved_representative"] = entry["terminal"]
-                    reason = entry["note"] or next(iter(attrs.get("trace_decision_reasons", [])), "kept")
-                    append(row, entry["action"], reason, attrs, entry["adopted"])
+                _emit_block(block, entries, readers, append)
         for ref in ranges:
             with pq.ParquetFile(directory(log.run, ref) / "rejected.parquet") as file:
                 for batch in log.run.store.iter_batches(file):
@@ -256,11 +270,6 @@ def publish(log, readers, ranges, logical, exact, fuzzy, marks, decisions, froze
 
 def validate(snapshot, metadata):
     """Reopen committed inputs and prove both membership and row identity, including on cache registration."""
-    import duckdb
-
-    from curator_pretrain.registry.domain_eval import resolve
-    from curator_pretrain.registry.l0_annotations import annotation, cached_store
-
     app, store = snapshot.application, snapshot.store
     config = store.run_info(app.pipeline_run_id)["config"]
     contract = config.get("streaming", {}).get("contract")
@@ -273,6 +282,57 @@ def validate(snapshot, metadata):
             or config["evaluation"]["mode"] != "release" or metadata["physical_l1"] != ZERO
             or metadata["logical_sources"] != app.parameters["logical"] or metadata["diagnostic_only"]):
         raise ContractError("Wrong publication boundary for logical L1")
+    _validate_payload(snapshot, metadata, config)
+
+
+def _decode_original(value):
+    # Keep the same JSON value contract; the legacy parser handles extensions.
+    try:
+        import msgspec
+        return msgspec.json.decode(value)
+    except (ImportError, ValueError):
+        return json.loads(value)
+
+
+def _validate_body_shard(path, store, sources, raw, logical):
+    from curator_pretrain.registry.l0_annotations import annotation, cached_store
+
+    def annotated(records: pa.RecordBatch) -> Iterator[tuple[str, dict, dict, object]]:
+        from itertools import groupby
+
+        for source, group in groupby(records.to_pylist(), lambda row: row["trace_source_id"]):
+            provider = cached_store(sources[source]["resolved_l0_labels"])
+            items = ((json.loads(row["trace_source_locator"]), row, None) for row in group)
+            for location, row, _ in provider.join_records(sources[source], raw[source], items):
+                yield source, location, row, provider
+
+    with pq.ParquetFile(path) as parquet:
+        from curator_pretrain.core.sublabel_contract import LABEL_FIELDS
+        required={"trace_record_id","trace_source_id","trace_source_snapshot_id","trace_source_locator","trace_logical_parent","trace_content_hash","id","text","primary_domain","processing_domain","source_payload_json","data_types","language",*LABEL_FIELDS}
+        columns=[name for name in parquet.schema_arrow.names if name in required or name.startswith("trace_l0_")]
+        for batch in store.iter_batches(parquet, columns=columns, batch_size=64):
+            for source, locator, row, provider in annotated(batch):
+                expected = annotation(sources[source], raw[source], locator, store=provider,
+                                      original=_decode_original(row["source_payload_json"]))
+                if (row["trace_record_id"] != digest({"snapshot": raw[source]["source_snapshot_id"], "locator": locator})
+                        or row["trace_source_snapshot_id"] != raw[source]["source_snapshot_id"]
+                        or row["trace_logical_parent"] != logical[source]
+                        or row["trace_content_hash"] != content_id(row["text"])
+                        or row["id"] != row["trace_content_hash"]
+                        or row["primary_domain"] != [row["processing_domain"]]
+                        or any(row.get(k) != v for k, v in expected.items())):
+                    raise ContractError(f"Broken identity or inherited labels at {source}/{locator}")
+
+
+def _validate_payload(snapshot, metadata, config, *, expected_mark_status="sealed", body_audit=None):
+    """Content, dependency and label audit after the caller checks publication authority."""
+    import duckdb
+
+    from curator_pretrain.registry.domain_eval import resolve
+    from curator_pretrain.registry.l0_annotations import annotation, cached_store
+
+    app, store = snapshot.application, snapshot.store
+    contract = config.get("streaming", {}).get("contract")
     parents = {ref.artifact_id: ref for ref in app.inputs}
     docs = {key: store.verify(ref) for key, ref in parents.items()}
     def evidence(item, kind):
@@ -395,7 +455,7 @@ def validate(snapshot, metadata):
                     or projected["metadata"]["proof"]["range_seals"] != inventories[sid]["metadata"]["proof"]["range_seals"]):
                 raise ContractError("Mark and Global Exact refer to different clean intervals")
         union = resolve(config, domains)
-        if scope in seals or mark["status"] != "sealed" or mark["eval_sha256"] != union["manifest_sha256"]:
+        if scope in seals or mark["status"] != expected_mark_status or union["status"] != expected_mark_status or mark["eval_sha256"] != union["manifest_sha256"]:
             raise ContractError("Changed, duplicated or partial protected scope")
         seals[scope] = mark["eval_sha256"]
     if (not seals or not set().union(*routes.values()) <= seals.keys() or seals != app.parameters["eval_seals"] or seals != metadata["eval_seals"]
@@ -409,31 +469,34 @@ def validate(snapshot, metadata):
                          and docs[doc["inputs"][0]["artifact_id"]]["metadata"]["level"] == "L0"}
     if set(raw) != candidate_sources:
         raise ContractError("One or more direct L0 parents have no candidate receipt")
-    def annotated(records: pa.RecordBatch) -> Iterator[tuple[str, dict, dict, object]]:
-        from itertools import groupby
+    if body_audit is None:
+        def annotated(records: pa.RecordBatch) -> Iterator[tuple[str, dict, dict, object]]:
+            from itertools import groupby
 
-        for source, group in groupby(records.to_pylist(), lambda row: row["trace_source_id"]):
-            provider = cached_store(sources[source]["resolved_l0_labels"])
-            items = ((json.loads(row["trace_source_locator"]), row, None) for row in group)
-            for location, row, _ in provider.join_records(sources[source], raw[source], items):
-                yield source, location, row, provider
+            for source, group in groupby(records.to_pylist(), lambda row: row["trace_source_id"]):
+                provider = cached_store(sources[source]["resolved_l0_labels"])
+                items = ((json.loads(row["trace_source_locator"]), row, None) for row in group)
+                for location, row, _ in provider.join_records(sources[source], raw[source], items):
+                    yield source, location, row, provider
 
-    for path in (snapshot.work / "data").glob("*.parquet"):
-        with pq.ParquetFile(path) as parquet:
-            for batch in store.iter_batches(parquet):
-                for source, locator, row, provider in annotated(batch):
-                    expected = annotation(sources[source], raw[source], locator, store=provider,
-                                          original=json.loads(row["source_payload_json"]))
-                    if (row["trace_record_id"] != digest({"snapshot": raw[source]["source_snapshot_id"], "locator": locator})
-                            or row["trace_source_snapshot_id"] != raw[source]["source_snapshot_id"]
-                            or row["trace_logical_parent"] != logical[source]
-                            or row["trace_content_hash"] != content_id(row["text"])
-                            or row["id"] != row["trace_content_hash"]
-                            or row["primary_domain"] != [row["processing_domain"]]
-                            or any(row.get(k) != v for k, v in expected.items())):
-                        raise ContractError(f"Broken identity or inherited labels at {source}/{locator}")
+        for path in (snapshot.work / "data").glob("*.parquet"):
+            with pq.ParquetFile(path) as parquet:
+                for batch in store.iter_batches(parquet):
+                    for source, locator, row, provider in annotated(batch):
+                        expected = annotation(sources[source], raw[source], locator, store=provider,
+                                              original=json.loads(row["source_payload_json"]))
+                        if (row["trace_record_id"] != digest({"snapshot": raw[source]["source_snapshot_id"], "locator": locator})
+                                or row["trace_source_snapshot_id"] != raw[source]["source_snapshot_id"]
+                                or row["trace_logical_parent"] != logical[source]
+                                or row["trace_content_hash"] != content_id(row["text"])
+                                or row["id"] != row["trace_content_hash"]
+                                or row["primary_domain"] != [row["processing_domain"]]
+                                or any(row.get(k) != v for k, v in expected.items())):
+                            raise ContractError(f"Broken identity or inherited labels at {source}/{locator}")
+    else:
+        body_audit(snapshot, sources, raw, logical)
     opt = config["streaming"]
-    with duckdb.connect(config={"threads":"1","memory_limit":str(opt["reducer_memory_bytes"])+"B",
+    with duckdb.connect(config={"threads":"1" if body_audit is None else "6","memory_limit":str(opt["reducer_memory_bytes"])+"B",
                                 "temp_directory":str(snapshot.work.parent / ("audit-" + snapshot.attempt_id)),
                                 "max_temp_directory_size":str(opt["reducer_spill_bytes"])+"B"}) as db:
         view(db, "accepted", list((snapshot.work / "data").glob("*.parquet")))
@@ -453,7 +516,7 @@ def validate(snapshot, metadata):
                           for i, m in docs.items() if m["metadata"].get("material") == "ranges"])
         if contract == V2:
             same(db, "reject_index", "early", "rid,reason")
-        same(db, "(SELECT trace_record_id rid,trace_content_hash version FROM accepted)",
+        same(db, "(SELECT trace_record_id rid,trace_content_hash AS version FROM accepted)",
              "(SELECT * FROM resolved WHERE role='candidate' AND action='keep')")
         db.execute("""CREATE VIEW expected AS SELECT rid FROM resolved WHERE role='candidate'
                      UNION ALL SELECT rid FROM local_removed WHERE role='candidate' UNION ALL SELECT rid FROM early""")

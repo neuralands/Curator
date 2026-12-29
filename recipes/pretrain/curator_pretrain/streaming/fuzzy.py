@@ -2,6 +2,7 @@
 """Range signatures and native LSH/edges/CC over one frozen comparison space."""
 from __future__ import annotations
 
+import os
 import uuid
 from pathlib import Path
 
@@ -10,6 +11,7 @@ import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
 from curator_pretrain.core.contracts import ContractError
+from curator_pretrain.infra.edge_budget import budget_edges
 from curator_pretrain.stages.s02_curation.native_policy import NativeMinHashParams
 from curator_pretrain.streaming.material import directory, groups, material, output, reject, routed_view, same, view
 from curator_pretrain.streaming.rank import number
@@ -28,14 +30,35 @@ def _components(log, folder, signatures, params):
                      rmm_pool_size=log.run.config["execution"]["native_shuffle_pool_bytes"] or "auto",
                      minhashes_per_band=params.minhashes_per_band, bands_per_iteration=params.bands_per_iteration)
     from .candidates import enabled, resident_buckets
-    resident = enabled(
-        log, lambda: sum(pq.read_metadata(file).num_rows for task in signatures for file in task.data), common=True
-    )
-    buckets = resident_buckets(log, stage, folder, signatures) if resident else run_stage("lsh", stage, signatures)
+    from curator_pretrain.infra import resident_dedup
+
+    bounded_buckets = resident_dedup.lsh(log, stage, folder, signatures)
+    resident = False
+    if bounded_buckets is not None:
+        buckets = bounded_buckets
+    else:
+        resident = enabled(
+            log, lambda: sum(pq.read_metadata(file).num_rows for task in signatures for file in task.data), common=True
+        )
+        buckets = resident_buckets(log, stage, folder, signatures) if resident else resident_dedup.native_lsh(
+            log, stage, signatures, run_stage)
     if {Path(p).parent.resolve() for t in buckets for p in t.data} != {Path(p).resolve() for p in stage.output_paths}:
         raise ContractError("Missing native LSH iterations")
     edge_stage = BucketsToEdgesStage(output_path=str(folder), edge_chunk_rows=log.settings["edge_chunk_rows"])
-    edges = [edge_stage.process(b) for b in buckets] if resident else run_stage("edges", edge_stage, buckets) if buckets else []
+    edge_stage = budget_edges(log, edge_stage, len(buckets), resident=resident)
+    if bounded_buckets is not None and os.environ.get("CURATOR_P0_SIGN_PARALLEL") == "1":
+        from concurrent.futures import ThreadPoolExecutor
+
+        # Bounded resident band windows already live on the driver's scratch.
+        # The original CPU stage writes one independent, uniquely named file
+        # per band; avoid a second Ray actor-pool cold start.
+        workers = max(1, min(len(buckets), 4, log.global_fuzzy_cpus - log.settings["gpu_workers"] - 2,
+                             log.settings["open_files"] // 8))
+        with ThreadPoolExecutor(workers, thread_name_prefix="stream-edges") as pool:
+            edges = list(pool.map(edge_stage.process, buckets))
+        log.event("p0_resident_edges", workers=workers, partitions=len(edges))
+    else:
+        edges = [edge_stage.process(b) for b in buckets] if resident else run_stage("edges", edge_stage, buckets) if buckets else []
     log.event("fuzzy_expansion", edges=sum(t._metadata["task_weight"] for t in edges),
               largest_bucket=max((t._metadata["largest_bucket"] for t in edges), default=0),
               edge_chunk_rows=log.settings["edge_chunk_rows"])
@@ -44,7 +67,9 @@ def _components(log, folder, signatures, params):
     nonempty = [t for t in edges if any(pq.ParquetFile(p).metadata.num_rows for p in t.data)]
     if not nonempty:
         return [], []
-    components = run_stage("components", ConnectedComponentsStage(output_path=str(folder)), nonempty)
+    components = resident_dedup.components(log, folder, nonempty)
+    if components is None:
+        components = run_stage("components", ConnectedComponentsStage(output_path=str(folder)), nonempty)
     return [p for task in nonempty for p in task.data], [p for task in components for p in task.data]
 
 
@@ -178,7 +203,7 @@ def domain_fuzzy(log, devices, readers, scoped, domain, sources, signed, *, scop
         scratch = log.temp / uuid.uuid4().hex
         scratch.mkdir()
         signatures = []
-        with log.sql() as db:
+        with log.sql(threads=4) as db:
             if scopes is not None:
                 view(db,"domain_input",[directory(log.run,r)/"clean-survivors.parquet" for r in dict.fromkeys(sources)])
             else:
@@ -223,7 +248,7 @@ def domain_fuzzy(log, devices, readers, scoped, domain, sources, signed, *, scop
                     flush()
             flush()
         edges, labels = _components(log, scratch, signatures, params) if signatures else ([], [])
-        with log.sql() as db:
+        with log.sql(threads=4) as db:
             view(db, "numbered", [folder / "fuzzy-map.parquet"])
             if edges:
                 view(db, "links", edges)
@@ -264,44 +289,114 @@ def domain_fuzzy(log, devices, readers, scoped, domain, sources, signed, *, scop
     if scopes is None:
         return material(log,"domain_fuzzy",[domain,mode,policy,scoped.domain_execution["recipe"]],sources,produce)
 
-    from .verification import verify
     from curator_pretrain.core.contracts import digest
+    from curator_pretrain.infra.fuzzy_pool import verify_initial
+
+    from contextlib import ExitStack
+    from concurrent.futures import ThreadPoolExecutor
+    from tempfile import TemporaryDirectory
+    import shutil
+    from curator_pretrain.core.contracts import file_sha256
+
     parents=list(dict.fromkeys(sources))
-    candidate=material(log,"fuzzy_candidates",[domain,mode,policy["minhash"]],parents,produce)
     config=log.run.config
-    def check(folder):
-        with log.sql() as db:
-            view(db,"components",[directory(log.run,candidate)/"components.parquet"])
-            db.execute("CREATE VIEW verification_input AS SELECT *,false AS blocked,false AS guard FROM components")
-            stats=verify(log,db,readers,folder)
-            db.execute("CREATE VIEW verified_members AS SELECT c.*,v.verified_rep AS rep FROM components c JOIN verified v USING(rid,version)")
-            paths=[]
-            for d in sorted(scopes):
-                if domain!="global" and d!=domain:
-                    continue
-                if not d.replace("_","").isalnum():
-                    raise ContractError("Unbound substring route")
-                db.execute(f"CREATE OR REPLACE VIEW matched AS SELECT * FROM verified_members WHERE domain='{d}'")
-                extra=scopes[d].components.get("substring")
-                path=folder/("removed-"+d+".parquet")
-                if extra and db.sql("SELECT count(*) FROM matched").fetchone()[0]:
-                    target=folder/d
-                    target.mkdir()
-                    _substring(db,extra[0],readers,limit,target)
-                    output(db,path,"SELECT * FROM removed")
+    speculative = (os.environ.get("CURATOR_P0_FUZZY_OVERLAP") == "1"
+                   and domain == "global" and config.get("pipeline_mode") == "product"
+                   and config["evaluation"]["mode"] == "diagnostic"
+                   and config["automation"]["cache_mode"] == "off" and not log.run.resuming)
+
+    with ExitStack() as overlap:
+        future = None
+        copied = None
+        source_sha = None
+        staging = None
+
+        def prepare_candidate(folder):
+            nonlocal future, copied, source_sha, staging
+            if future is not None:
+                # If a previous material attempt was retried, drain its speculative
+                # work before admitting a replacement; never borrow its products.
+                future.result()
+                future = copied = source_sha = staging = None
+            proof = produce(folder)
+            source = folder/"components.parquet"
+            if speculative and source.stat().st_size <= min(256 << 20, log.settings["ready_bytes"] // 4):
+                staging = Path(overlap.enter_context(TemporaryDirectory(dir=log.temp, prefix="fuzzy-early-")))
+                copied = staging/"components.parquet"
+                shutil.copyfile(source, copied)
+                source_sha = file_sha256(source)
+                if file_sha256(copied) != source_sha:
+                    raise ContractError("Speculative Fuzzy input changed during staging")
+                executor = overlap.enter_context(ThreadPoolExecutor(1, thread_name_prefix="fuzzy-preverify"))
+
+                def work():
+                    with log.sql(threads=4) as db:
+                        view(db, "components", [copied])
+                        db.execute("CREATE VIEW verification_input AS SELECT *,false AS blocked,false AS guard FROM components")
+                        stats = verify_initial(log, db, readers, staging, domain)
+                    if file_sha256(copied) != source_sha:
+                        raise ContractError("Speculative Fuzzy input changed during verification")
+                    receipts = {name: file_sha256(staging/name)
+                                for name in ("verification.parquet", "pair-evidence.parquet")}
+                    return stats, receipts
+
+                future = executor.submit(work)
+                log.event("p0_fuzzy_early_submitted", bytes=source.stat().st_size)
+            return proof
+
+        candidate=material(log,"fuzzy_candidates",[domain,mode,policy["minhash"]],parents,prepare_candidate if speculative else produce)
+        def check(folder):
+            early = future.result() if future is not None else None
+            with log.sql(threads=4) as db:
+                view(db,"components",[directory(log.run,candidate)/"components.parquet"])
+                db.execute("CREATE VIEW verification_input AS SELECT *,false AS blocked,false AS guard FROM components")
+                if future is None:
+                    stats = verify_initial(log, db, readers, folder, domain)
                 else:
-                    output(db,path,"SELECT rid,false AS removed FROM matched")
-                paths.append(path)
-            view(db,"substring_results",paths)
-            same(db,"substring_results","components","rid")
-            output(db,folder/"fuzzy.parquet","""SELECT c.rid,c.version,c.domain,c.source,c.cluster,c.numeric_id,
-                v.verified_rep AS fuzzy_rep,v.protected AS retained,v.review,v.verification_reason,v.policy,m.removed
-                FROM components c JOIN verified v USING(rid,version) JOIN substring_results m USING(rid)
-                ORDER BY c.source,c.numeric_id""")
-            view(db,"results",[folder/"fuzzy.parquet"])
-            same(db,"components","results","rid,version,domain")
-            seen=[r[0] for r in db.sql("SELECT DISTINCT domain FROM components ORDER BY domain").fetchall()]
-            return dict(domain=domain,domains=seen,scope_id=candidate.manifest_sha256,
-                candidate=candidate.to_dict(),verification=digest(config["domain_hooks"]),stats=stats)
-    return material(log,"global_fuzzy" if domain=="global" else "domain_fuzzy",
-        [domain,config["domain_hooks"],config["verification_limits"]],[candidate],check)
+                    # The Product material validates its sealed candidate independently
+                    # before this callback. Bind speculative outputs to those exact bytes.
+                    stats, receipts = early
+                    sealed = directory(log.run,candidate)/"components.parquet"
+                    if file_sha256(sealed) != source_sha or file_sha256(copied) != source_sha:
+                        raise ContractError("Speculative Fuzzy input differs from sealed candidate")
+                    for name, checksum in receipts.items():
+                        path = staging/name
+                        if file_sha256(path) != checksum:
+                            raise ContractError("Speculative Fuzzy output changed")
+                        shutil.copyfile(path, folder/name)
+                        if file_sha256(folder/name) != checksum:
+                            raise ContractError("Speculative Fuzzy output copy changed")
+                    view(db, "verified", [folder/"verification.parquet"])
+                    same(db, "verification_input", "verified")
+                    log.event("p0_fuzzy_early_consumed", rows=pq.read_metadata(folder/"verification.parquet").num_rows)
+                db.execute("CREATE VIEW verified_members AS SELECT c.*,v.verified_rep AS rep FROM components c JOIN verified v USING(rid,version)")
+                paths=[]
+                for d in sorted(scopes):
+                    if domain!="global" and d!=domain:
+                        continue
+                    if not d.replace("_","").isalnum():
+                        raise ContractError("Unbound substring route")
+                    db.execute(f"CREATE OR REPLACE VIEW matched AS SELECT * FROM verified_members WHERE domain='{d}'")
+                    extra=scopes[d].components.get("substring")
+                    path=folder/("removed-"+d+".parquet")
+                    if extra and db.sql("SELECT count(*) FROM matched").fetchone()[0]:
+                        target=folder/d
+                        target.mkdir()
+                        _substring(db,extra[0],readers,limit,target)
+                        output(db,path,"SELECT * FROM removed")
+                    else:
+                        output(db,path,"SELECT rid,false AS removed FROM matched")
+                    paths.append(path)
+                view(db,"substring_results",paths)
+                same(db,"substring_results","components","rid")
+                output(db,folder/"fuzzy.parquet","""SELECT c.rid,c.version,c.domain,c.source,c.cluster,c.numeric_id,
+                    v.verified_rep AS fuzzy_rep,v.protected AS retained,v.review,v.verification_reason,v.policy,m.removed
+                    FROM components c JOIN verified v USING(rid,version) JOIN substring_results m USING(rid)
+                    ORDER BY c.source,c.numeric_id""")
+                view(db,"results",[folder/"fuzzy.parquet"])
+                same(db,"components","results","rid,version,domain")
+                seen=[r[0] for r in db.sql("SELECT DISTINCT domain FROM components ORDER BY domain").fetchall()]
+                return dict(domain=domain,domains=seen,scope_id=candidate.manifest_sha256,
+                    candidate=candidate.to_dict(),verification=digest(config["domain_hooks"]),stats=stats)
+        return material(log,"global_fuzzy" if domain=="global" else "domain_fuzzy",
+            [domain,config["domain_hooks"],config["verification_limits"]],[candidate],check)

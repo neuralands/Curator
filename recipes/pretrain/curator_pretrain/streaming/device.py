@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import time
 from collections import deque
 from concurrent.futures import FIRST_COMPLETED, Future, wait
@@ -212,6 +213,15 @@ def _compute(op, table, spec, info, returns):
     policy = spec["policy"]
     settings = GPUSettings(**policy["gpu"])
     _initialize(json.dumps(policy["gpu"], sort_keys=True), spec["scratch"])
+    if spec.get("wide_feature_chunks") and settings.rmm_pool_bytes is None:
+        from dataclasses import replace
+
+        # Execution granularity only. Keep the original per-record feature,
+        # evidence and complete-batch limits, and scale to each device's capacity.
+        free, _ = cp.cuda.runtime.memGetInfo()
+        rows = max(settings.feature_chunk_rows, min(settings.max_batch_features, 2 << 20, free // 4096))
+        settings = replace(settings, feature_chunk_rows=rows)
+        info["feature_chunk_rows"] = rows
     upload = None
     if spec["copy_buffers"]:
         from functools import partial
@@ -271,7 +281,7 @@ def _scratch(root):
     return str(folder)
 
 
-def _warmup(root, owner, settings, signatures):
+def _warmup(root, owner, settings, signatures, wide_pool=False):
     """Prepare the actor's actual CUDA module and cached stages. Never emit a data receipt."""
     start = time.perf_counter()
     _require_owner(str(Path(root) / "_OWNER"), owner)
@@ -283,6 +293,18 @@ def _warmup(root, owner, settings, signatures):
     folder = _scratch(Path(root) / "cuda")
     if len(settings) == 1:
         _initialize(settings[0], folder)
+    # Each resident worker owns one Ray GPU. Bound the pool independently by
+    # that device's free memory; explicit domain allocator policies take precedence.
+    if wide_pool and settings and all(json.loads(p)["rmm_pool_bytes"] is None for p in settings):
+        free, total = cp.cuda.runtime.memGetInfo()
+        cap = min(12 << 30, free // 4, total // 6)
+        cap = cap // (256 << 20) * (256 << 20)
+        if cap >= 2 << 30:
+            rmm.mr.set_current_device_resource(rmm.mr.PoolMemoryResource(
+                rmm.mr.CudaMemoryResource(), initial_pool_size=512 << 20, maximum_pool_size=cap))
+            from rmm.allocators.cupy import rmm_cupy_allocator
+
+            cp.cuda.set_allocator(rmm_cupy_allocator)
     # Heterogeneous pool policies are initialized by their own request, as in _compute.
     resource = type(rmm.mr.get_current_device_resource()).__name__
     cp.cuda.runtime.getDevice()
@@ -380,6 +402,17 @@ def _bounded(op, table, spec, high, low, info, returns, pieces):
         _bounded(op, part, spec, high, low, info, returns, pieces)
 
 
+def _bound_partition_return(op: str, table: pa.Table, spec: dict) -> None:
+    limit = spec.get("partition_return_bytes")
+    if limit is None:
+        return
+    if (not op.startswith("trial_") or len(table) != 1
+            or not isinstance(limit, int) or not 0 < limit <= spec["return_limit"]):
+        msg = "Invalid relational GPU partition return budget"
+        raise ContractError(msg)
+    spec["return_limit"] = limit
+
+
 class DeviceQueue:
     """Group compatible ready requests only. Material dependencies stay outside the GPU queue."""
     def __init__(self, ledger, scoped):
@@ -392,6 +425,10 @@ class DeviceQueue:
         available = self.session._devices
         if self.opt["gpu_workers"] > available:
             raise ContractError("Requested GPU slots are unavailable")
+        from curator_pretrain.infra.resident_dedup import enabled as resident_enabled
+
+        if resident_enabled(ledger):
+            self.session.configure_stream_slots(self.opt["gpu_workers"])
         pool_bytes = int(ray.cluster_resources().get("object_store_memory", self.opt["ready_bytes"] * 2))
         # A pending call may own both a submitted input and a returned Ray object.
         available_bytes = int(pool_bytes * self.opt["object_store_fraction"])
@@ -414,7 +451,14 @@ class DeviceQueue:
         policies = [scope.domain_execution["policy"] for scope in scoped.values()]
         settings = sorted({json.dumps(p["decontamination"]["gpu"], sort_keys=True) for p in policies}) if ledger.run.config.get("pipeline_mode")!="test" else []
         signatures = sorted({json.dumps(p["dedup"]["minhash"], sort_keys=True) for p in policies})
-        self.prepare = _warmup, (str(ledger.temp), ledger.owner, settings, signatures)
+        config = ledger.run.config
+        self.wide_features = (os.environ.get("CURATOR_P0_WIDE_FEATURES") == "1"
+                              and config.get("pipeline_mode") == "product"
+                              and config["evaluation"]["mode"] == "diagnostic"
+                              and config["automation"]["cache_mode"] == "off" and not ledger.run.resuming
+                              and bool(settings) and all(json.loads(p)["rmm_pool_bytes"] is None for p in settings))
+        self.prepare = _warmup, (str(ledger.temp), ledger.owner, settings, signatures, self.wide_features)
+        self.log.event("p0_wide_features_enabled", enabled=self.wide_features)
         self.thread = Thread(target=self._dispatch, name="stream-gpu")
         self.thread.start()
 
@@ -424,7 +468,7 @@ class DeviceQueue:
             self.condition.notify_all()
         self.thread.join()
 
-    def map_batches(self, op, batches):
+    def map_batches(self, op, batches, *, independent_negatives=False):
         """Allow CPU preparation, GPU execution and completion-order handoff within byte credits.
 
         Batches yield (Arrow request, material bindings, caller context). Each stream drains its own
@@ -445,8 +489,9 @@ class DeviceQueue:
             for table, spec, metadata in batches:
                 if table is None:
                     # A complete, proven negative batch has no GPU request.
-                    while pending:
-                        yield pop()
+                    if not independent_negatives:
+                        while pending:
+                            yield pop()
                     yield None, metadata, None
                     continue
                 while pending and (len(pending) >= self.opt["ready_batches"] or size + table.nbytes > self.limit):
@@ -510,7 +555,9 @@ class DeviceQueue:
         spec = {**spec, "owner": (str(self.log.temp / "_OWNER"), self.log.owner),
                 "return_limit": max(1, self.result_limit // self.opt["gpu_workers"]), "row_limit": self.opt["max_rows"], "copy_buffers": self.opt["copy_buffers"],
                 "span_window_bytes": self.opt["span_window_bytes"],
+                "wide_feature_chunks": self.wide_features,
                 "byte_limit": self.opt["minhash_bytes" if op == "minhash" else "md5_bytes"]}
+        _bound_partition_return(op, table, spec)
         signature = digest([op, {k: v for k, v in spec.items() if k != "drops"}, str(table.schema)])
         charged = max(table.nbytes, table.get_total_buffer_size())
         # Reserve space before handing an input to the driver. Variable fan-out DF/Mark
@@ -524,7 +571,7 @@ class DeviceQueue:
             expected = len(table) * 16 + table["trace_record_id"].nbytes
         else:
             expected = max(charged * 2, self.result_limit // max(1, self.opt["ready_batches"]))
-        future.result_charge = min(expected, self.result_limit)
+        future.result_charge = spec.get("partition_return_bytes", min(expected, self.result_limit))
         future.skips = 0
         start = time.monotonic()
         with self.condition:

@@ -273,6 +273,12 @@ class Source:
         return clean, baseline, rejected
 
     def recover(self, key):
+        shared = getattr(self, "shared_bodies", None)
+        if shared is not None:
+            rows = shared.recover(self.sid, key)
+            if rows is not None:
+                return rows
+
         def replay():
             from curator_pretrain.stages.s01_normalize.native_stages import SourceNormalizationReader
 
@@ -289,7 +295,15 @@ class Source:
         return self.cache.get(key, replay)
 
     def project(self, block, side=0):
-        return self.cache.projection((block, side), lambda: text_table(self.recover(block)[side]))
+        def load():
+            shared = getattr(self, "shared_bodies", None)
+            if shared is not None:
+                table = shared.project(self.sid, block, side)
+                if table is not None:
+                    return table
+            return text_table(self.recover(block)[side])
+
+        return self.cache.projection((block, side), load)
 
     def projected_rows(self, block, entries, side=0):
         import pyarrow.compute as pc

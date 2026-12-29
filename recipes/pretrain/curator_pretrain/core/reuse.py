@@ -45,10 +45,16 @@ def request_identity(
     producer: Callable,
     *,
     code_verified: bool = False,
+    executor=None,
 ) -> ReuseRequest:
     """Separate immutable audit identity from the checked L0-L2 dependency closure."""
     run = store.run_info(run_id)
-    manifests = [store.verify(ref) for ref in inputs]
+    if executor is None:
+        manifests = [store.verify(ref) for ref in inputs]
+    else:
+        from curator_pretrain.infra.parallel_checks import checked_map
+
+        manifests = list(checked_map(executor, store.verify, inputs))
     config = {key: value for key, value in run["config"].items() if key != "automation"}
     from curator_pretrain.shared.paths import REPOSITORY
 

@@ -39,6 +39,28 @@ def require_material(snapshot, metadata):
 
 
 def material(log, name, key, parents, produce):
+    import os
+
+    run = log.run
+    if (os.environ.get("CURATOR_P0_MATERIAL_PARENT_LEASE") == "1"
+            and run.config.get("pipeline_mode") == "product"
+            and run.config["evaluation"]["mode"] == "diagnostic"
+            and run.config["automation"]["cache_mode"] == "off"
+            and run.automation.get("input_verification") in {"operation", "run"}
+            and not run.resuming):
+        parents = tuple(dict.fromkeys(parents))
+        # Use the existing operation-local authenticated manifests for
+        # dependency planning, request identity, application creation and
+        # attempt setup. OperationRunner still enters its own independent
+        # verified_inputs context before the callback and retains the fresh
+        # publication guard. No proof survives this material invocation.
+        with run.store.verified_inputs(parents):
+            log.event("p0_material_parent_lease", material=name, parents=len(parents))
+            return _material(log, name, key, parents, produce)
+    return _material(log, name, key, parents, produce)
+
+
+def _material(log, name, key, parents, produce):
     if name not in KINDS:
         raise ContractError(f"Unknown stream material {name}")
     run = log.run

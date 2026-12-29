@@ -197,6 +197,26 @@ class NativeSession:
         self._gpu = None
         self.metrics = {}
         self._stream_workers = []
+        self._device_leases = None
+        self._native_slots = 0
+
+    def configure_stream_slots(self, slots: int) -> None:
+        # Leave a disjoint native group only when the declared stream allocation
+        # is smaller than the actual Ray GPU capacity.
+        if os.environ.get("CURATOR_P0_PARTITIONED_GPU_RUNTIME") != "1" or slots >= self._devices:
+            return
+        from curator_pretrain.infra.device_leases import DeviceLeases
+
+        self._native_slots = self._devices - slots
+        self._device_leases = DeviceLeases()
+        self.event("p0_gpu_device_groups", stream_slots=slots, native_slots=self._native_slots,
+                   total=self._devices)
+
+    def _stream_should_yield(self):
+        if self._device_leases is not None:
+            return self._device_leases.exclusive_pending()
+        with self._state:
+            return bool(self._queue)
 
     def start(self, event: Callable) -> None:
         import ray
@@ -216,7 +236,26 @@ class NativeSession:
             self._gpu = ray.remote(num_gpus=1, max_calls=0 if self._devices == 1 else 1)(_on_device)
 
     @contextmanager
-    def reserve(self, operation: str) -> Iterator[None]:
+    def reserve(self, operation: str, *, lane: str = "exclusive") -> Iterator[None]:
+        if self._device_leases is not None:
+            group = "stream" if operation == "stream_window" else lane
+            with self._device_leases.lease(group) as (depth, delay):
+                started = time.perf_counter()
+                with self._state:
+                    bucket = self.metrics.setdefault(operation, {"calls": 0, "wait_s": 0.0, "reserved_s": 0.0})
+                    bucket["calls"] += 1
+                    bucket["wait_s"] += delay
+                try:
+                    if group == "exclusive":
+                        self._release_stream_workers()
+                    yield
+                finally:
+                    duration = time.perf_counter() - started
+                    with self._state:
+                        bucket["reserved_s"] += duration
+                    self.event("native_reservation", operation=operation, queued=depth, wait_s=delay,
+                               reserved_s=duration, device_group=group)
+            return
         requested = time.perf_counter()
         ticket = object()
         with self._state:
@@ -283,7 +322,7 @@ class NativeSession:
             try:
                 launch(free.pop(0), first)
                 while active:
-                    while free and not self._queue and (request := take_ready()):
+                    while free and not self._stream_should_yield() and (request := take_ready()):
                         launch(free.pop(0), request)
                     waiting = time.monotonic()
                     ready, _ = ray.wait(list(active), num_returns=1, timeout=0.025 if free else 1)
@@ -388,10 +427,25 @@ class NativeSession:
 
         from ray import cloudpickle
 
+        gpu = any(stage.resources.requires_gpu for stage in stages)
+        native_group = (
+            self._device_leases is not None and gpu
+            and type(executor).__name__ == "RayActorPoolExecutor"
+            and name.startswith(("stream_global_exact", "stream_lsh", "stream_components"))
+            and all(stage.resources.gpus == 1 for stage in stages)
+        )
+        if native_group:
+            import ray
+
+            capacity = min(self._native_slots, int(ray.cluster_resources().get("CPU", 0)) -
+                           (self._devices-self._native_slots), max(1, len(tasks)))
+            if capacity < 1:
+                raise ContractError("Insufficient CPU capacity for disjoint native GPU group")
+            stages = [stage.with_(num_workers=capacity) for stage in stages]
+            self.event("p0_native_device_group", operation=name, workers=capacity)
         # The child connects to this cluster. Its executor can safely detach on
         # failure without touching the parent driver or another branch's actors.
         payload = cloudpickle.dumps((name, stages, executor, tasks))
-        gpu = any(stage.resources.requires_gpu for stage in stages)
         # A CPU reader queued in the same child must not hold up a reserved GPU.
         attr = "_gpu_pipeline_workers" if gpu else "_workers"
         with self._state:
@@ -399,7 +453,7 @@ class NativeSession:
                 setattr(self, attr, ProcessPoolExecutor(max_workers=1, mp_context=get_context("spawn")))
             workers = getattr(self, attr)
         # A CPU-only reader never needs to reserve all accelerator slots.
-        with self.reserve("native_pipeline") if gpu else nullcontext():
+        with self.reserve("native_pipeline", lane="native" if native_group else "exclusive") if gpu else nullcontext():
             if gpu:
                 self._await_gpu_release(name, stages)
             started = time.perf_counter()

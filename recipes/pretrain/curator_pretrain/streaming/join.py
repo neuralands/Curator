@@ -18,7 +18,7 @@ def protection_groups(log, exact):
             "SELECT DISTINCT protection FROM x WHERE contains(protection,'+') ORDER BY 1").fetchall()]
 
 
-def _decide(db, path, limit, inherited, prefix="",log=None):
+def _decide(db, path, limit, inherited, prefix="",log=None, gpu_prepared: bool = False):  # noqa: PLR0913
     """Columnar equivalent of independent_selection._vote for the single-primary contract."""
     base = f"""SELECT s.rid,s.domain,s.role,e.global_id,e.protection,e.exact_rep,
                f.fuzzy_rep,f.retained,f.removed,m.result,
@@ -30,6 +30,7 @@ def _decide(db, path, limit, inherited, prefix="",log=None):
     if log is not None:
         from .candidates import gpu_votes
         gpu_votes(log,db,inherited)
+    if log is not None or gpu_prepared:
         base="SELECT *,string_split(protection,'+') AS protected FROM gpu_votes"
     db.execute("CREATE OR REPLACE TEMP VIEW vote_input AS " + base)
     reject(db, """SELECT rid FROM vote_input WHERE domain IS NULL OR protected IS NULL
@@ -46,7 +47,7 @@ def _decide(db, path, limit, inherited, prefix="",log=None):
                    WHEN target IS NOT NULL THEN 'duplicate' ELSE 'keep' END AS state,
                target AS next_id,NOT retained AND (NOT ex OR NOT substantive OR exact_rep=fuzzy_rep) AS safe,
                global_id AS priority,role,"""
-    if log is not None:
+    if log is not None or gpu_prepared:
         votes="SELECT rid,state,target AS next_id,safe,global_id AS priority,role,"
     query=votes+"""CAST(to_json(struct_pack(
                    trace_record_id := rid,trace_exact_representative := exact_rep,
@@ -60,7 +61,7 @@ def _decide(db, path, limit, inherited, prefix="",log=None):
                      CASE WHEN result.contaminated THEN 'eval_feature_overlap' END,
                      CASE WHEN substantive THEN 'fuzzy_duplicate' WHEN fz THEN 'fuzzy_retained_by_profile' END,
                      CASE WHEN removed THEN 'substring_exclusion' END], x -> x IS NOT NULL)
-               )) AS VARCHAR) AS attrs FROM """+("candidates" if log is None else "vote_input")
+               )) AS VARCHAR) AS attrs FROM """+("vote_input" if log is not None or gpu_prepared else "candidates")
     schema = pa.schema([
         ("rid", pa.string()), ("state", pa.string()), ("next_id", pa.string()),
         ("safe", pa.bool_()), ("priority", pa.int64()), ("role", pa.string()), ("attrs", pa.large_string()),
@@ -110,13 +111,21 @@ def _remote_vote(root, member, names, attempt, owner, settings, protection):
 
 def _vote_partitions(log, db, folder, protection, inputs):
     """Partition by permanent ID before attaching attributes. Numerical scopes never mix."""
+    from curator_pretrain.infra.cudf_partitions import enabled as partition_enabled
+    from curator_pretrain.infra.cudf_partitions import vote
+
+    if partition_enabled(log, "vote"):
+        vote(log, db, folder, protection, inputs)
+        return
     limit = log.settings["max_rows"]
     rows = db.execute("SELECT count(*) FROM selected").fetchone()[0]
     target = log.settings["join_partition_rows"]
     buckets = min(log.settings["join_max_partitions"], max(1, (rows + target - 1) // target))
     if buckets == 1:
         from .candidates import enabled
-        _decide(db, folder / "votes.parquet", limit, protection, log=log if enabled(log,rows) else None)
+        use_gpu = enabled(log, rows)
+        _decide(db, folder / "votes.parquet", limit, protection, log=log if use_gpu else None)
+        log.event("candidate_execution", operator="vote", actual_backend="cudf" if use_gpu else "duckdb", rows=rows)
         view(db, "votes", [folder / "votes.parquet"])
         return
     root = log.temp / uuid.uuid4().hex
@@ -190,6 +199,8 @@ def _vote_partitions(log, db, folder, protection, inputs):
     results.sort(key=lambda pair: pair[1]["bucket"])
     partitions = [p for p, _ in results]
     index = [row for _, row in results]
+    log.event("candidate_execution", operator="vote", actual_backend="duckdb", rows=rows,
+              partitions=len(results), dispatch="ray" if worker else "driver")
     if sum(row["rows"] for row in index) != rows:
         raise ContractError("Missing or overlapping Build L2 partitions")
     log.table(folder, "partition-index", pa.Table.from_pylist(index))
@@ -208,21 +219,43 @@ def _resolve(log, db, scratch, destination):
     # After >=N steps each path ends at a terminal, a missing node, or a cycle.
     # Inspect only the cycle's own eligibility and minimum, never the incoming tail.
     count = db.execute("SELECT count(*) FROM votes").fetchone()[0]
-    path = scratch / (uuid.uuid4().hex + ".parquet")
-    output(db, path, """SELECT rid,CASE WHEN state='duplicate' THEN next_id ELSE rid END AS target,
+    plan = getattr(log, "schedule_plan", None)
+    local = plan is not None and plan.request.local_join and count <= log.settings["join_partition_rows"]
+    log.event("reconcile_storage", rows=count, threshold=log.settings["join_partition_rows"],
+              storage="duckdb_temp" if local else "parquet")
+    if local:
+        # DuckDB's configured memory and temporary spill bounds apply to these tables.
+        log.event("p0_reconcile_local_temp", rows=count)
+        db.execute("""CREATE TEMP TABLE p0_jump AS SELECT rid,CASE WHEN state='duplicate' THEN next_id ELSE rid END AS target,
         priority AS best,safe AND role='candidate' AS eligible,state='duplicate' AS moving FROM votes""")
-    for _ in range(max(0, count - 1).bit_length()):
-        view(db, "jump", [path])
-        if db.execute("SELECT 1 FROM jump WHERE moving LIMIT 1").fetchone() is None:
-            break
-        new = scratch / (uuid.uuid4().hex + ".parquet")
-        if not distribute(log, db, count, "jump", "jump", "target", "rid", "jump", new):
-            output(db, new, """SELECT j.rid,k.target,least(j.best,k.best) AS best,
+        db.execute("CREATE TEMP VIEW jump AS SELECT * FROM p0_jump")
+        for _ in range(max(0, count - 1).bit_length()):
+            if db.execute("SELECT 1 FROM jump WHERE moving LIMIT 1").fetchone() is None:
+                break
+            db.execute("""CREATE TEMP TABLE p0_jump_next AS SELECT j.rid,k.target,least(j.best,k.best) AS best,
                  j.eligible AND k.eligible AS eligible,k.moving AS moving
                  FROM jump j LEFT JOIN jump k ON j.target=k.rid""")
-        path.unlink()
-        path = new
-    view(db, "tail", [path])
+            db.execute("DROP VIEW jump")
+            db.execute("DROP TABLE p0_jump")
+            db.execute("ALTER TABLE p0_jump_next RENAME TO p0_jump")
+            db.execute("CREATE TEMP VIEW jump AS SELECT * FROM p0_jump")
+        db.execute("CREATE TEMP VIEW tail AS SELECT * FROM p0_jump")
+    else:
+        path = scratch / (uuid.uuid4().hex + ".parquet")
+        output(db, path, """SELECT rid,CASE WHEN state='duplicate' THEN next_id ELSE rid END AS target,
+            priority AS best,safe AND role='candidate' AS eligible,state='duplicate' AS moving FROM votes""")
+        for _ in range(max(0, count - 1).bit_length()):
+            view(db, "jump", [path])
+            if db.execute("SELECT 1 FROM jump WHERE moving LIMIT 1").fetchone() is None:
+                break
+            new = scratch / (uuid.uuid4().hex + ".parquet")
+            if not distribute(log, db, count, "jump", "jump", "target", "rid", "jump", new):
+                output(db, new, """SELECT j.rid,k.target,least(j.best,k.best) AS best,
+                     j.eligible AND k.eligible AS eligible,k.moving AS moving
+                     FROM jump j LEFT JOIN jump k ON j.target=k.rid""")
+            path.unlink()
+            path = new
+        view(db, "tail", [path])
     output(db, destination, """WITH resolved AS (
         SELECT v.*,CASE WHEN v.state='keep' THEN v.rid
                   WHEN v.state<>'duplicate' THEN NULL
@@ -240,7 +273,12 @@ def _resolve(log, db, scratch, destination):
                  WHEN state='duplicate' AND terminal=rid THEN 'keep'
                  WHEN state='duplicate' THEN 'exclude' ELSE state END AS action
         FROM resolved r JOIN selected s USING(rid)""")
-    path.unlink()
+    if local:
+        db.execute("DROP VIEW tail")
+        db.execute("DROP VIEW jump")
+        db.execute("DROP TABLE p0_jump")
+    else:
+        path.unlink()
 
 
 def vote_scope(log, domain, scope, selection, exact, fuzzy, mark):
@@ -284,7 +322,10 @@ def vote_scope(log, domain, scope, selection, exact, fuzzy, mark):
 def reconcile(log, ranges, logical, exact, fuzzy, marks, votes, readers=None):
     protection = log.run.config["domain_routing"].get("exact_protection", "pending_review")
     def produce(folder):
-        with log.sql() as db:
+        plan = getattr(log, "schedule_plan", None)
+        threads = plan.sql_threads if plan else 1
+        log.event("p0_reconcile_threads", threads=threads)
+        with log.sql(threads=threads) as db:
             def read(name, refs, path):
                 view(db, name, [directory(log.run, ref) / path for ref in refs])
             read("raw_clean", ranges, "clean.parquet")

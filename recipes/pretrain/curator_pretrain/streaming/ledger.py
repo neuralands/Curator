@@ -87,15 +87,21 @@ class Ledger:
                               kind + "_service_s": stop - start})
 
     @contextmanager
-    def sql(self):
+    def sql(self, *, threads=1):
         import duckdb
 
+        plan = getattr(self, "schedule_plan", None)
+        limit = 1
+        if plan is not None:
+            feeding = plan.feed_workers and not getattr(self, "p0_feed_drained", False)
+            limit = plan.feed_sql_threads if feeding else plan.sql_threads
+        threads = max(1, min(threads, limit))
         requested = time.monotonic()
         with self.dependencies.blocking("sql", "reduce", gate=self.sql_slots):
-            self.count(reducer_wait_s=time.monotonic() - requested)
+            self.count(reducer_wait_s=time.monotonic() - requested, **{f"sql_connections_threads_{threads}": 1})
             tmp = self.temp / uuid.uuid4().hex
             with duckdb.connect(config={
-                "threads": "1", "preserve_insertion_order": "false",
+                "threads": str(threads), "preserve_insertion_order": "false",
                 "memory_limit": str(self.settings["reducer_memory_bytes"]) + "B",
                 "temp_directory": str(tmp),
                 "max_temp_directory_size": str(self.settings["reducer_spill_bytes"]) + "B",
@@ -123,12 +129,16 @@ class Ledger:
             str(p.relative_to(folder)) for p in paths
         } != value["files"].keys():
             raise ContractError(f"Fragment membership changed {folder}")
-        for path in paths:
+        for start in range(0,len(paths),8):
+            hashed=reused_bytes=0
             with self.access("fragment_verify"):
-                actual, reused, size = self.checks.checksum(path, fresh=fresh)
-            self.count(**{"reused_sha_bytes" if reused else "hashed_bytes": size})
-            if value["files"][str(path.relative_to(folder))] != actual:
-                raise ContractError(f"Fragment payload changed {path}")
+                for path in paths[start:start+8]:
+                    actual, reused, size = self.checks.checksum(path, fresh=fresh)
+                    if reused:reused_bytes+=size
+                    else:hashed+=size
+                    if value["files"][str(path.relative_to(folder))] != actual:
+                        raise ContractError(f"Fragment payload changed {path}")
+            self.count(reused_sha_bytes=reused_bytes,hashed_bytes=hashed,fragment_verified_files=len(paths[start:start+8]))
         return value
 
     def build(self, name, key, produce):
@@ -261,6 +271,7 @@ class BodyCache:
         self.flushing = {}
         self.columns = OrderedDict()
         self.column_bytes = 0
+        self.column_refs = Counter()
         self.column_limit = ledger.settings["memory_bytes"] // 4
 
     def remember(self, key, table):
@@ -269,11 +280,18 @@ class BodyCache:
             return table
         with self.lock:
             if key not in self.columns:
-                while self.column_bytes + charge > self.column_limit:
+                while self.column_bytes + (0 if self.column_refs[id(table)] else charge) > self.column_limit:
                     _, victim = self.columns.popitem(last=False)
-                    self.column_bytes -= victim.get_total_buffer_size()
+                    token = id(victim)
+                    self.column_refs[token] -= 1
+                    if not self.column_refs[token]:
+                        del self.column_refs[token]
+                        self.column_bytes -= victim.get_total_buffer_size()
+                    self.log.count(projection_evictions=1)
+                if not self.column_refs[id(table)]:
+                    self.column_bytes += charge
+                self.column_refs[id(table)] += 1
                 self.columns[key] = table
-                self.column_bytes += charge
             self.columns.move_to_end(key)
             return self.columns[key]
 

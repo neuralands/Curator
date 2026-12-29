@@ -56,7 +56,14 @@ def execute(op, request, spec):
         "fold": op_fold,
         "vote": op_vote,
     }
-    res = operators[op](opts, **tables)
+    if op in ("resident_exact", "resident_lsh", "resident_cc"):
+        from curator_pretrain.infra.resident_dedup import execute_operator
+
+        if tables:
+            raise ValueError("Resident work accepts only authenticated file references")
+        res = execute_operator(op, opts)
+    else:
+        res = operators[op](opts, **tables)
     cp.cuda.runtime.deviceSynchronize()
     output = pa.table({"batch": request["batch"], **{k: [pack(t)] for k, t in res.items()}})
     if output.nbytes > spec["return_limit"]:
@@ -353,6 +360,7 @@ def enabled(
         log.event(
             "candidate_fallback", backend=selected, rows=rows, limit=limit, gpu_workers=log.settings["gpu_workers"],
             fallback="nemo_lsh" if common else "duckdb",
+            reason="worker_count" if log.settings["gpu_workers"] != 1 else "empty" if rows == 0 else "rows",
         )
         return False
     return True
