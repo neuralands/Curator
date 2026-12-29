@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
+# ruff: noqa: PT009
 """Exercise Product preflight's configured and effective reducer limits."""
 
 import json
@@ -68,3 +69,20 @@ class BudgetTests(unittest.TestCase):
         self.assertEqual(report["product_reducer_budget"]["scratch_free_bytes"], GIB)
         self.assertTrue(any("Product host windows require" in err for err in report["errors"]))
         self.assertTrue(any("Product DuckDB spill" in err for err in report["errors"]))
+
+    def test_domain_preflight_applies_the_engine_host_gate_without_product_options(self) -> None:
+        config = self.config | {"pipeline_mode": "test", "test_domain": "general"}
+        config.pop("evaluation")
+        with (
+            patch.object(preflight, "_input_specs", return_value=([], [])),
+            patch.object(preflight, "_reference", return_value=None),
+            patch.object(preflight, "component_catalog", return_value={"selected": {}}),
+        ):
+            for size in (1, 8):
+                config["streaming"]["host_budget_bytes"] = size * GIB
+                report = preflight.preflight(config, until="dedup", static_only=True)
+                self.assertNotIn("product_schedule", report)
+                self.assertNotIn("product_reducer_budget", report)
+                self.assertFalse(report["can_start_formal_run"])
+                self.assertEqual(any("Domain Test host windows" in error for error in report["errors"]), size == 1)
+                self.assertEqual(report["status"], "blocked" if size == 1 else "static_checks_passed")

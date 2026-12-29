@@ -56,6 +56,10 @@ def validate(config: dict, work: Path, output: Path) -> None:
     ):
         msg = "Private L2 requires a fresh, single-GPU Product diagnostic with cache_mode=off"
         raise ContractError(msg)
+    if any(path.is_symlink() for path in (work, output, output.with_name(output.name + ".partial"))):
+        msg = "A private destination cannot be a symlink"
+        raise ContractError(msg)
+    work, output = work.resolve(), output.resolve()
     if (
         any(path.is_relative_to(REPOSITORY) for path in (work, output))
         or work.is_relative_to(output)
@@ -70,6 +74,7 @@ def _execute(config_path: Path, work: Path, output: Path) -> None:
     started = time.monotonic()
     config = load_config(config_path)
     validate(config, work, output)
+    work, output = work.resolve(), output.resolve()
     if sys.platform != "linux":
         msg = "Private L2 requires the Curator Linux GPU environment"
         raise ContractError(msg)
@@ -149,7 +154,7 @@ def main() -> None:
     parser.add_argument("--work-dir", type=Path, required=True)
     parser.add_argument("--l2-output", type=Path, required=True)
     args = parser.parse_args()
-    _execute(args.config.resolve(), args.work_dir.resolve(), args.l2_output.resolve())
+    _execute(args.config.resolve(), args.work_dir.absolute(), args.l2_output.absolute())
 
 
 if __name__ == "__main__":

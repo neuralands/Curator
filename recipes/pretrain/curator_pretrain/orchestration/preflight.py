@@ -412,11 +412,13 @@ def preflight(
     try:
         if config.get("pipeline_mode"):
             from .plans import target
+
             target(config, until)
             if fixed:
                 raise ContractError("New plans require certified L0, not a physical L1")
             if config["pipeline_mode"] == "product":
                 from .product.acceptance import require_release
+
                 require_release(config)
         _storage(Path(config["tracking_root"]).resolve())
         catalog = component_catalog(config, RECIPE_DIR)
@@ -470,6 +472,21 @@ def preflight(
         errors.append(str(exc))
     errors.extend(_stream_requirements(config, static_only=static_only))
     resource_report = {}
+    if config.get("pipeline_mode") == "test" and config.get("streaming"):
+        # Match the shared engine's host admission without enabling the Product scheduler.
+        from curator_pretrain.infra.stream_resources import host_ceiling, host_windows
+
+        try:
+            required = sum(host_windows(config).values())
+            ceiling = host_ceiling(config["streaming"], check_host=not static_only)
+        except (OSError, ValueError, KeyError) as exc:
+            errors.append(f"Domain Test host budget: {exc}")
+        else:
+            resource_report["domain_host_budget"] = {"required_bytes": required, "limit_bytes": ceiling}
+            if required > ceiling:
+                errors.append(
+                    f"Domain Test host windows require {required} bytes, but the host budget is {ceiling} bytes."
+                )
     if config.get("pipeline_mode") == "product":
         from curator_pretrain.infra.stream_resources import product_reducer_budget
 
@@ -514,7 +531,7 @@ def preflight(
         "This preflight does not execute Ray, test a GPU, inspect every payload value, or certify NFS atomic publication"
     )
     scope = execution_scope(config)
-    diagnostic = config.get("pipeline_mode")=="test" or (until == "decontam" and scope["eval_mode"] == "diagnostic")
+    diagnostic = config.get("pipeline_mode") == "test" or (until == "decontam" and scope["eval_mode"] == "diagnostic")
     target_l2 = until == "decontam" and not diagnostic
     return {
         **scope,
@@ -522,7 +539,13 @@ def preflight(
         "status": "blocked" if errors else "static_checks_passed",
         "can_start_formal_run": not errors and not static_only and not diagnostic,
         "until": until,
-        "output_level": None if config.get("streaming") and diagnostic else "L0" if until == "ingest" else "L2" if target_l2 else "L1",
+        "output_level": None
+        if config.get("streaming") and diagnostic
+        else "L0"
+        if until == "ingest"
+        else "L2"
+        if target_l2
+        else "L1",
         "runtime_checked": not static_only,
         "requires_gpu": required_gpu,
         **({"candidate_backend": config["candidate_backend"]} if config.get("pipeline_mode") else {}),

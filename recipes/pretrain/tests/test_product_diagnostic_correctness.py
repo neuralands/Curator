@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
+# ruff: noqa: PT009, PT027
 """CPU regression for private Product cache replay and atomic diagnostic delivery."""
 
 import json
@@ -16,22 +17,23 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from curator_pretrain.core.artifacts import PROTECTED_COLUMNS, Snapshot, file_sha256
-from curator_pretrain.core.contracts import LEVEL_SCHEMA_VERSION, ContractError, canonical_json
+from curator_pretrain.core.contracts import LEVEL_SCHEMA_VERSION, ArtifactRef, ContractError, canonical_json
 from curator_pretrain.infra.product_diagnostic import body_cache, write
 from curator_pretrain.infra.product_diagnostic.inventory import PipelinedCopy
 from curator_pretrain.infra.product_diagnostic.projections import VerificationReader, projected_readers
 from curator_pretrain.stages.s02_curation.dedup import content_id
 from curator_pretrain.streaming import publication
-from curator_pretrain.streaming.ledger import BodyCache
+from curator_pretrain.streaming.dependencies import Dependencies
+from curator_pretrain.streaming.ledger import BodyCache, Ledger
 
 
 class WriteTests(unittest.TestCase):
-    def setUp(self):
+    def setUp(self) -> None:
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.cache = self.root / "cache"
         self.cache.mkdir()
         storage = body_cache.Storage(self.cache, 16 << 30, 0)
-        self.enterContext(patch.object(write.os, "sched_getaffinity", return_value=set(range(3)), create=True))
+        self.enterContext(patch.object(write, "local_cpus", return_value=3))
         self.decision = self.material("decision")
         self.keys = self.material("keys")
         self.logical = self.material("logical")
@@ -143,7 +145,7 @@ class WriteTests(unittest.TestCase):
             for channel in ("data", "rejected", "lineage", "decisions")
         }
 
-    def test_only_missing_blocks_replay_and_all_output_rows_match(self):
+    def test_only_missing_blocks_replay_and_all_output_rows_match(self) -> None:
         expected = self.output("original", parallel=False)
         self.recovered.clear()
         self.log.l2_clean_pins = self.pins.copy()
@@ -160,7 +162,7 @@ class WriteTests(unittest.TestCase):
         self.assertEqual(self.output("no-cache", parallel=True), expected)
         self.assertCountEqual(self.recovered, self.rows)
 
-    def test_damaged_cache_fails_without_replay(self):
+    def test_damaged_cache_fails_without_replay(self) -> None:
         self.log.l2_clean_pins = self.pins
         block, pin = next(iter(self.pins.items()))
         path = body_cache.cache_path(self.cache, block, pin)
@@ -170,9 +172,68 @@ class WriteTests(unittest.TestCase):
             self.output("damaged", parallel=True)
         self.assertFalse(self.recovered)
 
+    def test_wrong_view_is_not_a_cache_miss(self) -> None:
+        block, pin = next(iter(self.pins.items()))
+        self.log.l2_clean_pins = {**self.pins, block: dict(pin, view="baseline")}
+        with self.assertRaisesRegex(ContractError, "Invalid private body cache receipt"):
+            self.output("wrong-view", parallel=True)
+        self.assertFalse(self.recovered)
+
+    def test_small_cpu_quota_selects_the_serial_writer(self) -> None:
+        expected = self.output("serial", parallel=False)
+        self.recovered.clear()
+        self.log.l2_clean_pins = self.pins
+        with patch.object(write, "local_cpus", return_value=2):
+            self.assertEqual(self.output("small-cpu", parallel=True), expected)
+        self.assertCountEqual(self.recovered, self.rows)
+        self.assertEqual(self.counters["l2_parallel_workers"], 0)
+
+    def test_exhausted_cache_and_disabled_cache_match_serial(self) -> None:
+        expected = self.output("serial", parallel=False)
+        self.recovered.clear()
+        self.assertEqual(self.output("disabled", parallel=True), expected)
+        self.assertCountEqual(self.recovered, self.rows)
+        self.recovered.clear()
+        tiny = self.root / "tiny"
+        tiny.mkdir()
+        storage = body_cache.Storage(tiny, 1, 0)
+        self.log.l2_clean_pins = {}
+        for row in self.rows.values():
+            _, _, pin, _, _ = body_cache.capture([row], [], storage)
+            self.assertIsNone(pin)
+        self.cache = tiny
+        self.assertEqual(self.output("exhausted", parallel=True), expected)
+        self.assertCountEqual(self.recovered, self.rows)
+
+    def test_missing_pin_replays_with_real_ledger_slots(self) -> None:
+        expected = self.output("serial", parallel=False)
+        run = self.log.run
+        run.store.event = lambda *_args, **_kw: None
+        settings = self.log.settings | {
+            "ready_batches": 2,
+            "ready_bytes": 16 << 20,
+            "reducer_memory_bytes": 64 << 20,
+            "reducer_spill_bytes": 64 << 20,
+            "free_reserve_bytes": 0,
+        }
+        for slots in (1, 2):
+            self.recovered.clear()
+            run.run_id = f"slots-{slots}"
+            run.config = {"streaming": settings | {"reducer_workers": slots}}
+            self.log = Ledger(run, ["test", slots])
+            self.log.dependencies = Dependencies(self.log)
+            self.log.l2_clean_pins = self.pins.copy()
+            block = next(iter(self.pins))
+            self.log.l2_clean_pins.pop(block)
+            self.assertEqual(self.output(run.run_id, parallel=True), expected)
+            self.assertEqual(self.recovered, [block])
+            self.assertFalse(self.log.dependencies.sync_wait)
+            self.assertFalse(self.log.dependencies.sync_holders["sql"])
+            self.assertEqual(self.log.counters["sql_connections_threads_1"], 1)
+
 
 class CopyTests(unittest.TestCase):
-    def setUp(self):
+    def setUp(self) -> None:
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.source, self.dest = self.root / "source", self.root / "export"
         self.source.mkdir()
@@ -190,35 +251,60 @@ class CopyTests(unittest.TestCase):
         self.copy.waves[0].result()  # inject after the copy receipts exist
 
     @staticmethod
-    def receipt(index_sha):
-        return dict(status="diagnostic_l2_payload_audited", inventory_sha256=index_sha)
+    def receipt(index_sha: str) -> dict:
+        return {
+            "status": "diagnostic_l2_payload_audited",
+            "inventory_sha256": index_sha,
+            "input_refs": [],
+            "eligible_for_training": False,
+            "formal_l2_satisfied": False,
+        }
 
-    def test_same_size_payload_edit_blocks_commit(self):
+    def test_private_receipt_cannot_authorize_training(self) -> None:
+        def wrong(index_sha: str) -> dict:
+            return dict(self.receipt(index_sha), eligible_for_training=True)
+
+        with self.assertRaises(ContractError):
+            self.copy.finish(self.items, wrong)
+        self.assertFalse(self.dest.exists())
+
+    def test_wrong_parent_blocks_commit(self) -> None:
+        parent = ArtifactRef("parent", "scope", "a" * 64)
+
+        def wrong(index_sha: str) -> dict:
+            stale = dict(parent.to_dict(), manifest_sha256="b" * 64)
+            return dict(self.receipt(index_sha), input_refs=[stale])
+
+        with self.assertRaises(ContractError):
+            self.copy.finish(self.items, wrong, parents=(parent,))
+        self.assertFalse(self.dest.exists())
+
+    def test_same_size_payload_edit_blocks_commit(self) -> None:
         target = self.copy.stage / "data/body.parquet"
         target.write_bytes(b"12346")
         with self.assertRaisesRegex(ContractError, "checksum mismatch"):
             self.copy.finish(self.items, self.receipt)
         self.assertFalse(self.dest.exists())
 
-    def test_extra_file_blocks_commit(self):
+    def test_extra_file_blocks_commit(self) -> None:
         (self.copy.stage / "extra").touch()
         with self.assertRaisesRegex(ContractError, "audited inventory"):
             self.copy.finish(self.items, self.receipt)
         self.assertFalse(self.dest.exists())
 
-    def test_same_size_label_edit_blocks_commit(self):
+    def test_same_size_label_edit_blocks_commit(self) -> None:
         (self.copy.stage / "labels/body.parquet").write_bytes(b"labelx")
         with self.assertRaisesRegex(ContractError, "checksum mismatch"):
             self.copy.finish(self.items, self.receipt)
         self.assertFalse(self.dest.exists())
 
-    def test_missing_label_blocks_commit(self):
+    def test_missing_label_blocks_commit(self) -> None:
         (self.copy.stage / "labels/body.parquet").unlink()
         with self.assertRaisesRegex(ContractError, "audited inventory"):
             self.copy.finish(self.items, self.receipt)
         self.assertFalse(self.dest.exists())
 
-    def test_receipt_exists_before_publishing(self):
+    def test_receipt_exists_before_publishing(self) -> None:
         rename = Path.rename
 
         def verify(stage, target):
@@ -231,16 +317,69 @@ class CopyTests(unittest.TestCase):
             receipt = self.copy.finish(self.items, self.receipt)
         self.assertEqual(json.loads((self.dest / "rehearsal-receipt.json").read_bytes()), receipt)
 
-    def test_interrupted_rename_leaves_no_visible_export(self):
+    def test_interrupted_rename_leaves_no_visible_export(self) -> None:
         with patch.object(Path, "rename", side_effect=OSError("injected rename failure")):
             with self.assertRaisesRegex(OSError, "injected rename failure"):
                 self.copy.finish(self.items, self.receipt)
         self.assertFalse(self.dest.exists())
         self.assertTrue((self.copy.stage / "rehearsal-receipt.json").is_file())
 
+    def test_receipt_must_bind_audited_inventory(self) -> None:
+        with self.assertRaises(ContractError):
+            self.copy.finish(self.items, lambda _: self.receipt("0" * 64))
+        self.assertFalse(self.dest.exists())
+
+    def test_duplicate_audited_path_is_rejected(self) -> None:
+        duplicate = [*self.items, self.items[0]]
+        (self.source / "files.jsonl").write_bytes(b"".join(canonical_json(item) + b"\n" for item in duplicate))
+        with self.assertRaises(ContractError):
+            self.copy.finish(duplicate, self.receipt)
+        self.assertFalse(self.dest.exists())
+
+    def test_change_during_receipt_blocks_commit(self) -> None:
+        def changed(index_sha: str) -> dict:
+            (self.copy.stage / "data/body.parquet").write_bytes(b"12346")
+            return self.receipt(index_sha)
+
+        with self.assertRaises(ContractError):
+            self.copy.finish(self.items, changed)
+        self.assertFalse(self.dest.exists())
+
+    def test_late_extra_file_blocks_commit(self) -> None:
+        def changed(index_sha: str) -> dict:
+            (self.copy.stage / "extra").touch()
+            return self.receipt(index_sha)
+
+        with self.assertRaises(ContractError):
+            self.copy.finish(self.items, changed)
+        self.assertFalse(self.dest.exists())
+
+    def test_staging_root_cannot_be_replaced_by_symlink(self) -> None:
+        moved = self.copy.stage.rename(self.root / "moved")
+        self.copy.stage.symlink_to(moved, target_is_directory=True)
+        with self.assertRaises(ContractError):
+            self.copy.finish(self.items, self.receipt)
+        self.assertFalse(self.dest.exists())
+
+    def test_interrupt_after_rename_leaves_one_complete_export(self) -> None:
+        rename = Path.rename
+
+        def interrupt(stage: Path, target: Path) -> None:
+            rename(stage, target)
+            msg = "after rename"
+            raise OSError(msg)
+
+        with patch.object(Path, "rename", new=interrupt), self.assertRaisesRegex(OSError, "after rename"):
+            self.copy.finish(self.items, self.receipt)
+        self.assertFalse(self.copy.stage.exists())
+        receipt = json.loads((self.dest / "rehearsal-receipt.json").read_bytes())
+        self.assertEqual(receipt, self.receipt(file_sha256(self.dest / "files.jsonl")))
+        for item in self.items:
+            self.assertEqual(file_sha256(self.dest / item["path"]), item["sha256"])
+
 
 class ProjectionTests(unittest.TestCase):
-    def test_mixed_readers_preserve_history_and_use_native_projection(self):
+    def test_mixed_readers_preserve_history_and_use_native_projection(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
             log = SimpleNamespace(
                 settings={"memory_bytes": 1 << 20},
@@ -268,4 +407,10 @@ class ProjectionTests(unittest.TestCase):
             self.assertEqual(readers["old"].recover("block"), (["old"], []))
             self.assertEqual(
                 json.loads(readers["new"].recover("block")[0][0]["source_payload_json"]), {"kind": "code"}
+            )
+            policy = log.run.config["domain_hooks"]["general"]
+            policy.update(protect_fields=[], context_fields=["other"])
+            changed = projected_readers(log, {"new": native})
+            self.assertEqual(
+                json.loads(changed["new"].recover("block")[0][0]["source_payload_json"]), {"other": "value"}
             )

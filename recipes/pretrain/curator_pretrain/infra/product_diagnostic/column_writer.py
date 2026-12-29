@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from curator_pretrain.core.artifacts import RECORD_COLUMN_TYPES, table_from_rows, validate_tracing_columns
+from curator_pretrain.core.artifacts import RECORD_COLUMN_TYPES, validate_tracing_columns
 from curator_pretrain.core.contracts import ContractError
 from curator_pretrain.infra.sealed_files import DigestWriter
 from curator_pretrain.registry.file_inheritance import WAITING
@@ -62,24 +62,34 @@ class ColumnWriter:
         tables = self.tables.pop(key)
         size = self.sizes.pop(key)
         self.total -= size
-        # Native table_from_rows unions missing keys as null; Arrow default promotion does the same.
-        try:
-            table = pa.concat_tables(tables, promote_options="default")
-        except (pa.ArrowInvalid, pa.ArrowTypeError):
-            # Same native row conversion for heterogeneous optional field types.
-            table = table_from_rows([row for part in tables for row in part.to_pylist()])
+        # Never infer one Python type for unrelated Arrow columns. Concatenation
+        # also discards later field metadata unless we require exact schemas.
+        if len(tables) > 1 and all(t.schema.equals(tables[0].schema, check_metadata=True) for t in tables[1:]):
+            tables = [pa.concat_tables(tables)]
+        for table in tables:
+            if key[0] == "data":
+                validate_tracing_columns(table)
+            # A memory flush can cover several physical files. _append also
+            # aligns reordered columns and rolls the file on schema changes.
+            remaining = table
+            while remaining.num_rows:
+                written = self._append(key, remaining)
+                remaining = remaining.slice(written)
+
+    def _append(self, key: tuple[str, str], table: pa.Table) -> int:
+        if self.file_rows <= 0:
+            msg = "Parquet shard row limit must be positive"
+            raise ContractError(msg)
         channel = key[0]
-        if channel == "data":
-            validate_tracing_columns(table)
         current = self.files.get(key)
         if current is not None and set(current["schema"].names) == set(table.schema.names):
             # Column order is physical layout. Keep the first compatible schema's
             # order so independently decoded source frames can share a shard.
             table = table.select(current["schema"].names)
         if current is not None and (
-            not current["schema"].equals(table.schema, check_metadata=True)
+            current["rows"] >= self.file_rows
+            or not current["schema"].equals(table.schema, check_metadata=True)
             or current["sink"].tell() >= self.file_target
-            or current["rows"] + table.num_rows > self.file_rows
         ):
             self.finish_file(key)
             current = None
@@ -119,6 +129,7 @@ class ColumnWriter:
             self.files[key] = current
         else:
             self.files.move_to_end(key)
+        table = table.slice(0, self.file_rows - current["rows"])
         try:
             current["writer"].write_table(table)
             current["rows"] += table.num_rows
@@ -132,6 +143,7 @@ class ColumnWriter:
             raise
         if current["sink"].tell() >= self.file_target or current["rows"] >= self.file_rows:
             self.finish_file(key)
+        return table.num_rows
 
     def finish_file(self, key):
         current = self.files.pop(key)

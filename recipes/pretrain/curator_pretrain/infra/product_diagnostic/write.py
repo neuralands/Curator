@@ -12,6 +12,7 @@ from functools import partial
 
 from curator_pretrain.core.artifacts import Snapshot
 from curator_pretrain.core.contracts import ContractError
+from curator_pretrain.infra.product_schedule import local_cpus
 from curator_pretrain.streaming import publication
 from curator_pretrain.streaming.material import directory, groups, view
 
@@ -97,7 +98,12 @@ def _write_group(folder, settings, app, cache, refs, parents, batches, pins):
             if pin is None:
                 missing.append((block, entries))
                 continue
-            if pin["block"] != block or pin["format"] not in {"arrow", "json"}:
+            if (
+                pin.get("block") != block
+                or pin.get("format") not in {"arrow", "json"}
+                or pin.get("view") != "clean"
+                or pin.get("projected_baseline")
+            ):
                 raise ContractError("Invalid private body cache receipt")
             if cache_path(cache, block, pin).is_symlink():
                 raise ContractError("Private body cache file is a symlink")
@@ -219,7 +225,7 @@ def write(
     if staged:
         return publication._write(log, snapshot, readers, ranges, logical, decisions, staged)
     settings = log.settings
-    workers = min(workers, max(1, len(os.sched_getaffinity(0)) - 1), settings["open_files"] // 8)
+    workers = min(workers, max(1, local_cpus() - 1), settings["open_files"] // 8)
     if workers < 2:
         return publication._write(log, snapshot, readers, ranges, logical, decisions, staged)
     # Per-worker writer budget is retained. The group byte cap bounds queued task descriptors;

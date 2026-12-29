@@ -5,6 +5,7 @@ import json
 
 import pyarrow as pa
 
+from curator_pretrain.core.contracts import ContractError
 from curator_pretrain.streaming.ledger import BodyCache
 from curator_pretrain.streaming.source import encode, text_table
 
@@ -13,6 +14,9 @@ class VerificationRows:
     """The same indexed fields consumed by the original directional verifier."""
 
     def __init__(self, table, fields):
+        if len(table) != len(fields):
+            msg = "Fuzzy field projection and text row counts differ"
+            raise ContractError(msg)
         self.table, self.fields = table, fields
 
     def __len__(self):
@@ -55,7 +59,7 @@ class VerificationReader:
         cache = self.reader.cache
         # A cached table keeps its backing buffers alive after an LRU eviction.
         # Retain both references while the original verifier examines this block.
-        text_key, fields_key = (block, 0), (block, 2)
+        text_key, fields_key = (block, 0), (block, 2, getattr(self.reader, "sid", None), self.names)
         with cache.lock:
             table, fields = cache.columns.get(text_key), cache.columns.get(fields_key)
             if table is not None and fields is not None:
@@ -84,7 +88,11 @@ def field_names(policies):
             {
                 k
                 for policy in policies.values()
-                for k in (*policy["protect_fields"], *policy.get("compare_if_present", []))
+                for k in (
+                    *policy["protect_fields"],
+                    *policy.get("compare_if_present", []),
+                    *policy.get("context_fields", []),
+                )
             }
         )
     )

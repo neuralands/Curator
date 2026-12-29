@@ -56,7 +56,7 @@ def main() -> None:
     parser.add_argument("--work-dir", type=Path, required=True)
     parser.add_argument("--l2-output", type=Path, required=True)
     args = parser.parse_args()
-    run(args.config.resolve(), args.work_dir.resolve(), args.l2_output.resolve())
+    run(args.config.resolve(), args.work_dir.absolute(), args.l2_output.absolute())
 
 
 if __name__ == "__main__":

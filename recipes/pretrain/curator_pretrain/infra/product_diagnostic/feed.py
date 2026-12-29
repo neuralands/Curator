@@ -601,7 +601,10 @@ def _stage_prepared(reader: Source, packet: dict, devices, policies: dict):
     if baseline_text is not None:
         reader.cache.remember((block, 1), baseline_text)
     if fields is not None:
-        reader.cache.remember((block, 2), fields)
+        from .projections import field_names
+
+        names = field_names(log.run.config["domain_hooks"])
+        reader.cache.remember((block, 2, reader.sid, names), fields)
         log.count(
             p0_field_prefill_frames=1,
             p0_field_prefill_rows=len(fields),

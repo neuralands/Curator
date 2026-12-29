@@ -218,11 +218,15 @@ def rehearse(log, readers, ranges, logical, exact, fuzzy, marks, decisions, froz
                 clean_cached_frames=len(getattr(log, "l2_clean_pins", {})),
             )
 
-        receipt = transfer.finish(inventory, build_receipt)
+        receipt = transfer.finish(inventory, build_receipt, parents=snapshot.application.inputs)
     with (work / "l2-rehearsal.json").open("xb") as f:
         f.write(canonical_json(receipt) + b"\n")
         f.flush()
         os.fsync(f.fileno())
-    run.private_export.report("l2_end", files=receipt["files"])
-    print("L2 REHEARSAL COMPLETED", receipt["total_s"], snapshot.counts, flush=True)
+    # The sealed receipt predates its own fsync and the final directory commit.
+    committed_s = time.monotonic() - clock
+    run.private_export.report(
+        "l2_end", files=receipt["files"], committed_s=committed_s, after_receipt_s=committed_s - receipt["total_s"]
+    )
+    print("L2 REHEARSAL COMPLETED", committed_s, snapshot.counts, flush=True)
     return result

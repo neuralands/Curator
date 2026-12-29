@@ -57,6 +57,14 @@ class SessionTests(unittest.TestCase):
             self.assertEqual(before, (Source.stage, Source.recover, Ledger.verify))
             self.assertFalse((self.root / "work").exists())
 
+    def test_unused_private_destinations_exclude_dangling_symlinks(self) -> None:
+        for name in ("work", "out", "out.partial"):
+            link = self.root / name
+            link.symlink_to(self.root / "missing", target_is_directory=True)
+            with self.subTest(name=name), self.assertRaises(ContractError):
+                validate(self.cfg, self.root / "work", self.root / "out")
+            link.unlink()
+
     def test_failed_branch_has_no_success_event(self) -> None:
         report = PrivateExport(self.root, self.root / "other")
 
